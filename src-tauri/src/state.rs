@@ -10,6 +10,7 @@ use std::{
 
 use parking_lot::{Mutex, RwLock};
 use quark_core::{store::Store, workspace::Workspace};
+use quark_debug::DebugService;
 use quark_lang::LangService;
 use quark_protocol::{
     Error, Result,
@@ -58,6 +59,7 @@ pub struct AppState {
     pub startup_path: Option<String>,
     /// Language intelligence: documents, language servers, native analysis.
     pub lang: Arc<LangService>,
+    pub debug: Arc<DebugService>,
     /// Build and run tasks, each in a terminal of its own.
     pub tasks: Tasks,
     pub tests: TestRunner,
@@ -75,7 +77,8 @@ impl AppState {
         let store = Store::new()?;
         let settings = store.load_settings().settings;
         let runtime = tauri::async_runtime::handle().inner().clone();
-        let lang = LangService::new(Arc::clone(&events), runtime);
+        let lang = LangService::new(Arc::clone(&events), runtime.clone());
+        let debug = DebugService::new(Arc::clone(&events), runtime);
         // The sink was created just above; nothing else can have set this.
         let _ = sink.lang.set(Arc::clone(&lang));
         let terminals = Terminals::new(Arc::clone(&events));
@@ -84,6 +87,7 @@ impl AppState {
             tests: TestRunner::new(Arc::clone(&events)),
             test_tree: Mutex::new(Vec::new()),
             lang,
+            debug,
             terminals,
             events,
             store,

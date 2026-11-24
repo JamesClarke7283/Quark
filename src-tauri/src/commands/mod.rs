@@ -8,6 +8,7 @@
 //! `src-ui/crates/kit/src/api.rs`; keep the two in step.
 
 pub mod app;
+pub mod debug;
 pub mod files;
 pub mod git;
 pub mod lang;

@@ -6825,6 +6825,7 @@ dependencies = [
  "log",
  "parking_lot 0.13.0",
  "quark-core",
+ "quark-debug",
  "quark-git",
  "quark-lang",
  "quark-proc",

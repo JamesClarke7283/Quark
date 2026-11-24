@@ -13,7 +13,7 @@ mod state;
 use quark_protocol::events;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
-use commands::{app, files, git, lang, run, term, workspace};
+use commands::{app, debug, files, git, lang, run, term, workspace};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -131,6 +131,24 @@ pub fn run() {
             run::tests_discover,
             run::tests_run,
             run::tests_cancel,
+            debug::debug_adapters,
+            debug::debug_start,
+            debug::debug_set_breakpoints,
+            debug::debug_breakpoints,
+            debug::debug_resume,
+            debug::debug_pause,
+            debug::debug_step_over,
+            debug::debug_step_into,
+            debug::debug_step_out,
+            debug::debug_stop,
+            debug::debug_restart,
+            debug::debug_threads,
+            debug::debug_stack,
+            debug::debug_scopes,
+            debug::debug_variables,
+            debug::debug_evaluate,
+            debug::debug_send_input,
+            debug::debug_sessions,
         ])
         .build(tauri::generate_context!())
         .expect("Quark could not start");
@@ -140,7 +158,10 @@ pub fn run() {
             // Leave no shells or tasks running behind a closed window.
             if let Some(state) = app.try_state::<state::AppState>() {
                 state.terminals.kill_all();
-                tauri::async_runtime::block_on(state.lang.shutdown());
+                tauri::async_runtime::block_on(async {
+                    state.debug.shutdown().await;
+                    state.lang.shutdown().await;
+                });
             }
         }
     });

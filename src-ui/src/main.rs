@@ -1,8 +1,10 @@
-use leptos::prelude::*;
-use src_ui::*;
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-pub fn main() {
+use leptos::prelude::*;
+
+fn main() {
     _ = console_log::init_with_level(log::Level::Debug);
     console_error_panic_hook::set_once();
-    mount_to_body(|| view! {  <SimpleCounter name="Michal".to_string() /> })
+    mount_to_body(quark_ui::App);
 }

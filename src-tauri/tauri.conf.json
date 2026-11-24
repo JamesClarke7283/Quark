@@ -1,33 +1,42 @@
 {
-  "app": {
-    "security": {
-      "assetProtocol": {
-        "scope": []
-      },
-      "csp": null
-    },
-    "windows": [
-      {
-        "fullscreen": false,
-        "height": 600,
-        "resizable": true,
-        "title": "tauri-leptos-example",
-        "width": 800
-      }
-    ],
-    "withGlobalTauri": true
-  },
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Quark",
+  "mainBinaryName": "quark",
+  "version": "0.1.0",
+  "identifier": "com.jamesdavidclarke.quark",
   "build": {
     "beforeBuildCommand": "cargo xtask before-build",
     "beforeDevCommand": "trunk serve",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../src-ui/dist"
   },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "csp": null
+    },
+    "windows": [
+      {
+        "label": "main",
+        "title": "Quark",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 720,
+        "minHeight": 480,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ]
+  },
   "bundle": {
     "active": true,
+    "targets": "all",
     "category": "DeveloperTool",
-    "copyright": "",
-    "externalBin": [],
+    "copyright": "Copyright (C) 2026 James David Clarke",
+    "license": "GPL-3.0-or-later",
+    "licenseFile": "../LICENSE.md",
+    "shortDescription": "A batteries-included IDE written in Rust",
+    "longDescription": "Quark is a batteries-included IDE for Rust, Python, JavaScript and TypeScript with diagnostics, IntelliSense, a debugger, integrated terminals, source control, a test explorer, an AI assistant and an embedded browser.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -41,29 +50,11 @@
         "depends": []
       }
     },
-    "longDescription": "",
     "macOS": {
-      "dmg": {},
-      "entitlements": null,
-      "exceptionDomain": "",
-      "frameworks": [],
-      "providerShortName": null,
-      "signingIdentity": null
+      "dmg": {}
     },
-    "resources": [],
-    "shortDescription": "",
-    "targets": "all",
     "windows": {
-      "certificateThumbprint": null,
-      "digestAlgorithm": "sha256",
-      "timestampUrl": ""
+      "digestAlgorithm": "sha256"
     }
-  },
-  "identifier": "cz.michalvavra.taurileptosexample",
-  "plugins": {
-    "cli": {},
-    "updater": {}
-  },
-  "productName": "tauri-leptos-example",
-  "version": "0.1.2"
+  }
 }

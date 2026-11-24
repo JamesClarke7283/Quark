@@ -1,34 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
 [package]
-name = "src_tauri"
-version = "0.1.2"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
-edition = "2024"
-rust-version = "1.85.1"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
-[build-dependencies]
-tauri-build = { version = "2.5.4", features = [] }
-
-[dependencies]
-serde_json = "1.0"
-serde = { version = "1.0", features = ["derive"] }
-tauri = { version = "2.10.1", features = [] }
-
-[features]
-# by default Tauri runs in production mode
-# when `tauri dev` runs it is executed with `cargo run --no-default-features` if `devPath` is an URL
-default = ["custom-protocol"]
-# this feature is used used for production builds where `devPath` points to the filesystem
-# DO NOT remove this
-custom-protocol = ["tauri/custom-protocol"]
+name = "quark"
+description = "Quark — a batteries-included IDE written in Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+default-run = "quark"
 
 [lib]
-# Distinct from the binary target (also `src_tauri`) so the cdylib doesn't
-# emit a colliding `src_tauri.dll`/`src_tauri.pdb`, which breaks Windows
-# bundling (WiX os error 3 / NSIS os error 5).
-name = "src_tauri_lib"
+# Distinct from the binary target (`quark`) so the cdylib does not emit a
+# colliding `quark.dll`/`quark.pdb`, which breaks Windows bundling.
+name = "quark_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "quark"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+quark-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2.12.7", features = [] }
+
+[features]
+# By default Tauri runs in production mode. When `tauri dev` runs it is
+# executed with `cargo run --no-default-features` if `devUrl` is a URL.
+default = ["custom-protocol"]
+# Used for production builds where the frontend is embedded in the binary.
+# DO NOT remove this.
+custom-protocol = ["tauri/custom-protocol"]

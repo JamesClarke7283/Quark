@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+[package]
+name = "quark-ai"
+description = "The Quark AI harness: providers, presets, sessions, tools and ChatGPT sign-in."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]

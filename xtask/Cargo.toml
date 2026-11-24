@@ -1,12 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
 [package]
-name = "xtask"
-version = "0.1.0"
-edition = "2024"
+name = "quark-xtask"
+description = "Build automation for Quark (`cargo xtask …`)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
 publish = false
 
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 base64 = "0.22"
 getrandom = "0.4"
-serde_json = "1"
-tempfile = "3"
+serde_json = { workspace = true }
+tempfile = { workspace = true }

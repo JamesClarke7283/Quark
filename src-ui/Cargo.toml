@@ -1,26 +1,35 @@
-[package]
-name = "src_ui"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.85.1"
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[package]
+name = "quark-ui"
+description = "The Quark user interface: Leptos compiled to WebAssembly. No JavaScript."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
 
 [dependencies]
-leptos = { version = "0.9.0-rc0", features = ["csr"] }
-console_log = "1.0"
-log = "0.4"
-console_error_panic_hook = "0.1"
+quark-protocol = { workspace = true }
+leptos = { version = "0.9.0-rc1", features = ["csr"] }
+console_error_panic_hook = "0.1.7"
+console_log = "1.1.0"
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde-wasm-bindgen = "0.6.5"
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+js-sys = "0.3.107"
+futures = { workspace = true }
 
-serde = { version = "1.0.228", features = ["derive"] }
-serde-wasm-bindgen = "0.6"
-tauri-wasm-rs = { git = "https://github.com/p1mo/tauri-wasm", features = [
-  "all",        # for all api bindings
-  "plugin-all", # for all plugin bindings. should you do this? no.
-] }
-
-futures = "0.3"
+[dependencies.web-sys]
+version = "0.3.107"
+features = ["Window", "Document", "Element", "HtmlElement"]
 
 [dev-dependencies]
-wasm-bindgen-test = "0.3"
-leptosfmt = "0.1"
+wasm-bindgen-test = "0.3.80"

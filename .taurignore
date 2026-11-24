@@ -1,4 +1,5 @@
 /src-ui
-/public
 /Cargo.toml
 /xtask
+/assets
+/target

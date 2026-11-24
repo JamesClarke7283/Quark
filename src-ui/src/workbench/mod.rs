@@ -4,6 +4,7 @@
 //! The editor island: tabs, the run controls, and whatever the active tab
 //! shows.
 
+mod diff;
 mod run;
 pub mod tabs;
 mod welcome;
@@ -36,11 +37,11 @@ pub fn EditorArea() -> impl IntoView {
                     None => view! { <welcome::Welcome /> }.into_any(),
                     Some((_, TabKind::Welcome)) => view! { <welcome::Welcome /> }.into_any(),
                     Some((_, TabKind::File { path })) => view! { <crate::editor::FileView path=path /> }.into_any(),
-                    Some((_, TabKind::Diff { path, .. })) => {
-                        view! { <EmptyState icon="difference" title="Changes" hint=path /> }.into_any()
+                    Some((_, TabKind::Diff { path, target })) => {
+                        view! { <diff::DiffView source=diff::DiffSource::Working { path, target } /> }.into_any()
                     }
-                    Some((_, TabKind::CommitDiff { rel_path, .. })) => {
-                        view! { <EmptyState icon="difference" title="Commit changes" hint=rel_path /> }.into_any()
+                    Some((_, TabKind::CommitDiff { commit, short_id, rel_path })) => {
+                        view! { <diff::DiffView source=diff::DiffSource::Commit { commit, short_id, rel_path } /> }.into_any()
                     }
                 }}
             </div>

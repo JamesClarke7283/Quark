@@ -18,6 +18,12 @@ use std::{
     sync::Arc,
 };
 
+mod data;
+mod index;
+mod js;
+mod python;
+mod util;
+
 use quark_protocol::{
     Language, Location, Pos, Range, Result, WorkspaceEdit,
     lang::{
@@ -55,7 +61,7 @@ pub struct Options {
 /// [`ProjectIndex::set_overlay`].
 #[derive(Debug, Default)]
 pub struct ProjectIndex {
-    _private: (),
+    inner: index::Inner,
 }
 
 impl ProjectIndex {
@@ -63,94 +69,204 @@ impl ProjectIndex {
         Self::default()
     }
 
-    /// Change the workspace root. Clears everything cached for the old one.
-    pub fn set_root(&self, _root: Option<PathBuf>) {}
+    /// Set (or clear) the workspace root. Changing it drops everything cached.
+    pub fn set_root(&self, root: Option<PathBuf>) {
+        self.inner.set_root(root);
+    }
 
-    /// Use `text` instead of the file on disk for `path` (an open, possibly
-    /// unsaved document). `None` removes the overlay.
-    pub fn set_overlay(&self, _path: &Path, _text: Option<Arc<str>>) {}
+    /// Supply the unsaved text of an open document, or `None` to go back to
+    /// what is on disk.
+    pub fn set_overlay(&self, path: &Path, text: Option<Arc<str>>) {
+        self.inner.set_overlay(path, text);
+    }
 
-    /// Forget what is cached for `path` (it changed on disk).
-    pub fn invalidate(&self, _path: &Path) {}
+    /// A file changed on disk.
+    pub fn invalidate(&self, path: &Path) {
+        self.inner.invalidate(path);
+    }
 }
 
-/// Whether Quark has a native analyser for `language`.
-pub fn supports(_language: Language) -> bool {
-    false
+fn is_js(language: Language) -> bool {
+    language.is_js_family()
 }
 
-/// Syntax errors and lint findings for one document.
-pub fn diagnostics(_source: &Source<'_>, _options: &Options) -> Vec<Diagnostic> {
-    Vec::new()
+/// Whether this crate analyses `language` at all.
+pub fn supports(language: Language) -> bool {
+    matches!(language, Language::Python | Language::Json | Language::Toml) || is_js(language)
+}
+
+/// Syntax errors and lint findings.
+pub fn diagnostics(source: &Source<'_>, options: &Options) -> Vec<Diagnostic> {
+    match source.language {
+        Language::Python => python::lint::diagnostics(source, options),
+        Language::Json => data::json::diagnostics(source.path, source.text),
+        Language::Toml => data::toml::diagnostics(source.text),
+        language if is_js(language) => js::diagnostics(source),
+        _ => Vec::new(),
+    }
 }
 
 /// Completions at `pos`.
-pub fn completions(_source: &Source<'_>, _pos: Pos, _index: &ProjectIndex) -> CompletionList {
-    CompletionList::default()
+pub fn completions(source: &Source<'_>, pos: Pos, index: &ProjectIndex) -> CompletionList {
+    match source.language {
+        Language::Python => python::complete::completions(source, pos, &index.inner),
+        language if is_js(language) => js::completions(source, pos),
+        _ => CompletionList::default(),
+    }
 }
 
-/// Documentation and type information for the symbol at `pos`.
-pub fn hover(_source: &Source<'_>, _pos: Pos, _index: &ProjectIndex) -> Option<Hover> {
-    None
+/// Documentation for the name at `pos`.
+pub fn hover(source: &Source<'_>, pos: Pos, index: &ProjectIndex) -> Option<Hover> {
+    match source.language {
+        Language::Python => python::navigate::hover(source, pos, &index.inner),
+        language if is_js(language) => js::hover(source, pos),
+        _ => None,
+    }
 }
 
-/// The signature of the call `pos` is inside of.
-pub fn signature_help(
-    _source: &Source<'_>,
-    _pos: Pos,
-    _index: &ProjectIndex,
-) -> Option<SignatureHelp> {
-    None
+/// The signature of the call around `pos`.
+pub fn signature_help(source: &Source<'_>, pos: Pos, index: &ProjectIndex) -> Option<SignatureHelp> {
+    match source.language {
+        Language::Python => python::navigate::signature_help(source, pos, &index.inner),
+        _ => None,
+    }
 }
 
-/// Where the symbol at `pos` is defined.
-pub fn definition(_source: &Source<'_>, _pos: Pos, _index: &ProjectIndex) -> Vec<Location> {
-    Vec::new()
+/// Where the name at `pos` is defined.
+pub fn definition(source: &Source<'_>, pos: Pos, index: &ProjectIndex) -> Vec<Location> {
+    match source.language {
+        Language::Python => python::navigate::definition(source, pos, &index.inner),
+        language if is_js(language) => js::definition(source, pos),
+        _ => Vec::new(),
+    }
 }
 
-/// Every reference to the symbol at `pos`, including its definition.
-pub fn references(_source: &Source<'_>, _pos: Pos, _index: &ProjectIndex) -> Vec<Location> {
-    Vec::new()
+/// Every use of the name at `pos`.
+pub fn references(source: &Source<'_>, pos: Pos, index: &ProjectIndex) -> Vec<Location> {
+    match source.language {
+        Language::Python => python::navigate::references(source, pos, &index.inner),
+        _ => Vec::new(),
+    }
 }
 
-/// The range and current name of the symbol at `pos`, if it can be renamed.
-pub fn prepare_rename(_source: &Source<'_>, _pos: Pos) -> Option<RenameTarget> {
-    None
+/// Whether the name at `pos` can be renamed, and what it is called now.
+pub fn prepare_rename(source: &Source<'_>, pos: Pos) -> Option<RenameTarget> {
+    match source.language {
+        Language::Python => python::navigate::prepare_rename(source, pos),
+        _ => None,
+    }
 }
 
-/// The edit that renames the symbol at `pos` to `new_name`.
-pub fn rename(
-    _source: &Source<'_>,
-    _pos: Pos,
-    _new_name: &str,
-    _index: &ProjectIndex,
-) -> Option<WorkspaceEdit> {
-    None
+/// The edit that renames the name at `pos`.
+pub fn rename(source: &Source<'_>, pos: Pos, new_name: &str, index: &ProjectIndex) -> Option<WorkspaceEdit> {
+    match source.language {
+        Language::Python => python::navigate::rename(source, pos, new_name, &index.inner),
+        _ => None,
+    }
 }
 
-/// The outline of a document.
-pub fn document_symbols(_source: &Source<'_>) -> Vec<DocSymbol> {
-    Vec::new()
+/// The outline of the document.
+pub fn document_symbols(source: &Source<'_>) -> Vec<DocSymbol> {
+    match source.language {
+        Language::Python => python::symbols::document_symbols(source),
+        language if is_js(language) => js::document_symbols(source),
+        _ => Vec::new(),
+    }
 }
 
-/// The whole document, formatted. `Ok(None)` means the language has no
-/// native formatter; an error means the document could not be formatted
-/// (typically because it does not parse).
-pub fn format(_source: &Source<'_>) -> Result<Option<String>> {
-    Ok(None)
+/// The formatted document, or `None` when it is already formatted or the
+/// language has no formatter here.
+pub fn format(source: &Source<'_>) -> Result<Option<String>> {
+    match source.language {
+        Language::Python => python::format::format(source),
+        Language::Json => data::json::format(source.path, source.text),
+        Language::Toml => data::toml::format(source.text),
+        _ => Ok(None),
+    }
 }
 
-/// Quick fixes and refactorings available for `range`.
-pub fn code_actions(
-    _source: &Source<'_>,
-    _range: Range,
-    _options: &Options,
-    _index: &ProjectIndex,
-) -> Vec<CodeAction> {
-    Vec::new()
+/// Quick fixes for the findings in `range`.
+pub fn code_actions(source: &Source<'_>, range: Range, options: &Options, _index: &ProjectIndex) -> Vec<CodeAction> {
+    match source.language {
+        Language::Python => python::lint::code_actions(source, range, options),
+        _ => Vec::new(),
+    }
 }
 
-/// Entry points and tests in a document.
-pub fn runnable_sites(_source: &Source<'_>) -> Vec<RunnableSite> {
-    Vec::new()
+/// Entry points and tests in the document.
+pub fn runnable_sites(source: &Source<'_>) -> Vec<RunnableSite> {
+    match source.language {
+        Language::Python => python::runnables::runnable_sites(source),
+        language if is_js(language) => js::runnable_sites(source),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source<'a>(path: &'a str, text: &'a str) -> Source<'a> {
+        Source { path: Path::new(path), text, language: Language::from_path(path), root: None }
+    }
+
+    #[test]
+    fn python_is_linted_outlined_and_formatted() {
+        let text = "import os
+
+
+def greet(name):
+    return 'hi ' + nam
+
+
+class Quark:
+    def spin(self):
+        return 0.5
+";
+        let src = source("/w/a.py", text);
+        let found = diagnostics(&src, &Options { ruff_select: vec!["E".into(), "F".into()] });
+        let codes: Vec<&str> = found.iter().filter_map(|diagnostic| diagnostic.code.as_deref()).collect();
+        assert!(codes.contains(&"F401"), "unused import: {codes:?}");
+        assert!(codes.contains(&"F821"), "undefined name: {codes:?}");
+        let symbols = document_symbols(&src);
+        assert_eq!(symbols.iter().map(|symbol| symbol.name.as_str()).collect::<Vec<_>>(), ["greet", "Quark"]);
+        let formatted = format(&source("/w/b.py", "x=1
+def f( a ):
+  return a
+")).unwrap().unwrap();
+        assert_eq!(formatted, "x = 1
+
+
+def f(a):
+    return a
+");
+        assert!(supports(Language::Python) && supports(Language::Tsx) && !supports(Language::Rust));
+    }
+
+    #[test]
+    fn python_completion_and_navigation() {
+        let text = "class Quark:
+    def spin(self) -> float:
+        \"\"\"Half a unit.\"\"\"
+        return 0.5
+
+q = Quark()
+q.sp
+";
+        let src = source("/w/c.py", text);
+        let index = ProjectIndex::new();
+        let list = completions(&src, Pos::new(6, 4), &index);
+        assert!(list.items.iter().any(|item| item.label == "spin"), "{:?}", list.items.iter().map(|i| &i.label).collect::<Vec<_>>());
+        let found = definition(&src, Pos::new(5, 5), &index);
+        assert_eq!(found.first().map(|location| location.range.start.line), Some(0));
+        assert!(hover(&src, Pos::new(5, 5), &index).is_some());
+    }
+
+    #[test]
+    fn data_files_are_checked() {
+        assert!(!diagnostics(&source("/w/a.json", "{ \"a\": 1, }"), &Options::default()).is_empty());
+        assert!(diagnostics(&source("/w/a.json", "{ \"a\": 1 }"), &Options::default()).is_empty());
+        assert!(!diagnostics(&source("/w/a.toml", "a = \n"), &Options::default()).is_empty());
+        assert!(diagnostics(&source("/w/unknown.xyz", "???"), &Options::default()).is_empty());
+    }
 }

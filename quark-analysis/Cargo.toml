@@ -15,3 +15,56 @@ publish = false
 
 [dependencies]
 quark-protocol = { workspace = true }
+quark-proc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+parking_lot = { workspace = true }
+anyhow = { workspace = true }
+dirs = { workspace = true }
+
+# Python: Astral's Ruff crates. They are internal component crates with
+# unstable APIs, so every one of them is pinned exactly.
+ruff_python_parser = "=0.0.23"
+ruff_python_ast = "=0.0.23"
+ruff_text_size = "=0.0.23"
+ruff_source_file = "=0.0.23"
+ruff_python_trivia = "=0.0.23"
+ruff_python_codegen = "=0.0.23"
+ruff_python_index = "=0.0.23"
+ruff_python_stdlib = "=0.0.23"
+ruff_python_formatter = "=0.0.23"
+ruff_formatter = "=0.0.23"
+ruff_diagnostics = "=0.0.23"
+ruff_linter = "=0.17.6"
+ruff_workspace = "=0.0.23"
+ruff_db = { version = "=0.0.23", default-features = false }
+ty_vendored = { version = "=0.0.23", features = ["deflate"] }
+
+# JavaScript and TypeScript: oxc for parsing and semantics.
+oxc_allocator = "=0.160.0"
+oxc_parser = "=0.160.0"
+oxc_ast = "=0.160.0"
+oxc_ast_visit = "=0.160.0"
+oxc_semantic = { version = "=0.160.0", features = ["jsdoc"] }
+oxc_span = "=0.160.0"
+oxc_syntax = "=0.160.0"
+oxc_diagnostics = "=0.160.0"
+oxc_resolver = "=11.24.3"
+
+# Formatting for JavaScript, TypeScript and JSON.
+biome_formatter = "=0.7.3"
+biome_js_formatter = "=0.7.3"
+biome_js_parser = "=0.7.3"
+biome_js_syntax = "=0.7.3"
+biome_languages = { version = "=0.7.3", features = ["lang_js"] }
+biome_json_formatter = "=0.7.3"
+biome_json_parser = "=0.7.3"
+biome_json_syntax = "=0.7.3"
+biome_rowan = "=0.7.3"
+
+# TOML formatting.
+taplo = { version = "=0.14.0", default-features = false }
+
+[dev-dependencies]
+tempfile = { workspace = true }

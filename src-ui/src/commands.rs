@@ -13,7 +13,9 @@ use crate::workspace;
 
 pub fn register(app: App) {
     let panel = |id: &'static str, title: &'static str, keys: &'static str, panel: PanelId| {
-        Command::new(id, "View", title, move || app.toggle_panel(panel)).icon(panel.icon()).keys(keys)
+        Command::new(id, "View", title, move || app.toggle_panel(panel))
+            .icon(panel.icon())
+            .keys(keys)
     };
     let overlay = move |overlay: Overlay| move || app.overlay.set(overlay.clone());
     let zoom = move |change: fn(f32) -> f32| {

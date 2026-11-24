@@ -9,7 +9,10 @@ use leptos::prelude::*;
 /// the three quarks in the scheme's accent roles, so it follows the accent
 /// the user picked. `size` is in rem.
 #[component]
-pub fn Logo(#[prop(default = 1.5)] size: f32, #[prop(optional, into)] class: String) -> impl IntoView {
+pub fn Logo(
+    #[prop(default = 1.5)] size: f32,
+    #[prop(optional, into)] class: String,
+) -> impl IntoView {
     view! {
         <svg
             class=class

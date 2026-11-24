@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use quark_protocol::{
     Result,
     git::{
-        BlameLine, CommitOptions, DiffTarget, FileDiff, GitBranch, GitCommit, GitFileStatus, GitOutput, GitStatus,
-        LineChange,
+        BlameLine, CommitOptions, DiffTarget, FileDiff, GitBranch, GitCommit, GitFileStatus,
+        GitOutput, GitStatus, LineChange,
     },
 };
 
@@ -97,8 +97,18 @@ pub fn git_delete_branch(state: App<'_>, name: String, force: bool) -> Result<()
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-pub fn git_log(state: App<'_>, skip: usize, limit: usize, path: Option<String>) -> Result<Vec<GitCommit>> {
-    quark_git::log(&state.root()?, skip, limit.min(500), path.as_deref().map(Path::new))
+pub fn git_log(
+    state: App<'_>,
+    skip: usize,
+    limit: usize,
+    path: Option<String>,
+) -> Result<Vec<GitCommit>> {
+    quark_git::log(
+        &state.root()?,
+        skip,
+        limit.min(500),
+        path.as_deref().map(Path::new),
+    )
 }
 
 #[tauri::command(async, rename_all = "snake_case")]

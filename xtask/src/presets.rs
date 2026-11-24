@@ -203,7 +203,11 @@ fn build_presets(catalogue: &Value) -> Result<Vec<Preset>> {
     }
     presets.sort_by(|a, b| {
         let key = |preset: &Preset| {
-            (preset.rank.unwrap_or(u32::MAX), preset.name.to_lowercase(), preset.id.clone())
+            (
+                preset.rank.unwrap_or(u32::MAX),
+                preset.name.to_lowercase(),
+                preset.id.clone(),
+            )
         };
         key(a).cmp(&key(b))
     });
@@ -318,7 +322,11 @@ fn chatgpt_models(catalogue: &Value) -> Vec<Model> {
 }
 
 fn sort_newest_first(models: &mut [Model]) {
-    models.sort_by(|a, b| b.release_date.cmp(&a.release_date).then_with(|| a.id.cmp(&b.id)));
+    models.sort_by(|a, b| {
+        b.release_date
+            .cmp(&a.release_date)
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 fn model_from(key: &str, model: &Value) -> Option<Model> {
@@ -337,7 +345,10 @@ fn model_from(key: &str, model: &Value) -> Option<Model> {
     let capabilities = model.get("capabilities");
     let reasoning = capabilities.and_then(|c| c.get("reasoning"));
     let supported = |value: Option<&Value>| {
-        value.and_then(|v| v.get("supported")).and_then(Value::as_bool).unwrap_or(false)
+        value
+            .and_then(|v| v.get("supported"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     };
     let listed: Vec<&str> = reasoning
         .and_then(|r| r.get("effort"))
@@ -360,7 +371,9 @@ fn model_from(key: &str, model: &Value) -> Option<Model> {
                 .any(|input| input == "image" || input.starts_with("image/"))
         });
     Some(Model {
-        name: text(model, "name").filter(|name| !name.is_empty()).unwrap_or_else(|| id.clone()),
+        name: text(model, "name")
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| id.clone()),
         id,
         context_window: limit("context"),
         max_output: limit("output"),
@@ -373,7 +386,10 @@ fn model_from(key: &str, model: &Value) -> Option<Model> {
 }
 
 fn text(value: &Value, field: &str) -> Option<String> {
-    value.get(field).and_then(Value::as_str).map(|text| text.trim().to_owned())
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_owned())
 }
 
 fn is_chat(model: &Value) -> bool {
@@ -409,7 +425,9 @@ fn is_loopback(url: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = match authority.strip_prefix('[') {
         Some(bracketed) => bracketed.split(']').next().unwrap_or(""),
-        None => authority.rsplit_once(':').map_or(authority, |(host, _)| host),
+        None => authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host),
     };
     let host = host.to_ascii_lowercase();
     host == "localhost"
@@ -464,7 +482,10 @@ fn render_model_list(models: &[Model]) -> String {
     if models.is_empty() {
         return "[]\n".into();
     }
-    let lines: Vec<String> = models.iter().map(|model| format!("  {}", render_model(model))).collect();
+    let lines: Vec<String> = models
+        .iter()
+        .map(|model| format!("  {}", render_model(model)))
+        .collect();
     format!("[\n{}\n]\n", lines.join(",\n"))
 }
 
@@ -501,7 +522,11 @@ fn render_presets(presets: &[Preset]) -> String {
             lines.push(format!("\"models\": [\n{}\n    ]", models.join(",\n")));
         }
         let _ = write!(out, "    {}", lines.join(",\n    "));
-        out.push_str(if index + 1 == presets.len() { "\n  }\n" } else { "\n  },\n" });
+        out.push_str(if index + 1 == presets.len() {
+            "\n  }\n"
+        } else {
+            "\n  },\n"
+        });
     }
     out.push_str("]\n");
     out
@@ -632,12 +657,30 @@ mod tests {
         let ids: Vec<&str> = presets.iter().map(|preset| preset.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["openai", "ollama", "lmstudio", "openrouter", "moonshotai", "deepseek", "acme", "zebra"]
+            [
+                "openai",
+                "ollama",
+                "lmstudio",
+                "openrouter",
+                "moonshotai",
+                "deepseek",
+                "acme",
+                "zebra"
+            ]
         );
         let ranks: Vec<Option<u32>> = presets.iter().map(|preset| preset.rank).collect();
         assert_eq!(
             ranks,
-            [Some(1), Some(2), Some(3), Some(4), Some(5), Some(9), None, None]
+            [
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(9),
+                None,
+                None
+            ]
         );
     }
 
@@ -658,7 +701,10 @@ mod tests {
         let vision = &acme.models[0];
         assert!(vision.vision && vision.reasoning && !vision.tools);
         assert_eq!(vision.efforts, ["low", "medium", "high"]);
-        assert_eq!((vision.context_window, vision.max_output), (Some(128_000), Some(8192)));
+        assert_eq!(
+            (vision.context_window, vision.max_output),
+            (Some(128_000), Some(8192))
+        );
 
         let plain = &acme.models[3];
         assert_eq!((plain.context_window, plain.max_output), (None, None));
@@ -668,7 +714,13 @@ mod tests {
     #[test]
     fn at_most_forty_models_are_kept_per_provider() {
         let models: Vec<Value> = (0..60)
-            .map(|n| chat_model(&format!("m-{n:02}"), &format!("2026-01-{:02}", n % 28 + 1), "https://api.many.test/v1"))
+            .map(|n| {
+                chat_model(
+                    &format!("m-{n:02}"),
+                    &format!("2026-01-{:02}", n % 28 + 1),
+                    "https://api.many.test/v1",
+                )
+            })
             .collect();
         let catalogue = json!({
             "many": provider("many", "Many", models),
@@ -677,7 +729,11 @@ mod tests {
         let presets = build_presets(&catalogue).unwrap();
         let many = presets.iter().find(|preset| preset.id == "many").unwrap();
         assert_eq!(many.models.len(), MAX_MODELS);
-        assert!(many.models.windows(2).all(|pair| pair[0].release_date >= pair[1].release_date));
+        assert!(
+            many.models
+                .windows(2)
+                .all(|pair| pair[0].release_date >= pair[1].release_date)
+        );
     }
 
     #[test]
@@ -688,15 +744,27 @@ mod tests {
         assert_eq!(ollama.base_url, "http://localhost:11434");
         assert!(ollama.local && ollama.models.is_empty());
 
-        let lmstudio = presets.iter().find(|preset| preset.id == "lmstudio").unwrap();
+        let lmstudio = presets
+            .iter()
+            .find(|preset| preset.id == "lmstudio")
+            .unwrap();
         assert_eq!(lmstudio.name, "LM Studio (local)");
         assert_eq!(lmstudio.kind, Kind::OpenAiCompatible);
         assert!(lmstudio.local && lmstudio.models.is_empty());
 
-        for url in ["http://localhost:8080/v1", "http://127.0.0.1:1234/v1", "http://[::1]:9/v1", "http://0.0.0.0:1"] {
+        for url in [
+            "http://localhost:8080/v1",
+            "http://127.0.0.1:1234/v1",
+            "http://[::1]:9/v1",
+            "http://0.0.0.0:1",
+        ] {
             assert!(is_loopback(url), "{url}");
         }
-        for url in ["https://api.openai.com/v1", "http://127.example.com/v1", "http://10.0.0.1/v1"] {
+        for url in [
+            "https://api.openai.com/v1",
+            "http://127.example.com/v1",
+            "http://10.0.0.1/v1",
+        ] {
             assert!(!is_loopback(url), "{url}");
         }
     }
@@ -730,9 +798,15 @@ mod tests {
         assert!(acme.get("rank").is_none());
         assert_eq!(acme["models"][0]["tools"], false);
         assert!(acme["models"][1].get("tools").is_none());
-        assert!(acme["models"][3].get("name").is_none(), "a name equal to the id is omitted");
+        assert!(
+            acme["models"][3].get("name").is_none(),
+            "a name equal to the id is omitted"
+        );
         // Every model occupies exactly one line.
-        let model_lines = first.lines().filter(|line| line.starts_with("      {\"id\":")).count();
+        let model_lines = first
+            .lines()
+            .filter(|line| line.starts_with("      {\"id\":"))
+            .count();
         let models: usize = presets.iter().map(|preset| preset.models.len()).sum();
         assert_eq!(model_lines, models);
         assert!(first.ends_with("]\n"));
@@ -756,7 +830,11 @@ mod tests {
         assert!(build_presets(&json!([1, 2, 3])).is_err());
         // Providers of an unexpected shape are skipped rather than fatal.
         let presets = build_presets(&json!({ "odd": 42, "empty": {} })).unwrap();
-        assert_eq!(presets.len(), 1, "only the hand-added Ollama preset remains");
+        assert_eq!(
+            presets.len(),
+            1,
+            "only the hand-added Ollama preset remains"
+        );
     }
 
     #[test]
@@ -778,15 +856,20 @@ mod tests {
         fs::write(&snapshot, synthetic().to_string()).unwrap();
         import(dir.path(), &snapshot).unwrap();
         let providers: Value =
-            serde_json::from_str(&fs::read_to_string(dir.path().join(PROVIDERS_OUTPUT)).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(dir.path().join(PROVIDERS_OUTPUT)).unwrap())
+                .unwrap();
         assert_eq!(providers[0]["id"], "openai");
         let chatgpt: Value =
-            serde_json::from_str(&fs::read_to_string(dir.path().join(CHATGPT_OUTPUT)).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(dir.path().join(CHATGPT_OUTPUT)).unwrap())
+                .unwrap();
         assert_eq!(chatgpt[0]["id"], "gpt-9-sol");
 
         fs::write(&snapshot, "{}").unwrap();
         let before = fs::read_to_string(dir.path().join(PROVIDERS_OUTPUT)).unwrap();
         assert!(import(dir.path(), &snapshot).is_err());
-        assert_eq!(fs::read_to_string(dir.path().join(PROVIDERS_OUTPUT)).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(dir.path().join(PROVIDERS_OUTPUT)).unwrap(),
+            before
+        );
     }
 }

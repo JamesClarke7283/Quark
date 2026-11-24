@@ -112,7 +112,8 @@ fn create(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// The directory `path` is in, or `None` for a bare file name (the current
 /// directory).
 fn parent_of(path: &Path) -> Option<&Path> {
-    path.parent().filter(|parent| !parent.as_os_str().is_empty())
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
 }
 
 fn write_through_temp(target: &Path, existing: Option<&Metadata>, bytes: &[u8]) -> io::Result<()> {

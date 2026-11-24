@@ -38,7 +38,12 @@ where
     let render = StoredValue::new(render);
     let scroll_top = RwSignal::new(0.0_f64);
     let (_, height) = use_element_size(node_ref);
-    let rem = Memo::new(move |_| 16.0 * f64::from(app.settings.with(|settings| settings.theme.zoom.clamp(0.7, 1.6))));
+    let rem = Memo::new(move |_| {
+        16.0 * f64::from(
+            app.settings
+                .with(|settings| settings.theme.zoom.clamp(0.7, 1.6)),
+        )
+    });
     let row_px = move || row_rem * rem.get();
 
     let range = Memo::new(move |_| {
@@ -54,7 +59,9 @@ where
 
     Effect::new(move |_| {
         let Some(index) = reveal.get() else { return };
-        let Some(element) = node_ref.get_untracked() else { return };
+        let Some(element) = node_ref.get_untracked() else {
+            return;
+        };
         let row = row_px();
         let top = pad_rem * rem.get_untracked() + index as f64 * row;
         let view_top = f64::from(element.scroll_top());

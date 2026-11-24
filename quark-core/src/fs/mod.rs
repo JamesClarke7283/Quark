@@ -188,7 +188,14 @@ mod tests {
     fn folders_come_first_then_natural_order() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        for name in ["file10.txt", "file2.txt", "File1.txt", "b.rs", "A.rs", "zeta"] {
+        for name in [
+            "file10.txt",
+            "file2.txt",
+            "File1.txt",
+            "b.rs",
+            "A.rs",
+            "zeta",
+        ] {
             fs::write(root.join(name), "x").unwrap();
         }
         for name in ["src", "Docs", "assets10", "assets9"] {
@@ -232,7 +239,10 @@ mod tests {
         fs::create_dir(root.join(".git")).unwrap();
 
         let hidden_off = ListOptions::default();
-        assert_eq!(names(&read_dir(root, None, &hidden_off).unwrap()), ["main.rs"]);
+        assert_eq!(
+            names(&read_dir(root, None, &hidden_off).unwrap()),
+            ["main.rs"]
+        );
 
         let entries = read_dir(root, None, &show_all()).unwrap();
         assert_eq!(names(&entries), [".git", ".github", ".env", "main.rs"]);
@@ -254,7 +264,11 @@ mod tests {
     fn ignored_entries_are_flagged_or_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::write(root.join(".gitignore"), "target/\n*.log\n/only-at-root.txt\n").unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "target/\n*.log\n/only-at-root.txt\n",
+        )
+        .unwrap();
         fs::create_dir_all(root.join("target/debug")).unwrap();
         fs::create_dir_all(root.join("src/nested")).unwrap();
         fs::write(root.join("build.log"), "x").unwrap();

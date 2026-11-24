@@ -136,9 +136,12 @@ pub(crate) struct Located<'w> {
 fn root_modules(root_file: &Path) -> Arc<Vec<String>> {
     type Key = (PathBuf, Option<(SystemTime, u64)>);
     static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Vec<String>>>>> = OnceLock::new();
-    let state = std::fs::metadata(root_file)
-        .ok()
-        .map(|meta| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()));
+    let state = std::fs::metadata(root_file).ok().map(|meta| {
+        (
+            meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            meta.len(),
+        )
+    });
     let key = (root_file.to_path_buf(), state);
     let cache = CACHE.get_or_init(Default::default);
     if let Some(modules) = cache.lock().get(&key) {
@@ -187,7 +190,10 @@ pub(crate) fn module_from_path(rel: &Path) -> Option<Vec<String>> {
 /// root above it; when several targets share that directory (`src/lib.rs`
 /// and `src/main.rs`, or the files of `tests/`), the one whose root declares
 /// the file's top-level module wins.
-pub(crate) fn locate<'w>(workspaces: &'w [Arc<CargoWorkspace>], file: &Path) -> Option<Located<'w>> {
+pub(crate) fn locate<'w>(
+    workspaces: &'w [Arc<CargoWorkspace>],
+    file: &Path,
+) -> Option<Located<'w>> {
     let packages = || workspaces.iter().flat_map(|w| w.packages.iter());
 
     for package in packages() {
@@ -250,7 +256,13 @@ pub(crate) fn locate<'w>(workspaces: &'w [Arc<CargoWorkspace>], file: &Path) -> 
 // ---------------------------------------------------------------------------
 
 /// `cargo` followed by `args`, as a task of the given kind.
-fn cargo_task(env: Env<'_>, kind: TaskKind, label: String, args: Vec<String>, cwd: &Path) -> TaskSpec {
+fn cargo_task(
+    env: Env<'_>,
+    kind: TaskKind,
+    label: String,
+    args: Vec<String>,
+    cwd: &Path,
+) -> TaskSpec {
     spec::task(env.root(), kind, label, SOURCE, "cargo", args, cwd)
 }
 
@@ -426,7 +438,11 @@ pub(crate) fn workspace_tasks(
             env,
             TaskKind::Build,
             format!("Build {}", owner.package.name),
-            vec!["build".to_owned(), "-p".to_owned(), owner.package.name.clone()],
+            vec![
+                "build".to_owned(),
+                "-p".to_owned(),
+                owner.package.name.clone(),
+            ],
             &workspace.root,
         ));
     }
@@ -459,9 +475,11 @@ pub(crate) fn workspace_tasks(
                 strs(&["test"]),
                 &workspace.root,
             ));
-            tasks
-                .test
-                .extend(many.iter().filter(|p| !is_active(p)).map(|p| package_test(p)));
+            tasks.test.extend(
+                many.iter()
+                    .filter(|p| !is_active(p))
+                    .map(|p| package_test(p)),
+            );
         }
     }
     tasks

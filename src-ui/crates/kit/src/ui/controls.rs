@@ -83,7 +83,11 @@ pub fn Slider(
     #[prop(optional, into)] label: String,
 ) -> impl IntoView {
     let percent = move || {
-        if max > min { ((value.get() - min) / (max - min) * 100.0).clamp(0.0, 100.0) } else { 0.0 }
+        if max > min {
+            ((value.get() - min) / (max - min) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        }
     };
     let parse = |event: &web_sys::Event| event_target_value(event).parse::<f64>().ok();
     view! {
@@ -193,7 +197,12 @@ where
     let app = use_app();
     let current = move || {
         let value = value.get();
-        options.with(|options| options.iter().find(|(option, _)| *option == value).map(|(_, label)| label.clone()))
+        options.with(|options| {
+            options
+                .iter()
+                .find(|(option, _)| *option == value)
+                .map(|(_, label)| label.clone())
+        })
     };
     view! {
         <button

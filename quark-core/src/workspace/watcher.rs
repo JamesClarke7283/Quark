@@ -141,16 +141,6 @@ impl WatchHandle {
         };
         Self { tx, thread }
     }
-
-    /// The directories watched one by one, for tests.
-    #[cfg(test)]
-    pub(crate) fn watched_dirs(&self) -> Vec<PathBuf> {
-        let (tx, rx) = mpsc::channel();
-        if self.tx.send(Msg::Inspect(tx)).is_err() {
-            return Vec::new();
-        }
-        rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default()
-    }
 }
 
 impl Drop for WatchHandle {
@@ -178,17 +168,20 @@ enum Change {
 /// From the watcher's callback to the worker.
 enum Msg {
     /// A working-tree path to report.
-    Changed { path: PathBuf, change: Change },
+    Changed {
+        path: PathBuf,
+        change: Change,
+    },
     /// The state of a repository changed. `rules` when it was its exclude
     /// file, which changes what is ignored.
-    Git { rules: bool },
+    Git {
+        rules: bool,
+    },
     /// Events were lost; anything may have changed.
     Rescan,
     /// The backend reported an error.
     Failed(String),
     Stop,
-    #[cfg(test)]
-    Inspect(Sender<Vec<PathBuf>>),
 }
 
 /// What the callback does with a path.
@@ -441,7 +434,10 @@ fn reduce(root: &Path, dirs: &mut BTreeSet<PathBuf>, limit: usize) {
         // An ancestor sorts right before its descendants.
         let mut kept: Vec<PathBuf> = Vec::with_capacity(dirs.len());
         for dir in dirs.iter() {
-            if !kept.last().is_some_and(|ancestor| dir.starts_with(ancestor)) {
+            if !kept
+                .last()
+                .is_some_and(|ancestor| dir.starts_with(ancestor))
+            {
                 kept.push(dir.clone());
             }
         }
@@ -595,9 +591,10 @@ impl Worker {
         let batch = self
             .batch_started
             .map(|started| (self.last_change + QUIET).min(started + MAX_BATCH));
-        let git = self
-            .git_pending
-            .then(|| self.last_git.map_or_else(Instant::now, |at| at + GIT_THROTTLE));
+        let git = self.git_pending.then(|| {
+            self.last_git
+                .map_or_else(Instant::now, |at| at + GIT_THROTTLE)
+        });
         match (batch, git) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -638,10 +635,6 @@ impl Worker {
             }
             Msg::Failed(reason) => self.shared.warn(reason),
             Msg::Stop => {}
-            #[cfg(test)]
-            Msg::Inspect(reply) => {
-                let _ = reply.send(self.watched.iter().cloned().collect());
-            }
         }
     }
 
@@ -1062,10 +1055,7 @@ mod tests {
         for name in ["b.txt", "a.txt", "b.txt", "src/c.txt"] {
             batch.insert(root, root.join(name));
         }
-        assert_eq!(
-            batch.finish(root),
-            ["/w/a.txt", "/w/b.txt", "/w/src/c.txt"]
-        );
+        assert_eq!(batch.finish(root), ["/w/a.txt", "/w/b.txt", "/w/src/c.txt"]);
     }
 
     #[test]
@@ -1120,7 +1110,10 @@ mod tests {
     #[test]
     fn parents_never_leave_the_root() {
         let root = Path::new("/w/root");
-        assert_eq!(parent_within(root, Path::new("/w/root/a/b")), root.join("a"));
+        assert_eq!(
+            parent_within(root, Path::new("/w/root/a/b")),
+            root.join("a")
+        );
         assert_eq!(parent_within(root, Path::new("/w/root/a")), root);
         assert_eq!(parent_within(root, root), root);
         assert_eq!(parent_within(root, Path::new("/elsewhere/x")), root);

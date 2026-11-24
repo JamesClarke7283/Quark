@@ -20,7 +20,11 @@ pub enum DiffSource {
     /// The working tree or the index against what they are based on.
     Working { path: String, target: DiffTarget },
     /// One file of a commit against the commit's parent.
-    Commit { commit: String, short_id: String, rel_path: String },
+    Commit {
+        commit: String,
+        short_id: String,
+        rel_path: String,
+    },
 }
 
 /// The rows of a diff as HTML: hunks, line numbers of both sides, and the
@@ -55,9 +59,21 @@ fn rows_html(diff: &FileDiff) -> (String, bool) {
             }
             shown += 1;
             let (class, sign, tokens) = match line.kind {
-                DiffLineKind::Added => ("diff-row diff-add", "+", line.new_line.and_then(|n| new_tokens.get(n as usize - 1))),
-                DiffLineKind::Removed => ("diff-row diff-del", "\u{2212}", line.old_line.and_then(|n| old_tokens.get(n as usize - 1))),
-                DiffLineKind::Context => ("diff-row", " ", line.new_line.and_then(|n| new_tokens.get(n as usize - 1))),
+                DiffLineKind::Added => (
+                    "diff-row diff-add",
+                    "+",
+                    line.new_line.and_then(|n| new_tokens.get(n as usize - 1)),
+                ),
+                DiffLineKind::Removed => (
+                    "diff-row diff-del",
+                    "\u{2212}",
+                    line.old_line.and_then(|n| old_tokens.get(n as usize - 1)),
+                ),
+                DiffLineKind::Context => (
+                    "diff-row",
+                    " ",
+                    line.new_line.and_then(|n| new_tokens.get(n as usize - 1)),
+                ),
             };
             out.push_str("<div class=\"");
             out.push_str(class);
@@ -92,7 +108,9 @@ pub fn DiffView(source: DiffSource) -> impl IntoView {
         spawn(async move {
             let loaded = match source.get_value() {
                 DiffSource::Working { path, target } => api::git_diff_file(&path, target).await,
-                DiffSource::Commit { commit, rel_path, .. } => api::git_diff_commit_file(&commit, &rel_path).await,
+                DiffSource::Commit {
+                    commit, rel_path, ..
+                } => api::git_diff_commit_file(&commit, &rel_path).await,
             };
             diff.set(Some(loaded.map_err(|error| error.message)));
         });

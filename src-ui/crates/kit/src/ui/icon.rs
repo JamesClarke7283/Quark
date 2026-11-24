@@ -20,7 +20,11 @@ pub fn Icon(
     #[prop(optional)]
     fill: bool,
 ) -> impl IntoView {
-    let class = if fill { format!("icon icon-fill {class}") } else { format!("icon {class}") };
+    let class = if fill {
+        format!("icon icon-fill {class}")
+    } else {
+        format!("icon {class}")
+    };
     view! { <span class=class aria-hidden="true">{name}</span> }
 }
 
@@ -40,20 +44,25 @@ pub fn badge_for(path: &str) -> Badge {
     let lower = name.to_ascii_lowercase();
     match lower.as_str() {
         "cargo.toml" | "cargo.lock" => return Symbol("package_2", "var(--color-tok-number)"),
-        "package.json" | "package-lock.json" | "bun.lock" | "bun.lockb" | "pnpm-lock.yaml" | "yarn.lock" => {
+        "package.json" | "package-lock.json" | "bun.lock" | "bun.lockb" | "pnpm-lock.yaml"
+        | "yarn.lock" => {
             return Symbol("package_2", "var(--color-tok-string)");
         }
         "pyproject.toml" | "requirements.txt" | "uv.lock" | "pipfile" => {
             return Symbol("package_2", "var(--color-tok-function)");
         }
-        "dockerfile" | "containerfile" => return Symbol("deployed_code", "var(--color-tok-function)"),
+        "dockerfile" | "containerfile" => {
+            return Symbol("deployed_code", "var(--color-tok-function)");
+        }
         "makefile" | "justfile" => return Symbol("construction", "var(--color-tok-attribute)"),
         "license" | "license.md" | "license.txt" | "copying" | "copyright.md" => {
             return Symbol("verified_user", "var(--color-tok-attribute)");
         }
         "readme.md" | "readme" => return Symbol("menu_book", "var(--color-tok-function)"),
         "agents.md" | "claude.md" => return Symbol("smart_toy", "var(--color-tok-keyword)"),
-        ".gitignore" | ".gitattributes" | ".gitmodules" => return Symbol("commit", "var(--color-tok-regex)"),
+        ".gitignore" | ".gitattributes" | ".gitmodules" => {
+            return Symbol("commit", "var(--color-tok-regex)");
+        }
         _ => {}
     }
     let ext = extension(name).unwrap_or_default();
@@ -73,7 +82,9 @@ pub fn badge_for(path: &str) -> Badge {
         "svg" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "avif" => {
             Symbol("image", "var(--color-tok-string)")
         }
-        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" => Symbol("terminal", "var(--color-tok-string)"),
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" => {
+            Symbol("terminal", "var(--color-tok-string)")
+        }
         "c" | "h" => Letters("c", "var(--color-tok-type)"),
         "cpp" | "cc" | "cxx" | "hpp" | "hh" => Letters("c+", "var(--color-tok-type)"),
         "go" => Letters("go", "var(--color-tok-type)"),
@@ -81,7 +92,9 @@ pub fn badge_for(path: &str) -> Badge {
         "sql" | "db" | "sqlite" => Symbol("database", "var(--color-tok-constant)"),
         "xml" | "plist" => Symbol("code", "var(--color-tok-tag)"),
         "lock" => Symbol("lock", "var(--color-on-surface-variant)"),
-        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => Symbol("folder_zip", "var(--color-on-surface-variant)"),
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => {
+            Symbol("folder_zip", "var(--color-on-surface-variant)")
+        }
         "txt" | "log" | "" => Symbol("description", "var(--color-on-surface-variant)"),
         "diff" | "patch" => Symbol("difference", "var(--color-tok-inserted)"),
         "wasm" => Symbol("memory", "var(--color-tok-keyword)"),
@@ -120,13 +133,28 @@ mod tests {
 
     #[test]
     fn badges() {
-        assert!(matches!(badge_for("/w/src/main.rs"), Badge::Letters("rs", _)));
+        assert!(matches!(
+            badge_for("/w/src/main.rs"),
+            Badge::Letters("rs", _)
+        ));
         assert!(matches!(badge_for("app.test.tsx"), Badge::Letters("tx", _)));
-        assert!(matches!(badge_for("/w/Cargo.toml"), Badge::Symbol("package_2", _)));
-        assert!(matches!(badge_for("/w/README.md"), Badge::Symbol("menu_book", _)));
-        assert!(matches!(badge_for("notes.md"), Badge::Symbol("markdown", _)));
+        assert!(matches!(
+            badge_for("/w/Cargo.toml"),
+            Badge::Symbol("package_2", _)
+        ));
+        assert!(matches!(
+            badge_for("/w/README.md"),
+            Badge::Symbol("menu_book", _)
+        ));
+        assert!(matches!(
+            badge_for("notes.md"),
+            Badge::Symbol("markdown", _)
+        ));
         assert!(matches!(badge_for("photo.JPG"), Badge::Symbol("image", _)));
-        assert!(matches!(badge_for("unknown.xyz"), Badge::Symbol("draft", _)));
+        assert!(matches!(
+            badge_for("unknown.xyz"),
+            Badge::Symbol("draft", _)
+        ));
     }
 }
 
@@ -143,7 +171,9 @@ pub fn symbol_badge(kind: quark_protocol::lang::SymbolKind) -> (&'static str, &'
         K::Module | K::Namespace | K::Package => ("M", "var(--color-tok-namespace)"),
         K::Field | K::Property | K::Key => ("p", "var(--color-tok-property)"),
         K::Variable | K::Value | K::Reference => ("v", "var(--color-tok-variable)"),
-        K::Constant | K::Number | K::Boolean | K::Null | K::Unit => ("c", "var(--color-tok-constant)"),
+        K::Constant | K::Number | K::Boolean | K::Null | K::Unit => {
+            ("c", "var(--color-tok-constant)")
+        }
         K::String | K::Text => ("s", "var(--color-tok-string)"),
         K::TypeParameter => ("T", "var(--color-tok-type)"),
         K::Macro => ("m!", "var(--color-tok-macro)"),

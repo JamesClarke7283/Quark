@@ -18,7 +18,9 @@ use quark_protocol::{
 use quark_ui_kit::{demo::ROOT, prelude::*, util::query_param};
 
 fn panel(name: &str) -> Option<PanelId> {
-    PanelId::ALL.into_iter().find(|panel| format!("{panel:?}").eq_ignore_ascii_case(name))
+    PanelId::ALL
+        .into_iter()
+        .find(|panel| format!("{panel:?}").eq_ignore_ascii_case(name))
 }
 
 pub fn apply(app: App) {
@@ -43,7 +45,9 @@ pub fn apply(app: App) {
         let list: Vec<&str> = files.split(',').filter(|file| !file.is_empty()).collect();
         for (index, file) in list.iter().enumerate() {
             let last = index + 1 == list.len();
-            let range = line.filter(|_| last).map(|line| Range::point(Pos::new(line.saturating_sub(1), 0)));
+            let range = line
+                .filter(|_| last)
+                .map(|line| Range::point(Pos::new(line.saturating_sub(1), 0)));
             app.open_file_with(format!("{ROOT}/{file}"), range, false, last);
         }
     }
@@ -51,10 +55,14 @@ pub fn apply(app: App) {
         for (key, visible_default) in [("left", true), ("right", false), ("bottom", false)] {
             match query_param(key).as_deref() {
                 Some("none") => {
-                    if let Some(side) = [("left", quark_protocol::settings::DockSide::Left), ("right", quark_protocol::settings::DockSide::Right), ("bottom", quark_protocol::settings::DockSide::Bottom)]
-                        .into_iter()
-                        .find(|(name, _)| *name == key)
-                        .map(|(_, side)| side)
+                    if let Some(side) = [
+                        ("left", quark_protocol::settings::DockSide::Left),
+                        ("right", quark_protocol::settings::DockSide::Right),
+                        ("bottom", quark_protocol::settings::DockSide::Bottom),
+                    ]
+                    .into_iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, side)| side)
                     {
                         layout.dock_mut(side).visible = false;
                     }
@@ -73,11 +81,19 @@ pub fn apply(app: App) {
     match query_param("overlay").as_deref() {
         Some("palette") => app.overlay.set(Overlay::Palette(PaletteMode::Files)),
         Some("commands") => app.overlay.set(Overlay::Palette(PaletteMode::Commands)),
-        Some("settings") => app.overlay.set(Overlay::Settings(SettingsSection::Appearance)),
+        Some("settings") => app
+            .overlay
+            .set(Overlay::Settings(SettingsSection::Appearance)),
         Some("editor") => app.overlay.set(Overlay::Settings(SettingsSection::Editor)),
-        Some("languages") => app.overlay.set(Overlay::Settings(SettingsSection::Languages)),
-        Some("keyboard") => app.overlay.set(Overlay::Settings(SettingsSection::Keyboard)),
-        Some("providers") => app.overlay.set(Overlay::Settings(SettingsSection::Providers)),
+        Some("languages") => app
+            .overlay
+            .set(Overlay::Settings(SettingsSection::Languages)),
+        Some("keyboard") => app
+            .overlay
+            .set(Overlay::Settings(SettingsSection::Keyboard)),
+        Some("providers") => app
+            .overlay
+            .set(Overlay::Settings(SettingsSection::Providers)),
         Some("about") => app.overlay.set(Overlay::About),
         _ => {}
     }

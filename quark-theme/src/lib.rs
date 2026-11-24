@@ -43,12 +43,30 @@ pub struct Flavor {
 
 /// The accent presets, in the order the settings show them.
 pub const FLAVORS: [Flavor; 6] = [
-    Flavor { name: "Up", hex: "#2F7DF6" },
-    Flavor { name: "Down", hex: "#0E9C8A" },
-    Flavor { name: "Charm", hex: "#E0458B" },
-    Flavor { name: "Strange", hex: "#6750F0" },
-    Flavor { name: "Top", hex: "#E8A008" },
-    Flavor { name: "Bottom", hex: "#E2572B" },
+    Flavor {
+        name: "Up",
+        hex: "#2F7DF6",
+    },
+    Flavor {
+        name: "Down",
+        hex: "#0E9C8A",
+    },
+    Flavor {
+        name: "Charm",
+        hex: "#E0458B",
+    },
+    Flavor {
+        name: "Strange",
+        hex: "#6750F0",
+    },
+    Flavor {
+        name: "Top",
+        hex: "#E8A008",
+    },
+    Flavor {
+        name: "Bottom",
+        hex: "#E2572B",
+    },
 ];
 
 /// A complete set of design tokens for one appearance.
@@ -70,7 +88,10 @@ impl Theme {
 
     /// The value of one token.
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.tokens.iter().find(|(token, _)| *token == name).map(|(_, value)| value.as_str())
+        self.tokens
+            .iter()
+            .find(|(token, _)| *token == name)
+            .map(|(_, value)| value.as_str())
     }
 }
 
@@ -123,7 +144,10 @@ pub fn generate(accent: [u8; 3], style: ColorStyle, contrast: Contrast, dark: bo
     put("color-secondary", scheme.secondary);
     put("color-on-secondary", scheme.on_secondary);
     put("color-secondary-container", scheme.secondary_container);
-    put("color-on-secondary-container", scheme.on_secondary_container);
+    put(
+        "color-on-secondary-container",
+        scheme.on_secondary_container,
+    );
     put("color-tertiary", scheme.tertiary);
     put("color-on-tertiary", scheme.on_tertiary);
     put("color-tertiary-container", scheme.tertiary_container);
@@ -135,11 +159,20 @@ pub fn generate(accent: [u8; 3], style: ColorStyle, contrast: Contrast, dark: bo
     put("color-surface", scheme.surface);
     put("color-surface-dim", scheme.surface_dim);
     put("color-surface-bright", scheme.surface_bright);
-    put("color-surface-container-lowest", scheme.surface_container_lowest);
+    put(
+        "color-surface-container-lowest",
+        scheme.surface_container_lowest,
+    );
     put("color-surface-container-low", scheme.surface_container_low);
     put("color-surface-container", scheme.surface_container);
-    put("color-surface-container-high", scheme.surface_container_high);
-    put("color-surface-container-highest", scheme.surface_container_highest);
+    put(
+        "color-surface-container-high",
+        scheme.surface_container_high,
+    );
+    put(
+        "color-surface-container-highest",
+        scheme.surface_container_highest,
+    );
     put("color-on-surface", scheme.on_surface);
     put("color-on-surface-variant", scheme.on_surface_variant);
     put("color-outline", scheme.outline);
@@ -170,7 +203,11 @@ pub fn generate(accent: [u8; 3], style: ColorStyle, contrast: Contrast, dark: bo
         Contrast::High => 2,
     };
     let fg = |tone_dark: i32, tone_light: i32| {
-        if dark { (tone_dark + 4 * boost).min(96) } else { (tone_light - 6 * boost).max(12) }
+        if dark {
+            (tone_dark + 4 * boost).min(96)
+        } else {
+            (tone_light - 6 * boost).max(12)
+        }
     };
     let family = |design: &str, chroma: f64| -> TonalPalette {
         let design = Rgb::new_from_hex(design);
@@ -200,17 +237,32 @@ pub fn generate(accent: [u8; 3], style: ColorStyle, contrast: Contrast, dark: bo
     let magenta = family("#D94FB5", 52.0);
     status(
         &mut put,
-        ["color-success", "color-on-success", "color-success-container", "color-on-success-container"],
+        [
+            "color-success",
+            "color-on-success",
+            "color-success-container",
+            "color-on-success-container",
+        ],
         &green,
     );
     status(
         &mut put,
-        ["color-warning", "color-on-warning", "color-warning-container", "color-on-warning-container"],
+        [
+            "color-warning",
+            "color-on-warning",
+            "color-warning-container",
+            "color-on-warning-container",
+        ],
         &amber,
     );
     status(
         &mut put,
-        ["color-info", "color-on-info", "color-info-container", "color-on-info-container"],
+        [
+            "color-info",
+            "color-on-info",
+            "color-info-container",
+            "color-on-info-container",
+        ],
         &blue,
     );
 
@@ -228,7 +280,10 @@ pub fn generate(accent: [u8; 3], style: ColorStyle, contrast: Contrast, dark: bo
     let syntax = |design: &str, chroma: f64, tone_dark: i32, tone_light: i32| -> Rgb {
         family(design, chroma).tone(fg(tone_dark, tone_light))
     };
-    put("color-tok-comment", quiet.tone(if dark { 58 + 4 * boost } else { 52 - 5 * boost }));
+    put(
+        "color-tok-comment",
+        quiet.tone(if dark { 58 + 4 * boost } else { 52 - 5 * boost }),
+    );
     put(
         "color-tok-doc-comment",
         TonalPalette::of(seed_hue, 22.0).tone(if dark { 66 + 4 * boost } else { 46 - 5 * boost }),
@@ -282,16 +337,26 @@ pub fn generate(accent: [u8; 3], style: ColorStyle, contrast: Contrast, dark: bo
     put("color-ansi-magenta", ansi("#C65FD6", false));
     put("color-ansi-cyan", ansi("#1FA3B8", false));
     put("color-ansi-white", grey.tone(if dark { 84 } else { 56 }));
-    put("color-ansi-bright-black", grey.tone(if dark { 48 } else { 40 }));
+    put(
+        "color-ansi-bright-black",
+        grey.tone(if dark { 48 } else { 40 }),
+    );
     put("color-ansi-bright-red", ansi("#E5484D", true));
     put("color-ansi-bright-green", ansi("#35A35F", true));
     put("color-ansi-bright-yellow", ansi("#D9A514", true));
     put("color-ansi-bright-blue", ansi("#3D8BF2", true));
     put("color-ansi-bright-magenta", ansi("#C65FD6", true));
     put("color-ansi-bright-cyan", ansi("#1FA3B8", true));
-    put("color-ansi-bright-white", grey.tone(if dark { 98 } else { 72 }));
+    put(
+        "color-ansi-bright-white",
+        grey.tone(if dark { 98 } else { 72 }),
+    );
 
-    Theme { dark, accent, tokens }
+    Theme {
+        dark,
+        accent,
+        tokens,
+    }
 }
 
 /// The stylesheet with the default tokens: the light theme as Tailwind theme
@@ -346,7 +411,11 @@ mod tests {
         let [r, g, b] = parse_hex(hex).unwrap();
         let channel = |c: u8| {
             let c = f64::from(c) / 255.0;
-            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
     }
@@ -363,7 +432,12 @@ mod tests {
             for style in ColorStyle::ALL {
                 for contrast in [Contrast::Standard, Contrast::Medium, Contrast::High] {
                     for dark in [false, true] {
-                        themes.push(generate(parse_hex(flavor.hex).unwrap(), style, contrast, dark));
+                        themes.push(generate(
+                            parse_hex(flavor.hex).unwrap(),
+                            style,
+                            contrast,
+                            dark,
+                        ));
                     }
                 }
             }
@@ -402,9 +476,17 @@ mod tests {
         for theme in every_theme() {
             let get = |name: &str| theme.get(name).unwrap().to_owned();
             // Body text on every surface the shell uses.
-            for surface in ["color-field", "color-pane", "color-editor", "color-surface-container-high"] {
+            for surface in [
+                "color-field",
+                "color-pane",
+                "color-editor",
+                "color-surface-container-high",
+            ] {
                 let ratio = contrast(&get("color-on-surface"), &get(surface));
-                assert!(ratio >= 7.0, "on-surface on {surface}: {ratio:.2} ({theme:?})");
+                assert!(
+                    ratio >= 7.0,
+                    "on-surface on {surface}: {ratio:.2} ({theme:?})"
+                );
                 let ratio = contrast(&get("color-on-surface-variant"), &get(surface));
                 assert!(ratio >= 4.5, "on-surface-variant on {surface}: {ratio:.2}");
             }
@@ -436,7 +518,10 @@ mod tests {
                 let ratio = contrast(value, editor);
                 // Comments and punctuation are deliberately quieter.
                 let floor = match *name {
-                    "color-tok-comment" | "color-tok-meta" | "color-tok-quote" | "color-tok-punctuation" => 3.0,
+                    "color-tok-comment"
+                    | "color-tok-meta"
+                    | "color-tok-quote"
+                    | "color-tok-punctuation" => 3.0,
                     _ => 4.5,
                 };
                 assert!(
@@ -457,7 +542,11 @@ mod tests {
                 if !name.starts_with("color-ansi-") || name.ends_with("-black") {
                     continue;
                 }
-                let floor = if name.ends_with("white") && !theme.dark { 2.0 } else { 3.0 };
+                let floor = if name.ends_with("white") && !theme.dark {
+                    2.0
+                } else {
+                    3.0
+                };
                 let ratio = contrast(value, pane);
                 assert!(ratio >= floor, "{name} {value} on {pane}: {ratio:.2}");
             }
@@ -473,16 +562,32 @@ mod tests {
         assert!(luminance(light.get("color-editor").unwrap()) > 0.8);
         assert!(luminance(dark.get("color-editor").unwrap()) < 0.05);
 
-        let forced = ThemeSettings { mode: ThemeMode::Dark, ..ThemeSettings::default() };
+        let forced = ThemeSettings {
+            mode: ThemeMode::Dark,
+            ..ThemeSettings::default()
+        };
         assert!(theme(&forced, false).dark);
-        let forced = ThemeSettings { mode: ThemeMode::Light, ..ThemeSettings::default() };
+        let forced = ThemeSettings {
+            mode: ThemeMode::Light,
+            ..ThemeSettings::default()
+        };
         assert!(!theme(&forced, true).dark);
     }
 
     #[test]
     fn the_accent_decides_the_hue() {
-        let blue = generate(parse_hex("#2F7DF6").unwrap(), ColorStyle::Vibrant, Contrast::Standard, false);
-        let pink = generate(parse_hex("#E0458B").unwrap(), ColorStyle::Vibrant, Contrast::Standard, false);
+        let blue = generate(
+            parse_hex("#2F7DF6").unwrap(),
+            ColorStyle::Vibrant,
+            Contrast::Standard,
+            false,
+        );
+        let pink = generate(
+            parse_hex("#E0458B").unwrap(),
+            ColorStyle::Vibrant,
+            Contrast::Standard,
+            false,
+        );
         assert_ne!(blue.get("color-primary"), pink.get("color-primary"));
         let [r, _, b] = parse_hex(blue.get("color-primary").unwrap()).unwrap();
         assert!(b > r, "a blue accent gives a blue primary");
@@ -492,8 +597,14 @@ mod tests {
 
     #[test]
     fn an_invalid_accent_falls_back_to_the_default() {
-        let broken = ThemeSettings { accent: "not a colour".into(), ..ThemeSettings::default() };
-        assert_eq!(theme(&broken, false), theme(&ThemeSettings::default(), false));
+        let broken = ThemeSettings {
+            accent: "not a colour".into(),
+            ..ThemeSettings::default()
+        };
+        assert_eq!(
+            theme(&broken, false),
+            theme(&ThemeSettings::default(), false)
+        );
     }
 
     #[test]

@@ -16,8 +16,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast::{
-    self as ast, Alias, Comprehension, ExceptHandler, Expr, ExprContext, ExprLambda, ModModule,
-    Parameter, Parameters, Pattern, Stmt, StmtClassDef, StmtFunctionDef, StmtImportFrom,
+    self as ast, Alias, Comprehension, ExceptHandler, Expr, ExprContext, ModModule, Parameter,
+    Parameters, Pattern, Stmt, StmtClassDef, StmtFunctionDef, StmtImportFrom,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -30,7 +30,7 @@ use crate::util::Doc;
 pub(crate) enum ScopeKind<'a> {
     Module,
     Function(&'a StmtFunctionDef),
-    Lambda(&'a ExprLambda),
+    Lambda,
     Class(&'a StmtClassDef),
     Comprehension,
 }
@@ -53,7 +53,7 @@ pub(crate) struct Scope<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Owner<'a> {
     Function(&'a StmtFunctionDef),
-    Lambda(&'a ExprLambda),
+    Lambda,
 }
 
 /// What created a binding, with what is needed to infer its type.
@@ -75,13 +75,23 @@ pub(crate) enum BindingKind<'a> {
     },
     /// The target of a `for` loop or comprehension; `direct` when the name
     /// is the whole target rather than part of an unpacking.
-    Loop { iter: &'a Expr, direct: bool },
+    Loop {
+        iter: &'a Expr,
+        direct: bool,
+    },
     /// `with context as name`.
-    With { context: &'a Expr, direct: bool },
+    With {
+        context: &'a Expr,
+        direct: bool,
+    },
     /// `except type_ as name`.
-    Except { type_: Option<&'a Expr> },
+    Except {
+        type_: Option<&'a Expr>,
+    },
     /// `import a.b` or `import a.b as name`.
-    Import { alias: &'a Alias },
+    Import {
+        alias: &'a Alias,
+    },
     /// `from module import name`.
     ImportFrom {
         import: &'a StmtImportFrom,
@@ -92,7 +102,9 @@ pub(crate) enum BindingKind<'a> {
     /// A capture in a `match` pattern.
     Capture,
     TypeParam,
-    TypeAlias { value: &'a Expr },
+    TypeAlias {
+        value: &'a Expr,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -350,10 +362,11 @@ impl<'a> Scopes<'a> {
     }
 
     /// The class scope index of the class `class`, when it was walked.
+    #[cfg(test)]
     pub fn class_scope(&self, class: &StmtClassDef) -> Option<usize> {
-        self.scopes.iter().position(
-            |s| matches!(s.kind, ScopeKind::Class(c) if std::ptr::eq(c, class)),
-        )
+        self.scopes
+            .iter()
+            .position(|s| matches!(s.kind, ScopeKind::Class(c) if std::ptr::eq(c, class)))
     }
 
     /// The name occurrence covering or touching `offset`.
@@ -433,10 +446,12 @@ fn enclosing_function_binding(
     let mut current = scopes[scope].parent;
     while let Some(index) = current {
         let candidate = &scopes[index];
-        let is_function = matches!(candidate.kind, ScopeKind::Function(_) | ScopeKind::Lambda(_));
+        let is_function = matches!(candidate.kind, ScopeKind::Function(_) | ScopeKind::Lambda);
         if is_function
             && !candidate.nonlocals.contains(name)
-            && bindings.iter().any(|b| b.lexical == index && b.name == name)
+            && bindings
+                .iter()
+                .any(|b| b.lexical == index && b.name == name)
         {
             return Some(index);
         }
@@ -505,7 +520,12 @@ impl<'a> Walker<'a> {
     /// Bind the names of an assignment-like target. `kind` builds the
     /// binding for a name; its argument says whether the name is the whole
     /// target.
-    fn bind_target(&mut self, target: &'a Expr, kind: &dyn Fn(bool) -> BindingKind<'a>, direct: bool) {
+    fn bind_target(
+        &mut self,
+        target: &'a Expr,
+        kind: &dyn Fn(bool) -> BindingKind<'a>,
+        direct: bool,
+    ) {
         match target {
             Expr::Name(name) => self.bind(name.id.as_str(), name.range, kind(direct)),
             Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
@@ -531,9 +551,7 @@ impl<'a> Walker<'a> {
             ),
             Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
                 let values: Option<&'a [Expr]> = match value {
-                    Some(Expr::Tuple(tuple)) if tuple.elts.len() == elts.len() => {
-                        Some(&tuple.elts)
-                    }
+                    Some(Expr::Tuple(tuple)) if tuple.elts.len() == elts.len() => Some(&tuple.elts),
                     Some(Expr::List(list)) if list.elts.len() == elts.len() => Some(&list.elts),
                     _ => None,
                 };
@@ -975,9 +993,9 @@ impl<'a> Visitor<'a> for Walker<'a> {
                 if let Some(parameters) = lambda.parameters.as_deref() {
                     self.visit_parameter_expressions(parameters, true);
                 }
-                self.push_scope(ScopeKind::Lambda(lambda), lambda.range);
+                self.push_scope(ScopeKind::Lambda, lambda.range);
                 if let Some(parameters) = lambda.parameters.as_deref() {
-                    self.bind_parameters(parameters, Owner::Lambda(lambda));
+                    self.bind_parameters(parameters, Owner::Lambda);
                 }
                 self.visit_expr(&lambda.body);
                 self.pop_scope();
@@ -1184,7 +1202,8 @@ class Box[T]:
     #[test]
     fn the_scope_at_a_position_follows_indentation() {
         // Lines 3, 4 and 7 hold only indentation, as while typing.
-        let text = "class A:\n    def m(self):\n        x = 1\n        \n    \ndef f():\n    pass\n    \n";
+        let text =
+            "class A:\n    def m(self):\n        x = 1\n        \n    \ndef f():\n    pass\n    \n";
         let parsed = parse_unchecked_source(text, PySourceType::Python);
         let scopes = Scopes::build(parsed.syntax());
         let doc = Doc::new(text);

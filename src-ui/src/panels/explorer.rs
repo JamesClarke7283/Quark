@@ -6,11 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use leptos::prelude::*;
-use quark_protocol::{
-    Severity,
-    fs::DirEntry,
-    git::GitChange,
-};
+use quark_protocol::{Severity, fs::DirEntry, git::GitChange};
 use quark_ui_kit::{
     prelude::*,
     ui::dialog,
@@ -39,7 +35,9 @@ struct Tree {
 
 impl Tree {
     fn root(&self) -> Option<String> {
-        self.app.workspace.with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone()))
+        self.app
+            .workspace
+            .with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone()))
     }
 
     fn load(&self, dir: String) {
@@ -64,7 +62,9 @@ impl Tree {
     }
 
     fn toggle(&self, dir: &str) {
-        let open = self.expanded.with_untracked(|expanded| expanded.contains(dir));
+        let open = self
+            .expanded
+            .with_untracked(|expanded| expanded.contains(dir));
         if open {
             self.expanded.update(|expanded| {
                 expanded.remove(dir);
@@ -78,7 +78,10 @@ impl Tree {
         if !self.dirs.with_untracked(|dirs| dirs.contains_key(dir)) {
             self.load(dir.to_owned());
         }
-        if !self.expanded.with_untracked(|expanded| expanded.contains(dir)) {
+        if !self
+            .expanded
+            .with_untracked(|expanded| expanded.contains(dir))
+        {
             self.expanded.update(|expanded| {
                 expanded.insert(dir.to_owned());
             });
@@ -112,7 +115,11 @@ impl Tree {
         let root = self.root()?;
         let selected = self.selected.get_untracked();
         let row = selected.and_then(|path| {
-            self.rows.with_untracked(|rows| rows.iter().find(|row| row.entry.path == path).map(|row| row.entry.clone()))
+            self.rows.with_untracked(|rows| {
+                rows.iter()
+                    .find(|row| row.entry.path == path)
+                    .map(|row| row.entry.clone())
+            })
         });
         Some(match row {
             Some(entry) if entry.is_dir_like => entry.path,
@@ -125,7 +132,8 @@ impl Tree {
         if entry.is_dir_like {
             self.toggle(&entry.path);
         } else {
-            self.app.open_file_with(entry.path.clone(), None, preview, !preview);
+            self.app
+                .open_file_with(entry.path.clone(), None, preview, !preview);
         }
     }
 
@@ -138,24 +146,39 @@ impl Tree {
         };
         let siblings: Vec<String> = self
             .dirs
-            .with_untracked(|dirs| dirs.get(&dir).map(|entries| entries.iter().map(|entry| entry.name.clone()).collect()))
+            .with_untracked(|dirs| {
+                dirs.get(&dir)
+                    .map(|entries| entries.iter().map(|entry| entry.name.clone()).collect())
+            })
             .unwrap_or_default();
         let validate = Callback::new(move |name: String| validate_name(&name, &siblings, true));
         let root = self.root().unwrap_or_default();
         let location = relative_path(&root, &dir);
-        let label = if location.is_empty() { "Name".to_owned() } else { format!("Name, in {location}") };
+        let label = if location.is_empty() {
+            "Name".to_owned()
+        } else {
+            format!("Name, in {location}")
+        };
         dialog::prompt(
             app,
             if folder { "New folder" } else { "New file" },
             label,
             "",
-            if folder { "Create folder" } else { "Create file" },
+            if folder {
+                "Create folder"
+            } else {
+                "Create file"
+            },
             Some(validate),
             move |name| {
                 let path = join_path(&dir, name.trim());
                 let dir = dir.clone();
                 spawn(async move {
-                    let result = if folder { api::fs_create_dir(&path).await } else { api::fs_create_file(&path).await };
+                    let result = if folder {
+                        api::fs_create_dir(&path).await
+                    } else {
+                        api::fs_create_file(&path).await
+                    };
                     match result {
                         Ok(()) => {
                             tree.expand(&dir);
@@ -165,7 +188,14 @@ impl Tree {
                                 app.open_file(path, None);
                             }
                         }
-                        Err(error) => app.error(if folder { "Could not create the folder" } else { "Could not create the file" }, &error),
+                        Err(error) => app.error(
+                            if folder {
+                                "Could not create the folder"
+                            } else {
+                                "Could not create the file"
+                            },
+                            &error,
+                        ),
                     }
                 });
             },
@@ -176,49 +206,72 @@ impl Tree {
         let tree = *self;
         let app = self.app;
         let from = entry.path.clone();
-        if app.tabs.with_untracked(|tabs| tabs.iter().any(|tab| tab.dirty && tab.path().is_some_and(|path| is_within(&from, path)))) {
-            app.info(format!("Save your changes to {} before renaming it.", entry.name));
+        if app.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .any(|tab| tab.dirty && tab.path().is_some_and(|path| is_within(&from, path)))
+        }) {
+            app.info(format!(
+                "Save your changes to {} before renaming it.",
+                entry.name
+            ));
             return;
         }
-        let Some(dir) = parent_dir(&from).map(str::to_owned) else { return };
+        let Some(dir) = parent_dir(&from).map(str::to_owned) else {
+            return;
+        };
         let current = entry.name.clone();
         let siblings: Vec<String> = self
             .dirs
-            .with_untracked(|dirs| dirs.get(&dir).map(|entries| entries.iter().map(|entry| entry.name.clone()).collect()))
+            .with_untracked(|dirs| {
+                dirs.get(&dir)
+                    .map(|entries| entries.iter().map(|entry| entry.name.clone()).collect())
+            })
             .unwrap_or_default();
         let validate = {
             let current = current.clone();
             Callback::new(move |name: String| {
-                if name.trim() == current { None } else { validate_name(&name, &siblings, false) }
+                if name.trim() == current {
+                    None
+                } else {
+                    validate_name(&name, &siblings, false)
+                }
             })
         };
-        dialog::prompt(app, format!("Rename {current}"), "New name", current.clone(), "Rename", Some(validate), move |name| {
-            let name = name.trim().to_owned();
-            if name == current {
-                return;
-            }
-            let (from, to) = (from.clone(), join_path(&dir, &name));
-            let dir = dir.clone();
-            spawn(async move {
-                match api::fs_rename(&from, &to).await {
-                    Ok(()) => {
-                        // Open tabs follow the file.
-                        app.tabs.update(|tabs| {
-                            for tab in tabs.iter_mut() {
-                                if let TabKind::File { path } = &mut tab.kind {
-                                    if is_within(&from, path) {
+        dialog::prompt(
+            app,
+            format!("Rename {current}"),
+            "New name",
+            current.clone(),
+            "Rename",
+            Some(validate),
+            move |name| {
+                let name = name.trim().to_owned();
+                if name == current {
+                    return;
+                }
+                let (from, to) = (from.clone(), join_path(&dir, &name));
+                let dir = dir.clone();
+                spawn(async move {
+                    match api::fs_rename(&from, &to).await {
+                        Ok(()) => {
+                            // Open tabs follow the file.
+                            app.tabs.update(|tabs| {
+                                for tab in tabs.iter_mut() {
+                                    if let TabKind::File { path } = &mut tab.kind
+                                        && is_within(&from, path)
+                                    {
                                         *path = format!("{to}{}", &path[from.len()..]);
                                     }
                                 }
-                            }
-                        });
-                        tree.load(dir);
-                        tree.selected.set(Some(to));
+                            });
+                            tree.load(dir);
+                            tree.selected.set(Some(to));
+                        }
+                        Err(error) => app.error("Could not rename", &error),
                     }
-                    Err(error) => app.error("Could not rename", &error),
-                }
-            });
-        });
+                });
+            },
+        );
     }
 
     fn delete(&self, entry: &DirEntry) {
@@ -232,7 +285,10 @@ impl Tree {
                 match api::fs_delete(&path).await {
                     Ok(()) => {
                         let closing: Vec<TabId> = app.tabs.with_untracked(|tabs| {
-                            tabs.iter().filter(|tab| tab.path().is_some_and(|open| is_within(&path, open))).map(|tab| tab.id).collect()
+                            tabs.iter()
+                                .filter(|tab| tab.path().is_some_and(|open| is_within(&path, open)))
+                                .map(|tab| tab.id)
+                                .collect()
                         });
                         for id in closing {
                             app.close_tab(id);
@@ -246,17 +302,30 @@ impl Tree {
                 }
             });
         };
-        let (confirm, trash) = app.settings.with_untracked(|settings| (settings.files.confirm_delete, settings.files.use_trash));
+        let (confirm, trash) = app
+            .settings
+            .with_untracked(|settings| (settings.files.confirm_delete, settings.files.use_trash));
         if !confirm {
             return run();
         }
-        let what = if entry.is_dir_like { "folder and everything in it" } else { "file" };
+        let what = if entry.is_dir_like {
+            "folder and everything in it"
+        } else {
+            "file"
+        };
         let message = if trash {
             format!("The {what} will be moved to the trash.")
         } else {
             format!("The {what} will be deleted permanently. This cannot be undone.")
         };
-        dialog::confirm(app, format!("Delete {name}?"), message, if trash { "Move to trash" } else { "Delete" }, true, run);
+        dialog::confirm(
+            app,
+            format!("Delete {name}?"),
+            message,
+            if trash { "Move to trash" } else { "Delete" },
+            true,
+            run,
+        );
     }
 
     fn menu(&self, entry: Option<&DirEntry>) -> Vec<MenuItem> {
@@ -276,14 +345,19 @@ impl Tree {
                 }
             };
             let root = self.root().unwrap_or_default();
-            let (for_rename, for_delete, for_duplicate) = (entry.clone(), entry.clone(), entry.clone());
+            let (for_rename, for_delete, for_duplicate) =
+                (entry.clone(), entry.clone(), entry.clone());
             let reveal = entry.path.clone();
             items.extend([
                 MenuItem::Separator,
-                MenuItem::action("Rename…", move || tree.rename(&for_rename)).icon("edit").keys(Some("F2".into())),
+                MenuItem::action("Rename…", move || tree.rename(&for_rename))
+                    .icon("edit")
+                    .keys(Some("F2".into())),
                 MenuItem::action("Duplicate", move || {
                     let from = for_duplicate.path.clone();
-                    let Some(dir) = parent_dir(&from).map(str::to_owned) else { return };
+                    let Some(dir) = parent_dir(&from).map(str::to_owned) else {
+                        return;
+                    };
                     spawn(async move {
                         match api::fs_copy_into(&from, &dir).await {
                             Ok(created) => {
@@ -295,10 +369,16 @@ impl Tree {
                     });
                 })
                 .icon("content_copy"),
-                MenuItem::action("Delete", move || tree.delete(&for_delete)).icon("delete").keys(Some("Del".into())).danger(),
+                MenuItem::action("Delete", move || tree.delete(&for_delete))
+                    .icon("delete")
+                    .keys(Some("Del".into()))
+                    .danger(),
                 MenuItem::Separator,
                 MenuItem::action("Copy path", copy(entry.path.clone())),
-                MenuItem::action("Copy relative path", copy(relative_path(&root, &entry.path).to_owned())),
+                MenuItem::action(
+                    "Copy relative path",
+                    copy(relative_path(&root, &entry.path).to_owned()),
+                ),
                 MenuItem::action("Show in file manager", move || {
                     let path = reveal.clone();
                     spawn(async move {
@@ -337,12 +417,26 @@ fn validate_name(name: &str, siblings: &[String], allow_nested: bool) -> Option<
 }
 
 /// Depth-first list of the visible entries.
-fn flatten(root: &str, dirs: &HashMap<String, Vec<DirEntry>>, expanded: &BTreeSet<String>) -> Vec<Row> {
-    fn walk(dir: &str, depth: u16, dirs: &HashMap<String, Vec<DirEntry>>, expanded: &BTreeSet<String>, out: &mut Vec<Row>) {
+fn flatten(
+    root: &str,
+    dirs: &HashMap<String, Vec<DirEntry>>,
+    expanded: &BTreeSet<String>,
+) -> Vec<Row> {
+    fn walk(
+        dir: &str,
+        depth: u16,
+        dirs: &HashMap<String, Vec<DirEntry>>,
+        expanded: &BTreeSet<String>,
+        out: &mut Vec<Row>,
+    ) {
         let Some(entries) = dirs.get(dir) else { return };
         for entry in entries {
             let open = entry.is_dir_like && expanded.contains(&entry.path);
-            out.push(Row { entry: entry.clone(), depth, expanded: open });
+            out.push(Row {
+                entry: entry.clone(),
+                depth,
+                expanded: open,
+            });
             if open && depth < 64 {
                 walk(&entry.path, depth + 1, dirs, expanded, out);
             }
@@ -359,12 +453,25 @@ pub fn Explorer() -> impl IntoView {
     let session = use_session();
     let dirs = RwSignal::new(HashMap::<String, Vec<DirEntry>>::new());
     let selected = RwSignal::new(None::<String>);
-    let root = Memo::new(move |_| app.workspace.with(|workspace| workspace.as_ref().map(|w| w.root.clone())));
+    let root = Memo::new(move |_| {
+        app.workspace
+            .with(|workspace| workspace.as_ref().map(|w| w.root.clone()))
+    });
     let rows = Memo::new(move |_| match root.get() {
-        Some(root) => dirs.with(|dirs| session.expanded.with(|expanded| flatten(&root, dirs, expanded))),
+        Some(root) => dirs.with(|dirs| {
+            session
+                .expanded
+                .with(|expanded| flatten(&root, dirs, expanded))
+        }),
         None => Vec::new(),
     });
-    let tree = Tree { app, dirs, expanded: session.expanded, selected, rows };
+    let tree = Tree {
+        app,
+        dirs,
+        expanded: session.expanded,
+        selected,
+        rows,
+    };
 
     // A new folder: load its root and whatever was expanded last time.
     Effect::new(move |_| {
@@ -377,7 +484,13 @@ pub fn Explorer() -> impl IntoView {
     Effect::new(move |_| {
         // Expanded directories that are not loaded yet (after a restore).
         let missing: Vec<String> = session.expanded.with(|expanded| {
-            dirs.with_untracked(|dirs| expanded.iter().filter(|dir| !dirs.contains_key(*dir)).cloned().collect())
+            dirs.with_untracked(|dirs| {
+                expanded
+                    .iter()
+                    .filter(|dir| !dirs.contains_key(*dir))
+                    .cloned()
+                    .collect()
+            })
         });
         if root.get_untracked().is_some() {
             for dir in missing {
@@ -395,10 +508,10 @@ pub fn Explorer() -> impl IntoView {
                 if dirs.contains_key(path) {
                     reload.insert(path.clone());
                 }
-                if let Some(parent) = parent_dir(path) {
-                    if dirs.contains_key(parent) {
-                        reload.insert(parent.to_owned());
-                    }
+                if let Some(parent) = parent_dir(path)
+                    && dirs.contains_key(parent)
+                {
+                    reload.insert(parent.to_owned());
                 }
             }
         });
@@ -420,7 +533,9 @@ pub fn Explorer() -> impl IntoView {
             let mut files = HashMap::new();
             let mut folders = HashSet::new();
             for file in &git.files {
-                let Some(change) = file.unstaged.or(file.staged) else { continue };
+                let Some(change) = file.unstaged.or(file.staged) else {
+                    continue;
+                };
                 let path = file.path.trim_end_matches(['/', '\\']).to_owned();
                 let mut dir = parent_dir(&path);
                 while let Some(parent) = dir {
@@ -448,7 +563,9 @@ pub fn Explorer() -> impl IntoView {
 
     let on_keydown = move |event: web_sys::KeyboardEvent| {
         let list = rows.get_untracked();
-        let current = selected.get_untracked().and_then(|path| list.iter().position(|row| row.entry.path == path));
+        let current = selected
+            .get_untracked()
+            .and_then(|path| list.iter().position(|row| row.entry.path == path));
         let select = |index: usize| {
             if let Some(row) = list.get(index) {
                 selected.set(Some(row.entry.path.clone()));
@@ -486,10 +603,10 @@ pub fn Explorer() -> impl IntoView {
                 let row = &list[index];
                 if row.entry.is_dir_like && row.expanded {
                     tree.toggle(&row.entry.path);
-                } else if let Some(parent) = parent_dir(&row.entry.path) {
-                    if list.iter().any(|row| row.entry.path == parent) {
-                        selected.set(Some(parent.to_owned()));
-                    }
+                } else if let Some(parent) = parent_dir(&row.entry.path)
+                    && list.iter().any(|row| row.entry.path == parent)
+                {
+                    selected.set(Some(parent.to_owned()));
                 }
                 true
             }
@@ -514,17 +631,24 @@ pub fn Explorer() -> impl IntoView {
     };
 
     let render = move |index: usize| {
-        let Some(row) = rows.with_untracked(|rows| rows.get(index).cloned()) else { return ().into_any() };
+        let Some(row) = rows.with_untracked(|rows| rows.get(index).cloned()) else {
+            return ().into_any();
+        };
         let entry = row.entry.clone();
         let path = entry.path.clone();
-        let (change, has_changes) = git.with_untracked(|(files, folders)| (files.get(&path).copied(), folders.contains(&path)));
+        let (change, has_changes) = git.with_untracked(|(files, folders)| {
+            (files.get(&path).copied(), folders.contains(&path))
+        });
         let is_selected = {
             let path = path.clone();
             move || selected.with(|selected| selected.as_deref() == Some(path.as_str()))
         };
         let worst = {
             let path = path.clone();
-            Memo::new(move |_| app.diagnostics.with(|diagnostics| diagnostics.worst_within(&path)))
+            Memo::new(move |_| {
+                app.diagnostics
+                    .with(|diagnostics| diagnostics.worst_within(&path))
+            })
         };
         let tint = match change {
             Some(GitChange::Modified | GitChange::TypeChanged) => "var(--color-git-modified)",
@@ -712,18 +836,39 @@ mod tests {
     #[test]
     fn only_expanded_directories_contribute_rows() {
         let mut dirs = HashMap::new();
-        dirs.insert("/w".to_owned(), vec![entry("/w/src", true), entry("/w/Cargo.toml", false)]);
-        dirs.insert("/w/src".to_owned(), vec![entry("/w/src/bin", true), entry("/w/src/main.rs", false)]);
-        dirs.insert("/w/src/bin".to_owned(), vec![entry("/w/src/bin/tool.rs", false)]);
+        dirs.insert(
+            "/w".to_owned(),
+            vec![entry("/w/src", true), entry("/w/Cargo.toml", false)],
+        );
+        dirs.insert(
+            "/w/src".to_owned(),
+            vec![entry("/w/src/bin", true), entry("/w/src/main.rs", false)],
+        );
+        dirs.insert(
+            "/w/src/bin".to_owned(),
+            vec![entry("/w/src/bin/tool.rs", false)],
+        );
 
         let mut expanded = BTreeSet::new();
-        let names = |rows: &[Row]| rows.iter().map(|row| (row.entry.name.clone(), row.depth)).collect::<Vec<_>>();
-        assert_eq!(names(&flatten("/w", &dirs, &expanded)), [("src".to_owned(), 0), ("Cargo.toml".to_owned(), 0)]);
+        let names = |rows: &[Row]| {
+            rows.iter()
+                .map(|row| (row.entry.name.clone(), row.depth))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&flatten("/w", &dirs, &expanded)),
+            [("src".to_owned(), 0), ("Cargo.toml".to_owned(), 0)]
+        );
 
         expanded.insert("/w/src".to_owned());
         assert_eq!(
             names(&flatten("/w", &dirs, &expanded)),
-            [("src".to_owned(), 0), ("bin".to_owned(), 1), ("main.rs".to_owned(), 1), ("Cargo.toml".to_owned(), 0)]
+            [
+                ("src".to_owned(), 0),
+                ("bin".to_owned(), 1),
+                ("main.rs".to_owned(), 1),
+                ("Cargo.toml".to_owned(), 0)
+            ]
         );
 
         // An expanded directory whose parent is collapsed stays hidden.
@@ -736,7 +881,11 @@ mod tests {
     fn names_are_validated() {
         let siblings = vec!["main.rs".to_owned()];
         assert_eq!(validate_name("lib.rs", &siblings, false), None);
-        assert_eq!(validate_name("", &siblings, false), None, "empty is handled by the dialog");
+        assert_eq!(
+            validate_name("", &siblings, false),
+            None,
+            "empty is handled by the dialog"
+        );
         assert!(validate_name("main.rs", &siblings, false).is_some());
         assert!(validate_name("a/b.rs", &siblings, false).is_some());
         assert_eq!(validate_name("a/b.rs", &siblings, true), None);

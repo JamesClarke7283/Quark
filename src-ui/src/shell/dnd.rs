@@ -35,7 +35,11 @@ pub fn begin(panel: PanelId, event: &web_sys::PointerEvent) {
     if event.button() != 0 {
         return;
     }
-    PENDING.set(Some(Pending { panel, start_x: f64::from(event.client_x()), start_y: f64::from(event.client_y()) }));
+    PENDING.set(Some(Pending {
+        panel,
+        start_x: f64::from(event.client_x()),
+        start_y: f64::from(event.client_y()),
+    }));
 }
 
 /// Whether a drag ended a moment ago, so the click that follows the release
@@ -65,7 +69,10 @@ struct Geometry {
 }
 
 fn geometry(app: App) -> Option<Geometry> {
-    let row = document().query_selector("[data-main-row]").ok().flatten()?;
+    let row = document()
+        .query_selector("[data-main-row]")
+        .ok()
+        .flatten()?;
     let rect = row.get_bounding_client_rect();
     let rail = document()
         .query_selector("[data-rail]")
@@ -76,7 +83,11 @@ fn geometry(app: App) -> Option<Geometry> {
     let layout = app.layout.get_untracked();
     let zone = |side: DockSide, minimum: f64| {
         let dock = layout.dock(side);
-        if dock.visible { f64::from(dock.size).max(minimum) } else { minimum }
+        if dock.visible {
+            f64::from(dock.size).max(minimum)
+        } else {
+            minimum
+        }
     };
     Some(Geometry {
         left: rect.left(),
@@ -113,11 +124,15 @@ fn index_at(side: DockSide, x: f64, y: f64, dragged: PanelId) -> usize {
         DockSide::Bottom => "[data-bottom-tabs] [data-panel]".to_owned(),
         _ => format!("[data-rail='{}'] [data-panel]", side_name(side)),
     };
-    let Ok(items) = document().query_selector_all(&selector) else { return usize::MAX };
+    let Ok(items) = document().query_selector_all(&selector) else {
+        return usize::MAX;
+    };
     let dragged = format!("{dragged:?}");
     let mut index = 0;
     for i in 0..items.length() {
-        let Some(element) = items.item(i).and_then(|node| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(node).ok())
+        let Some(element) = items
+            .item(i)
+            .and_then(|node| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(node).ok())
         else {
             continue;
         };
@@ -151,13 +166,20 @@ pub fn install(app: App) {
         }
         event.prevent_default();
         let target = target_at(app, x, y, pending.panel);
-        app.panel_drag.set(Some(PanelDrag { panel: pending.panel, x, y, target }));
+        app.panel_drag.set(Some(PanelDrag {
+            panel: pending.panel,
+            x,
+            y,
+            target,
+        }));
     });
     let released = window_event_listener(ev::pointerup, move |_| {
         if PENDING.take().is_none() {
             return;
         }
-        let Some(drag) = app.panel_drag.get_untracked() else { return };
+        let Some(drag) = app.panel_drag.get_untracked() else {
+            return;
+        };
         app.panel_drag.set(None);
         LAST_DROP_MS.set(now_ms());
         if let Some((side, index)) = drag.target {
@@ -213,7 +235,10 @@ pub fn Ghost() -> impl IntoView {
 pub fn DropZones() -> impl IntoView {
     let app = use_app();
     let dragging = Memo::new(move |_| app.panel_drag.with(Option::is_some));
-    let hovered = Memo::new(move |_| app.panel_drag.with(|drag| drag.and_then(|drag| drag.target).map(|(side, _)| side)));
+    let hovered = Memo::new(move |_| {
+        app.panel_drag
+            .with(|drag| drag.and_then(|drag| drag.target).map(|(side, _)| side))
+    });
     view! {
         <Show when=move || dragging.get()>
             {move || {

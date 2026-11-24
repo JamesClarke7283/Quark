@@ -11,8 +11,8 @@ mod providers;
 use leptos::prelude::*;
 use quark_protocol::{
     ai::{
-        AiEvent, AiEventEnvelope, AiMessage, AiPart, AiRole, AiSession, AiSessionSummary, ModelInfo, OAuthProgress,
-        ProviderConfig, StopReason, TokenUsage, ToolStatus,
+        AiEvent, AiEventEnvelope, AiMessage, AiPart, AiRole, AiSession, AiSessionSummary,
+        ModelInfo, OAuthProgress, ProviderConfig, StopReason, TokenUsage, ToolStatus,
     },
     events,
 };
@@ -70,18 +70,25 @@ impl Assistant {
         };
         provide_context(assistant);
         ipc::on::<AiEventEnvelope>(events::AI_EVENT, move |envelope| {
-            if assistant.session_id.with_untracked(|current| current.as_deref() == Some(envelope.session_id.as_str())) {
+            if assistant
+                .session_id
+                .with_untracked(|current| current.as_deref() == Some(envelope.session_id.as_str()))
+            {
                 assistant.apply(app, envelope.event);
             }
         });
-        ipc::on::<serde_json::Value>(events::AI_PROVIDERS_CHANGED, move |_| assistant.load_providers());
+        ipc::on::<serde_json::Value>(events::AI_PROVIDERS_CHANGED, move |_| {
+            assistant.load_providers()
+        });
         ipc::on::<OAuthProgress>(events::AI_OAUTH, move |progress| {
             match &progress {
                 OAuthProgress::Success { account, .. } => app.success(match account {
                     Some(account) => format!("Signed in to ChatGPT as {account}."),
                     None => "Signed in to ChatGPT.".to_owned(),
                 }),
-                OAuthProgress::Failed { message, .. } => app.toast(Toast::error(format!("ChatGPT sign-in failed: {message}"))),
+                OAuthProgress::Failed { message, .. } => {
+                    app.toast(Toast::error(format!("ChatGPT sign-in failed: {message}")))
+                }
                 OAuthProgress::Waiting { .. } => {}
             }
             assistant.oauth.set(match progress {
@@ -129,7 +136,11 @@ impl Assistant {
     fn show(self, session: Option<AiSession>) {
         match session {
             Some(session) => {
-                let messages: Vec<Message> = session.messages.into_iter().map(|message| self.message(message)).collect();
+                let messages: Vec<Message> = session
+                    .messages
+                    .into_iter()
+                    .map(|message| self.message(message))
+                    .collect();
                 self.session_id.set(Some(session.id));
                 self.title.set(session.title);
                 self.usage.set(session.usage);
@@ -153,7 +164,9 @@ impl Assistant {
 
     pub fn open(self, app: App, id: String) {
         if self.busy.get_untracked() {
-            app.toast(Toast::info("Wait for the answer to finish, or stop it, before switching conversations."));
+            app.toast(Toast::info(
+                "Wait for the answer to finish, or stop it, before switching conversations.",
+            ));
             return;
         }
         spawn(async move {
@@ -169,7 +182,10 @@ impl Assistant {
             if let Err(error) = api::ai_delete_session(&id).await {
                 return app.error("Could not delete the conversation", &error);
             }
-            if self.session_id.with_untracked(|current| current.as_deref() == Some(id.as_str())) {
+            if self
+                .session_id
+                .with_untracked(|current| current.as_deref() == Some(id.as_str()))
+            {
                 self.show(None);
             }
             self.load_sessions();
@@ -179,8 +195,9 @@ impl Assistant {
     /// The provider and model to use: the remembered choice when it still
     /// exists, else the first provider that is switched on.
     pub fn selection(self, app: App) -> Option<(ProviderConfig, ModelInfo)> {
-        let (wanted_provider, wanted_model) =
-            app.settings.with(|settings| (settings.ai.provider_id.clone(), settings.ai.model.clone()));
+        let (wanted_provider, wanted_model) = app
+            .settings
+            .with(|settings| (settings.ai.provider_id.clone(), settings.ai.model.clone()));
         self.providers.with(|providers| {
             let enabled = || providers.iter().filter(|provider| provider.enabled);
             let provider = wanted_provider
@@ -190,7 +207,12 @@ impl Assistant {
                 .clone();
             let model = wanted_model
                 .and_then(|id| provider.models.iter().find(|model| model.id == id))
-                .or_else(|| provider.default_model.as_ref().and_then(|id| provider.models.iter().find(|model| &model.id == id)))
+                .or_else(|| {
+                    provider
+                        .default_model
+                        .as_ref()
+                        .and_then(|id| provider.models.iter().find(|model| &model.id == id))
+                })
                 .or_else(|| provider.models.first())
                 .cloned()
                 .unwrap_or_else(|| ModelInfo {
@@ -216,8 +238,13 @@ impl Assistant {
             })
         };
         let parts_of = |id: &str| {
-            self.messages
-                .with_untracked(|messages| messages.iter().rev().find(|message| message.id == id).map(|message| message.parts))
+            self.messages.with_untracked(|messages| {
+                messages
+                    .iter()
+                    .rev()
+                    .find(|message| message.id == id)
+                    .map(|message| message.parts)
+            })
         };
         match event {
             AiEvent::UserMessage { message } => {
@@ -254,7 +281,11 @@ impl Assistant {
                     });
                 }
             }
-            AiEvent::ToolCallStarted { message_id, call_id, name } => {
+            AiEvent::ToolCallStarted {
+                message_id,
+                call_id,
+                name,
+            } => {
                 if let Some(parts) = parts_of(&message_id) {
                     parts.update(|parts| {
                         parts.push(AiPart::ToolCall {
@@ -268,7 +299,14 @@ impl Assistant {
                     });
                 }
             }
-            AiEvent::ToolCall { message_id, call_id, name, args, summary, status } => {
+            AiEvent::ToolCall {
+                message_id,
+                call_id,
+                name,
+                args,
+                summary,
+                status,
+            } => {
                 if let Some(parts) = parts_of(&message_id) {
                     parts.update(|parts| {
                         let call = AiPart::ToolCall { call_id: call_id.clone(), name, args, summary, status, result: None };
@@ -279,11 +317,18 @@ impl Assistant {
                     });
                 }
             }
-            AiEvent::ToolStatus { call_id, status: new_status } => {
+            AiEvent::ToolStatus {
+                call_id,
+                status: new_status,
+            } => {
                 if let Some(parts) = part_of(&call_id) {
                     parts.update(|parts| {
                         for part in parts {
-                            if let AiPart::ToolCall { call_id: id, status, .. } = part
+                            if let AiPart::ToolCall {
+                                call_id: id,
+                                status,
+                                ..
+                            } = part
                                 && *id == call_id
                             {
                                 *status = new_status;
@@ -295,11 +340,20 @@ impl Assistant {
                     app.reveal_panel(protocol::settings::PanelId::Assistant);
                 }
             }
-            AiEvent::ToolResult { call_id, status: new_status, result: new_result } => {
+            AiEvent::ToolResult {
+                call_id,
+                status: new_status,
+                result: new_result,
+            } => {
                 if let Some(parts) = part_of(&call_id) {
                     parts.update(|parts| {
                         for part in parts {
-                            if let AiPart::ToolCall { call_id: id, status, result, .. } = part
+                            if let AiPart::ToolCall {
+                                call_id: id,
+                                status,
+                                result,
+                                ..
+                            } = part
                                 && *id == call_id
                             {
                                 *status = new_status;
@@ -329,9 +383,12 @@ impl Assistant {
             AiEvent::TurnFinished { reason, error } => {
                 self.busy.set(false);
                 if let Some(error) = error {
-                    let last = self
-                        .messages
-                        .with_untracked(|messages| messages.last().filter(|message| message.role == AiRole::Assistant).cloned());
+                    let last = self.messages.with_untracked(|messages| {
+                        messages
+                            .last()
+                            .filter(|message| message.role == AiRole::Assistant)
+                            .cloned()
+                    });
                     match last {
                         Some(message) => message.error.set(Some(error)),
                         None => {
@@ -348,7 +405,9 @@ impl Assistant {
                         }
                     }
                 } else if reason == StopReason::Length {
-                    app.toast(Toast::info("The answer was cut off at the model's output limit. Ask it to continue."));
+                    app.toast(Toast::info(
+                        "The answer was cut off at the model's output limit. Ask it to continue.",
+                    ));
                 }
                 self.load_sessions();
             }

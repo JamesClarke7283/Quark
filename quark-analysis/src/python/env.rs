@@ -39,10 +39,13 @@ pub(crate) struct PyEnv {
     pub site: Vec<PathBuf>,
 }
 
+/// An environment and when it was detected.
+type Detected = (Instant, Arc<PyEnv>);
+
 /// Detected environments by workspace root.
 #[derive(Debug, Default)]
 pub(crate) struct EnvCache {
-    entries: Mutex<HashMap<Option<PathBuf>, (Instant, Arc<PyEnv>)>>,
+    entries: Mutex<HashMap<Option<PathBuf>, Detected>>,
 }
 
 impl EnvCache {
@@ -71,12 +74,6 @@ impl EnvCache {
 /// resort, asking the interpreter for its search path. Unit tests keep this
 /// off so that they never depend on what is installed.
 static AMBIENT_ENABLED: AtomicBool = AtomicBool::new(!cfg!(test));
-
-/// Allow or forbid using the ambient Python (see [`AMBIENT_ENABLED`]).
-#[cfg(test)]
-pub(crate) fn set_ambient_enabled(enabled: bool) {
-    AMBIENT_ENABLED.store(enabled, Ordering::Relaxed);
-}
 
 /// Find the environment of the workspace at `root`.
 fn detect(root: Option<&Path>) -> PyEnv {
@@ -138,7 +135,8 @@ fn site_packages(prefix: &Path) -> Vec<PathBuf> {
         versions.sort();
         for path in versions {
             let same = |other: &PathBuf| {
-                other == &path || matches!((other.canonicalize(), path.canonicalize()), (Ok(a), Ok(b)) if a == b)
+                other == &path
+                    || matches!((other.canonicalize(), path.canonicalize()), (Ok(a), Ok(b)) if a == b)
             };
             if !out.iter().any(same) {
                 out.push(path);
@@ -200,10 +198,7 @@ fn probed_sys_path() -> &'static [PathBuf] {
 
 /// Run `program -c "…print(sys.path)"` with a timeout.
 fn ask_sys_path(program: &str) -> Option<Vec<PathBuf>> {
-    use std::{
-        io::Read,
-        process::Stdio,
-    };
+    use std::{io::Read, process::Stdio};
     let mut child = quark_proc::command(program)
         .args([
             "-c",
@@ -550,7 +545,10 @@ pub(crate) fn stdlib_modules() -> &'static [String] {
 
 /// The names that can follow `import ` at the top level: first-party
 /// modules, the standard library and installed packages.
-pub(crate) fn top_level_modules(first_party: &[PathBuf], env: &PyEnv) -> Vec<(String, ModuleSource)> {
+pub(crate) fn top_level_modules(
+    first_party: &[PathBuf],
+    env: &PyEnv,
+) -> Vec<(String, ModuleSource)> {
     let mut out: Vec<(String, ModuleSource)> = Vec::new();
     let mut seen = BTreeSet::new();
     let mut local = BTreeSet::new();
@@ -791,7 +789,15 @@ mod tests {
     fn bundled_stubs_are_summarised_once() {
         let builtins = bundled_module("stdlib/builtins.pyi").expect("builtins");
         assert_eq!(builtins.name, "builtins");
-        assert!(builtins.get("str").unwrap().as_class().unwrap().member("upper").is_some());
+        assert!(
+            builtins
+                .get("str")
+                .unwrap()
+                .as_class()
+                .unwrap()
+                .member("upper")
+                .is_some()
+        );
         assert!(builtins.get("open").unwrap().as_function().is_some());
         let again = bundled_module("stdlib/builtins.pyi").unwrap();
         assert!(Arc::ptr_eq(&builtins, &again));

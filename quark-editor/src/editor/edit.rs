@@ -153,7 +153,11 @@ impl Editor {
                 n.is_whitespace()
                     || ";:.,=>".contains(n)
                     || self.language.brackets.iter().any(|b| b.1 == n)
-                    || self.language.auto_pairs.iter().any(|p| p.1 == n && p.0 != p.1)
+                    || self
+                        .language
+                        .auto_pairs
+                        .iter()
+                        .any(|p| p.1 == n && p.0 != p.1)
             }
         };
         if !room {
@@ -230,9 +234,8 @@ impl Editor {
         let mut edits = Vec::with_capacity(old.len());
         let mut places = Vec::with_capacity(old.len());
         let carets_only = old.iter().all(|&(a, h)| a == h);
-        let whole_lines = carets_only
-            && text.ends_with('\n')
-            && LINE_COPY.get() == Some(fingerprint(&text));
+        let whole_lines =
+            carets_only && text.ends_with('\n') && LINE_COPY.get() == Some(fingerprint(&text));
         if whole_lines {
             // Lines copied without a selection go above the current line.
             for &(_, head) in &old {
@@ -542,7 +545,10 @@ impl Editor {
     }
 
     /// One range per cursor: the selection, or what `caret` says for a caret.
-    fn deletion_ranges(&self, caret: impl Fn(&Self, usize) -> (usize, usize)) -> Vec<(usize, usize)> {
+    fn deletion_ranges(
+        &self,
+        caret: impl Fn(&Self, usize) -> (usize, usize),
+    ) -> Vec<(usize, usize)> {
         self.offsets()
             .into_iter()
             .map(|(anchor, head)| {

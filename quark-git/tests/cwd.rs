@@ -114,6 +114,6 @@ fn the_current_directory_does_not_narrow_the_view() {
     .unwrap();
     assert_eq!(history.len(), 2);
     quark_git::unstage_all(&repo.root).unwrap();
-    quark_git::discard(&repo.root, &[repo.root.clone()], false).unwrap();
+    quark_git::discard(&repo.root, std::slice::from_ref(&repo.root), false).unwrap();
     assert!(repo.changes().is_empty(), "{:?}", repo.changes());
 }

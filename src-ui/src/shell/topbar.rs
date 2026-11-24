@@ -17,12 +17,20 @@ use crate::workspace;
 #[component]
 pub fn TopBar() -> impl IntoView {
     let app = use_app();
-    let folder = Memo::new(move |_| app.workspace.with(|workspace| workspace.as_ref().map(|w| w.name.clone())));
+    let folder = Memo::new(move |_| {
+        app.workspace
+            .with(|workspace| workspace.as_ref().map(|w| w.name.clone()))
+    });
     let branch = Memo::new(move |_| {
-        app.git.with(|git| {
-            git.is_repo.then(|| git.branch.clone().or_else(|| git.head.as_ref().map(|head| head.chars().take(7).collect())))
-        })
-        .flatten()
+        app.git
+            .with(|git| {
+                git.is_repo.then(|| {
+                    git.branch
+                        .clone()
+                        .or_else(|| git.head.as_ref().map(|head| head.chars().take(7).collect()))
+                })
+            })
+            .flatten()
     });
 
     let app_menu = move |event: web_sys::MouseEvent| {
@@ -30,7 +38,8 @@ pub fn TopBar() -> impl IntoView {
             MenuItem::label("File"),
             MenuItem::command(app, "file.new"),
             MenuItem::command(app, "workspace.openFolder").titled("Open folder…"),
-            MenuItem::command(app, "workspace.close").disabled(app.workspace.with_untracked(Option::is_none)),
+            MenuItem::command(app, "workspace.close")
+                .disabled(app.workspace.with_untracked(Option::is_none)),
             MenuItem::Separator,
             MenuItem::label("Go"),
             MenuItem::command(app, "workbench.goToFile").titled("Go to file…"),
@@ -48,7 +57,9 @@ pub fn TopBar() -> impl IntoView {
     let folder_menu = move |event: web_sys::MouseEvent| {
         let mut items = vec![MenuItem::command(app, "workspace.openFolder").titled("Open folder…")];
         let home = app.info.with_untracked(|info| info.home_dir.clone());
-        let current = app.workspace.with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone()));
+        let current = app
+            .workspace
+            .with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone()));
         let recent: Vec<_> = app
             .recent
             .get_untracked()
@@ -77,9 +88,16 @@ pub fn TopBar() -> impl IntoView {
         open_menu_for(app, &event, items);
     };
 
-    let dock_toggle = move |side: DockSide, command: &'static str, label: &'static str, open: &'static str, closed: &'static str| {
+    let dock_toggle = move |side: DockSide,
+                            command: &'static str,
+                            label: &'static str,
+                            open: &'static str,
+                            closed: &'static str| {
         let visible = Memo::new(move |_| app.layout.with(|layout| layout.dock(side).visible));
-        let empty = Memo::new(move |_| app.layout.with(|layout| layout.dock(side).panels.is_empty()));
+        let empty = Memo::new(move |_| {
+            app.layout
+                .with(|layout| layout.dock(side).panels.is_empty())
+        });
         view! {
             <button
                 type="button"

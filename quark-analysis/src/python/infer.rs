@@ -481,15 +481,23 @@ impl Names for LocalEnv<'_, '_> {
     }
 }
 
+/// A parsed annotation string, or `None` when it does not parse.
+type ParsedAnnotation = Option<Rc<Parsed<ModExpression>>>;
+/// What identifies an import: where it is written, how many dots lead it,
+/// and the dotted name.
+type ImportKey = (Option<Origin>, u32, String);
+/// The symbol that owns a list of type parameters, and their names.
+type TypeParams = (Arc<Symbol>, Rc<Vec<String>>);
+
 /// The inference engine for one request.
 pub(crate) struct Engine<'i> {
     index: &'i Inner,
     root: Option<PathBuf>,
     env: Arc<PyEnv>,
     steps: Cell<u32>,
-    parsed: RefCell<HashMap<String, Option<Rc<Parsed<ModExpression>>>>>,
-    imports: RefCell<HashMap<(Option<Origin>, u32, String), Option<Arc<Module>>>>,
-    type_params: RefCell<HashMap<usize, (Arc<Symbol>, Rc<Vec<String>>)>>,
+    parsed: RefCell<HashMap<String, ParsedAnnotation>>,
+    imports: RefCell<HashMap<ImportKey, Option<Arc<Module>>>>,
+    type_params: RefCell<HashMap<usize, TypeParams>>,
 }
 
 impl<'i> Engine<'i> {
@@ -1271,7 +1279,10 @@ impl<'i> Engine<'i> {
                 info.decorators
                     .iter()
                     .any(|d| matches!(d.rsplit('.').next(), Some("dataclass" | "define" | "attrs")))
-            }) || matches!(c.symbol.name.as_str(), "NamedTuple" | "TypedDict" | "BaseModel")
+            }) || matches!(
+                c.symbol.name.as_str(),
+                "NamedTuple" | "TypedDict" | "BaseModel"
+            )
         });
         if !dataclass_like {
             return None;
@@ -1564,7 +1575,9 @@ impl<'i> Engine<'i> {
                     .map(Ty::Instance)
                     .unwrap_or(Ty::Unknown);
             }
-            if builtin("type") && call.arguments.args.len() == 1 && call.arguments.keywords.is_empty()
+            if builtin("type")
+                && call.arguments.args.len() == 1
+                && call.arguments.keywords.is_empty()
             {
                 return match self.eval(&call.arguments.args[0], env, depth) {
                     Ty::Instance(class) => Ty::Class(class),
@@ -1576,7 +1589,10 @@ impl<'i> Engine<'i> {
         match &callee {
             Ty::Function(function)
                 if function.symbol.name == "cast"
-                    && matches!(function.module.name.as_str(), "typing" | "typing_extensions") =>
+                    && matches!(
+                        function.module.name.as_str(),
+                        "typing" | "typing_extensions"
+                    ) =>
             {
                 match call.arguments.args.first() {
                     Some(target) => self.annotation(target, env, depth),
@@ -1753,7 +1769,10 @@ impl<'i> Engine<'i> {
                 let args: Vec<String> = class
                     .args
                     .iter()
-                    .map(|a| self.display_at(a, depth + 1).unwrap_or_else(|| "Any".into()))
+                    .map(|a| {
+                        self.display_at(a, depth + 1)
+                            .unwrap_or_else(|| "Any".into())
+                    })
                     .collect();
                 if args.is_empty() || args.iter().all(|a| a == "Any") {
                     Some(class.name().to_string())

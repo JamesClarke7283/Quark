@@ -803,10 +803,10 @@ mod tests {
             uri: "file:///a.rs".into(),
             range: range(1, 2, 1, 5),
         };
-        assert_eq!(locations(location.clone()), [expected.clone()]);
+        assert_eq!(locations(location.clone()), std::slice::from_ref(&expected));
         assert_eq!(
             locations(json!([location, {"nonsense": true}, 7])),
-            [expected.clone()]
+            std::slice::from_ref(&expected)
         );
         assert_eq!(locations(Value::Null), []);
         assert_eq!(locations(json!([])), []);

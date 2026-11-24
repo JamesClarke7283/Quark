@@ -54,8 +54,7 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
 fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
-    meta.is_file()
-        .then(|| (meta.modified().ok(), meta.len()))
+    meta.is_file().then(|| (meta.modified().ok(), meta.len()))
 }
 
 /// Applies nothing: Quark has no command line overriding the configuration.
@@ -250,7 +249,11 @@ mod tests {
         assert!(rules.enabled(Rule::LineTooLong));
         assert!(!rules.enabled(Rule::UnsortedImports));
 
-        let resolved = resolve(&file, Some(dir.path()), &["I".to_string(), "bogus".to_string()]);
+        let resolved = resolve(
+            &file,
+            Some(dir.path()),
+            &["I".to_string(), "bogus".to_string()],
+        );
         let rules = &resolved.settings.linter.rules;
         assert!(rules.enabled(Rule::UnsortedImports));
         assert!(!rules.enabled(Rule::UnusedImport));
@@ -317,6 +320,12 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let resolved = resolve(&root.join("a.py"), Some(&root), &[]);
         assert!(resolved.settings.linter.rules.enabled(Rule::UnusedImport));
-        assert!(!resolved.settings.linter.rules.enabled(Rule::UnsortedImports));
+        assert!(
+            !resolved
+                .settings
+                .linter
+                .rules
+                .enabled(Rule::UnsortedImports)
+        );
     }
 }

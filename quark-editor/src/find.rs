@@ -12,7 +12,11 @@ pub(crate) fn compile(query: &FindQuery) -> Result<Option<Regex>, String> {
     if query.pattern.is_empty() {
         return Ok(None);
     }
-    let mut pattern = if query.is_regex { query.pattern.clone() } else { regex::escape(&query.pattern) };
+    let mut pattern = if query.is_regex {
+        query.pattern.clone()
+    } else {
+        regex::escape(&query.pattern)
+    };
     if query.whole_word {
         pattern = format!(r"\b(?:{pattern})\b");
     }
@@ -24,7 +28,11 @@ pub(crate) fn compile(query: &FindQuery) -> Result<Option<Regex>, String> {
         .map_err(|error| match error {
             regex::Error::Syntax(message) => {
                 // The last line of the message is the human-readable part.
-                let reason = message.lines().last().unwrap_or("it is not valid").trim_start_matches("error: ");
+                let reason = message
+                    .lines()
+                    .last()
+                    .unwrap_or("it is not valid")
+                    .trim_start_matches("error: ");
                 format!("This is not a valid regular expression: {reason}")
             }
             other => other.to_string(),

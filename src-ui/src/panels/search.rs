@@ -15,7 +15,11 @@ use quark_ui_kit::{
 };
 
 fn globs(text: &str) -> Vec<String> {
-    text.split(',').map(str::trim).filter(|glob| !glob.is_empty()).map(str::to_owned).collect()
+    text.split(',')
+        .map(str::trim)
+        .filter(|glob| !glob.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[component]
@@ -41,7 +45,11 @@ pub fn SearchPanel() -> impl IntoView {
     let replacement = RwSignal::new(String::new());
     let include = RwSignal::new(String::new());
     let exclude = RwSignal::new(String::new());
-    let (case, word, regex) = (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
+    let (case, word, regex) = (
+        RwSignal::new(false),
+        RwSignal::new(false),
+        RwSignal::new(false),
+    );
     let details = RwSignal::new(false);
     let results = RwSignal::new(None::<SearchResults>);
     let problem = RwSignal::new(None::<String>);
@@ -96,7 +104,9 @@ pub fn SearchPanel() -> impl IntoView {
         }
     });
     let replace_all = move || {
-        let Some(found) = results.get_untracked() else { return };
+        let Some(found) = results.get_untracked() else {
+            return;
+        };
         let query = query();
         let with = replacement.get_untracked();
         let message = format!(
@@ -104,22 +114,29 @@ pub fn SearchPanel() -> impl IntoView {
             plural(found.total_matches as usize, "match", "matches"),
             plural(found.files.len(), "file", "files"),
         );
-        dialog::confirm(app, "Replace everywhere?", message, "Replace all", false, move || {
-            let (query, with) = (query.clone(), with.clone());
-            spawn(async move {
-                match api::search_replace(&query, &with).await {
-                    Ok(summary) => {
-                        app.success(format!(
-                            "Replaced {} in {}",
-                            plural(summary.replacements as usize, "match", "matches"),
-                            plural(summary.files_changed as usize, "file", "files"),
-                        ));
-                        run();
+        dialog::confirm(
+            app,
+            "Replace everywhere?",
+            message,
+            "Replace all",
+            false,
+            move || {
+                let (query, with) = (query.clone(), with.clone());
+                spawn(async move {
+                    match api::search_replace(&query, &with).await {
+                        Ok(summary) => {
+                            app.success(format!(
+                                "Replaced {} in {}",
+                                plural(summary.replacements as usize, "match", "matches"),
+                                plural(summary.files_changed as usize, "file", "files"),
+                            ));
+                            run();
+                        }
+                        Err(error) => app.error("Could not replace", &error),
                     }
-                    Err(error) => app.error("Could not replace", &error),
-                }
-            });
-        });
+                });
+            },
+        );
     };
     let has_folder = Memo::new(move |_| app.workspace.with(Option::is_some));
 
@@ -127,11 +144,11 @@ pub fn SearchPanel() -> impl IntoView {
     let field = NodeRef::<leptos::html::Input>::new();
     if let Some(crate::shell::PanelVisible(visible)) = use_context() {
         Effect::new(move |_| {
-            if visible.get() {
-                if let Some(element) = field.get() {
-                    _ = element.focus();
-                    element.select();
-                }
+            if visible.get()
+                && let Some(element) = field.get()
+            {
+                _ = element.focus();
+                element.select();
             }
         });
     }

@@ -41,10 +41,14 @@ struct Overlay {
     id: u64,
 }
 
+/// What the cache holds for one file: the value, and the state of the file
+/// it was derived from.
+type Entry<T> = (Stamp, Option<Arc<T>>);
+
 /// A cache of values derived from files, each valid for one [`Stamp`].
 #[derive(Debug)]
 pub(crate) struct FileCache<K, T> {
-    entries: Mutex<HashMap<K, (Stamp, Option<Arc<T>>)>>,
+    entries: Mutex<HashMap<K, Entry<T>>>,
 }
 
 impl<K, T> Default for FileCache<K, T> {
@@ -64,10 +68,7 @@ impl<K: Eq + Hash + Clone, T> FileCache<K, T> {
         self.entries.lock().remove(key);
     }
 
-    pub fn retain(&self, keep: impl Fn(&K) -> bool) {
-        self.entries.lock().retain(|key, _| keep(key));
-    }
-
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.lock().len()
     }
@@ -250,7 +251,10 @@ mod tests {
         let inner = Inner::default();
         assert_eq!(inner.read(&path).as_deref(), Some("x = 1\ny = 2\n"));
         std::fs::write(&path, b"ok = 1\n\xff\xfe").unwrap();
-        assert_eq!(inner.read(&path).as_deref(), Some("ok = 1\n\u{fffd}\u{fffd}"));
+        assert_eq!(
+            inner.read(&path).as_deref(),
+            Some("ok = 1\n\u{fffd}\u{fffd}")
+        );
     }
 
     #[test]

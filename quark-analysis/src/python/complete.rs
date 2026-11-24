@@ -223,7 +223,13 @@ pub(crate) fn symbol_detail(symbol: &Symbol, skip_first: bool) -> Option<String>
     }
 }
 
-fn symbol_item(tier: u8, symbol: &Symbol, kind: SymbolKind, skip_first: bool, out: &mut Completions) {
+fn symbol_item(
+    tier: u8,
+    symbol: &Symbol,
+    kind: SymbolKind,
+    skip_first: bool,
+    out: &mut Completions,
+) {
     out.push(
         tier,
         CompletionItem {
@@ -304,7 +310,12 @@ fn argument_items(cx: &Cx<'_>, site: &CallSite, offset: usize, out: &mut Complet
     };
     for signature in &signatures {
         for (i, param) in signature.params.iter().enumerate() {
-            if bound && i == 0 && matches!(param.kind, ParamKind::Positional | ParamKind::PositionalOnly)
+            if bound
+                && i == 0
+                && matches!(
+                    param.kind,
+                    ParamKind::Positional | ParamKind::PositionalOnly
+                )
             {
                 continue;
             }
@@ -348,7 +359,8 @@ fn scope_items(cx: &Cx<'_>, offset: usize, out: &mut Completions) {
             let binding = &scopes.bindings[last];
             // The word being typed is not a suggestion for itself.
             if binding.range.end().to_usize() == offset
-                && binding.range.start().to_usize() == ident_start_before(file.source.text, offset, false)
+                && binding.range.start().to_usize()
+                    == ident_start_before(file.source.text, offset, false)
                 && level.names.get(name).is_some_and(|all| all.len() == 1)
             {
                 continue;
@@ -366,7 +378,13 @@ fn scope_items(cx: &Cx<'_>, offset: usize, out: &mut Completions) {
         };
         for member in cx.engine.members(&Ty::Module(target)) {
             if member.submodule.is_none() && !member.symbol.is_private() {
-                symbol_item(tier::STAR, &member.symbol, member.symbol.kind(false), false, out);
+                symbol_item(
+                    tier::STAR,
+                    &member.symbol,
+                    member.symbol.kind(false),
+                    false,
+                    out,
+                );
             }
         }
     }
@@ -384,7 +402,13 @@ fn scope_items(cx: &Cx<'_>, offset: usize, out: &mut Completions) {
 }
 
 /// The completion item for a name bound in this document.
-fn binding_item(cx: &Cx<'_>, tier: u8, binding: &Binding<'_>, module_level: bool, out: &mut Completions) {
+fn binding_item(
+    cx: &Cx<'_>,
+    tier: u8,
+    binding: &Binding<'_>,
+    module_level: bool,
+    out: &mut Completions,
+) {
     let file = cx.file;
     let source = |node: &dyn Ranged| -> String {
         let range = node.range();
@@ -428,10 +452,7 @@ fn binding_item(cx: &Cx<'_>, tier: u8, binding: &Binding<'_>, module_level: bool
         );
         return;
     }
-    let in_class = matches!(
-        cx.scopes.scopes[binding.scope].kind,
-        ScopeKind::Class(_)
-    );
+    let in_class = matches!(cx.scopes.scopes[binding.scope].kind, ScopeKind::Class(_));
     let (kind, detail, documentation) = match binding.kind {
         BindingKind::Parameter { parameter, .. } => (
             SymbolKind::Variable,

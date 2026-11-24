@@ -8,9 +8,9 @@ use std::path::Path;
 use quark_protocol::{
     Language, Location, Pos, Range, Result, TextEdit, WorkspaceEdit,
     lang::{
-        CodeAction, CompletionItem, CompletionList, DocChange, DocOpen, DocSymbol,
-        FileDiagnostics, Hover, InlayHint, RenameTarget, Runnable, SemanticToken, ServerStatus,
-        SignatureHelp, WorkspaceSymbol,
+        CodeAction, CompletionItem, CompletionList, DocChange, DocOpen, DocSymbol, FileDiagnostics,
+        Hover, InlayHint, RenameTarget, Runnable, SemanticToken, ServerStatus, SignatureHelp,
+        WorkspaceSymbol,
     },
 };
 
@@ -52,7 +52,10 @@ pub async fn lang_completions(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_resolve_completion(state: App<'_>, item: CompletionItem) -> Result<CompletionItem> {
+pub async fn lang_resolve_completion(
+    state: App<'_>,
+    item: CompletionItem,
+) -> Result<CompletionItem> {
     state.lang.resolve_completion(item).await
 }
 
@@ -62,7 +65,11 @@ pub async fn lang_hover(state: App<'_>, path: String, pos: Pos) -> Result<Option
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_signature_help(state: App<'_>, path: String, pos: Pos) -> Result<Option<SignatureHelp>> {
+pub async fn lang_signature_help(
+    state: App<'_>,
+    path: String,
+    pos: Pos,
+) -> Result<Option<SignatureHelp>> {
     state.lang.signature_help(&path, pos).await
 }
 
@@ -97,12 +104,21 @@ pub async fn lang_workspace_symbols(state: App<'_>, query: String) -> Result<Vec
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_prepare_rename(state: App<'_>, path: String, pos: Pos) -> Result<Option<RenameTarget>> {
+pub async fn lang_prepare_rename(
+    state: App<'_>,
+    path: String,
+    pos: Pos,
+) -> Result<Option<RenameTarget>> {
     state.lang.prepare_rename(&path, pos).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_rename(state: App<'_>, path: String, pos: Pos, new_name: String) -> Result<WorkspaceEdit> {
+pub async fn lang_rename(
+    state: App<'_>,
+    path: String,
+    pos: Pos,
+    new_name: String,
+) -> Result<WorkspaceEdit> {
     state.lang.rename(&path, pos, &new_name).await
 }
 
@@ -117,7 +133,11 @@ pub async fn lang_format(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_code_actions(state: App<'_>, path: String, range: Range) -> Result<Vec<CodeAction>> {
+pub async fn lang_code_actions(
+    state: App<'_>,
+    path: String,
+    range: Range,
+) -> Result<Vec<CodeAction>> {
     state.lang.code_actions(&path, range).await
 }
 
@@ -127,7 +147,11 @@ pub async fn lang_run_code_action(state: App<'_>, token: String) -> Result<Optio
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_inlay_hints(state: App<'_>, path: String, range: Range) -> Result<Vec<InlayHint>> {
+pub async fn lang_inlay_hints(
+    state: App<'_>,
+    path: String,
+    range: Range,
+) -> Result<Vec<InlayHint>> {
     state.lang.inlay_hints(&path, range).await
 }
 

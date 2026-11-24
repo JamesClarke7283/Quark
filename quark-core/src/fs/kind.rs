@@ -174,7 +174,13 @@ fn is_avif(sample: &[u8]) -> bool {
     let major = &sample[8..12];
     let compatible = sample.get(16..end).unwrap_or(&[]);
     std::iter::once(major)
-        .chain(compatible.chunks_exact(4))
+        .chain(
+            compatible
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(<[u8; 4]>::as_slice),
+        )
         .any(|brand| brand == b"avif" || brand == b"avis")
 }
 

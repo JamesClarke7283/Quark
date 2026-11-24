@@ -62,9 +62,14 @@ fn is_word(c: char) -> bool {
 
 /// The start of the identifier that ends at `pos`.
 fn word_start(handle: DocHandle, pos: Pos) -> Pos {
-    let line = handle.with(|doc| doc.editor.line(pos.line as usize)).unwrap_or_default();
+    let line = handle
+        .with(|doc| doc.editor.line(pos.line as usize))
+        .unwrap_or_default();
     let before: Vec<char> = line.chars().take(pos.col as usize).collect();
-    let start = before.iter().rposition(|c| !is_word(*c)).map_or(0, |at| at + 1);
+    let start = before
+        .iter()
+        .rposition(|c| !is_word(*c))
+        .map_or(0, |at| at + 1);
     Pos::new(pos.line, start as u32)
 }
 
@@ -87,7 +92,10 @@ fn score(candidate: &str, typed: &str) -> Option<u32> {
     }
     // In order, not necessarily adjacent: `gtd` finds `go_to_definition`.
     let mut rest = lower.chars();
-    needle.chars().all(|wanted| rest.any(|c| c == wanted)).then_some(3)
+    needle
+        .chars()
+        .all(|wanted| rest.any(|c| c == wanted))
+        .then_some(3)
 }
 
 fn filter(items: &[CompletionItem], typed: &str) -> Vec<usize> {
@@ -96,13 +104,20 @@ fn filter(items: &[CompletionItem], typed: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(index, item)| {
             let text = item.filter_text.as_deref().unwrap_or(&item.label);
-            Some((score(text.trim_start_matches(|c: char| !is_word(c)), typed)?, index))
+            Some((
+                score(text.trim_start_matches(|c: char| !is_word(c)), typed)?,
+                index,
+            ))
         })
         .collect();
     // Within a class of match the server's order (already by relevance)
     // stays, which the stable sort guarantees.
     ranked.sort_by_key(|(rank, _)| *rank);
-    ranked.into_iter().take(MAX_SHOWN).map(|(_, index)| index).collect()
+    ranked
+        .into_iter()
+        .take(MAX_SHOWN)
+        .map(|(_, index)| index)
+        .collect()
 }
 
 impl Intel {
@@ -142,11 +157,16 @@ impl Intel {
             if self.serial.get_value() != ticket {
                 return;
             }
-            let Ok(list) = api::lang_completions(&path, at, trigger.as_deref()).await else { return };
+            let Ok(list) = api::lang_completions(&path, at, trigger.as_deref()).await else {
+                return;
+            };
             if self.serial.get_value() != ticket {
                 return;
             }
-            let Some(now) = cursor(handle).filter(|now| now.line == at.line && now.col >= at.col) else { return };
+            let Some(now) = cursor(handle).filter(|now| now.line == at.line && now.col >= at.col)
+            else {
+                return;
+            };
             let anchor = word_start(handle, now);
             let typed: String = handle
                 .with(|doc| doc.editor.line(now.line as usize))
@@ -158,13 +178,14 @@ impl Intel {
             let shown = filter(&list.items, &typed);
             // A list that only repeats what is already typed is noise.
             let pointless = shown.len() == 1 && list.items[shown[0]].label == typed;
-            self.completion.set((!shown.is_empty() && !pointless).then_some(Completion {
-                items: list.items,
-                shown,
-                selected: 0,
-                anchor,
-                incomplete: list.incomplete,
-            }));
+            self.completion
+                .set((!shown.is_empty() && !pointless).then_some(Completion {
+                    items: list.items,
+                    shown,
+                    selected: 0,
+                    anchor,
+                    incomplete: list.incomplete,
+                }));
         });
     }
 
@@ -207,22 +228,42 @@ impl Intel {
 
     /// Insert the selected item.
     pub fn accept(self, docs: Docs, path: String, handle: DocHandle) {
-        let Some(list) = self.completion.get_untracked() else { return };
+        let Some(list) = self.completion.get_untracked() else {
+            return;
+        };
         self.completion.set(None);
-        let Some(item) = list.shown.get(list.selected).and_then(|index| list.items.get(*index)).cloned() else { return };
+        let Some(item) = list
+            .shown
+            .get(list.selected)
+            .and_then(|index| list.items.get(*index))
+            .cloned()
+        else {
+            return;
+        };
         let Some(now) = cursor(handle) else { return };
         // The item's own range was computed when the list was asked for;
         // what has been typed since belongs to it too.
         let (range, text) = match &item.edit {
-            Some(edit) if edit.range.start.line == now.line => {
-                (Range::new(edit.range.start, now.max(edit.range.end)), edit.text.clone())
-            }
-            _ => (Range::new(list.anchor, now), item.insert_text.clone().unwrap_or_else(|| item.label.clone())),
+            Some(edit) if edit.range.start.line == now.line => (
+                Range::new(edit.range.start, now.max(edit.range.end)),
+                edit.text.clone(),
+            ),
+            _ => (
+                Range::new(list.anchor, now),
+                item.insert_text
+                    .clone()
+                    .unwrap_or_else(|| item.label.clone()),
+            ),
         };
         let changes = handle
             .update(|doc| {
-                doc.editor.set_selections(vec![Selection::new(range.start, range.end)]);
-                if item.is_snippet { doc.editor.insert_snippet(&text) } else { doc.editor.exec(Command::Insert(text)) }
+                doc.editor
+                    .set_selections(vec![Selection::new(range.start, range.end)]);
+                if item.is_snippet {
+                    doc.editor.insert_snippet(&text)
+                } else {
+                    doc.editor.exec(Command::Insert(text))
+                }
             })
             .unwrap_or_default();
         docs.changed(handle, changes);
@@ -235,7 +276,9 @@ impl Intel {
                 extra = resolved.additional_edits;
             }
             if !extra.is_empty() {
-                let changes = handle.update(|doc| doc.editor.apply_edits(&extra)).unwrap_or_default();
+                let changes = handle
+                    .update(|doc| doc.editor.apply_edits(&extra))
+                    .unwrap_or_default();
                 docs.changed(handle, changes);
             }
             _ = path;
@@ -249,7 +292,8 @@ impl Intel {
             sleep(60).await;
             let help = api::lang_signature_help(&path, at).await.ok().flatten();
             if cursor(handle).is_some_and(|now| now.line == at.line) {
-                self.signature.set(help.filter(|help| !help.signatures.is_empty()));
+                self.signature
+                    .set(help.filter(|help| !help.signatures.is_empty()));
             }
         });
     }
@@ -279,19 +323,33 @@ impl Intel {
                 return;
             }
             let problem_range = problems.first().map(|problem| problem.range);
-            let problems: Vec<(Severity, String)> = problems.iter().map(|problem| (problem.severity, describe(problem))).collect();
-            let answer = if on_word { api::lang_hover(&path, pos).await.ok().flatten() } else { None };
+            let problems: Vec<(Severity, String)> = problems
+                .iter()
+                .map(|problem| (problem.severity, describe(problem)))
+                .collect();
+            let answer = if on_word {
+                api::lang_hover(&path, pos).await.ok().flatten()
+            } else {
+                None
+            };
             if self.hover_serial.get_value() != ticket {
                 return;
             }
             let (html, range) = match answer {
-                Some(hover) if !hover.contents.trim().is_empty() => (crate::markdown::render(&hover.contents), hover.range),
+                Some(hover) if !hover.contents.trim().is_empty() => {
+                    (crate::markdown::render(&hover.contents), hover.range)
+                }
                 _ => (String::new(), None),
             };
             if html.is_empty() && problems.is_empty() {
                 return;
             }
-            self.hover.set(Some(HoverCard { pos, range: range.or(problem_range), problems, html }));
+            self.hover.set(Some(HoverCard {
+                pos,
+                range: range.or(problem_range),
+                problems,
+                html,
+            }));
         });
     }
 
@@ -305,7 +363,9 @@ impl Intel {
                 return;
             }
             let found = api::lang_runnables(&path).await.unwrap_or_default();
-            if self.lens_serial.get_value() == ticket && self.lenses.with_untracked(|old| *old != found) {
+            if self.lens_serial.get_value() == ticket
+                && self.lenses.with_untracked(|old| *old != found)
+            {
                 self.lenses.set(found);
             }
         });
@@ -333,8 +393,13 @@ pub fn apply_workspace_edit(app: App, docs: Docs, edit: WorkspaceEdit) {
                 continue;
             }
             touched += 1;
-            if let Some(handle) = docs.get(&file.path).filter(|handle| handle.with(|_| ()).is_some()) {
-                let changes = handle.update(|doc| doc.editor.apply_edits(&file.edits)).unwrap_or_default();
+            if let Some(handle) = docs
+                .get(&file.path)
+                .filter(|handle| handle.with(|_| ()).is_some())
+            {
+                let changes = handle
+                    .update(|doc| doc.editor.apply_edits(&file.edits))
+                    .unwrap_or_default();
                 docs.changed(handle, changes);
                 continue;
             }
@@ -347,11 +412,16 @@ pub fn apply_workspace_edit(app: App, docs: Docs, edit: WorkspaceEdit) {
                 sleep(30).await;
             }
             if handle.with(|_| ()).is_some() {
-                let changes = handle.update(|doc| doc.editor.apply_edits(&file.edits)).unwrap_or_default();
+                let changes = handle
+                    .update(|doc| doc.editor.apply_edits(&file.edits))
+                    .unwrap_or_default();
                 docs.changed(handle, changes);
                 app.open_file_with(file.path.clone(), None, false, false);
             } else {
-                app.toast(Toast::error(format!("{} could not be opened to apply the change.", file_name(&file.path))));
+                app.toast(Toast::error(format!(
+                    "{} could not be opened to apply the change.",
+                    file_name(&file.path)
+                )));
             }
         }
         if !edit.ops.is_empty() {
@@ -373,26 +443,36 @@ pub fn rename(app: App, docs: Docs, path: String, handle: DocHandle) {
             Err(error) => return app.error("Could not rename", &error),
         };
         let old = target.placeholder.clone();
-        prompt(app, format!("Rename {old}"), "New name", old.clone(), "Rename", None, move |name| {
-            let name = name.trim().to_owned();
-            if name.is_empty() || name == old {
-                return;
-            }
-            let path = path.clone();
-            spawn(async move {
-                match api::lang_rename(&path, at, &name).await {
-                    Ok(edit) if edit.is_empty() => app.info("Nothing needed renaming."),
-                    Ok(edit) => apply_workspace_edit(app, docs, edit),
-                    Err(error) => app.error("Could not rename", &error),
+        prompt(
+            app,
+            format!("Rename {old}"),
+            "New name",
+            old.clone(),
+            "Rename",
+            None,
+            move |name| {
+                let name = name.trim().to_owned();
+                if name.is_empty() || name == old {
+                    return;
                 }
-            });
-        });
+                let path = path.clone();
+                spawn(async move {
+                    match api::lang_rename(&path, at, &name).await {
+                        Ok(edit) if edit.is_empty() => app.info("Nothing needed renaming."),
+                        Ok(edit) => apply_workspace_edit(app, docs, edit),
+                        Err(error) => app.error("Could not rename", &error),
+                    }
+                });
+            },
+        );
     });
 }
 
 /// Offer the fixes and refactorings for the selection.
 pub fn code_actions(app: App, docs: Docs, path: String, handle: DocHandle, x: f64, y: f64) {
-    let Some(range) = handle.with(|doc| doc.editor.primary().range()) else { return };
+    let Some(range) = handle.with(|doc| doc.editor.primary().range()) else {
+        return;
+    };
     spawn(async move {
         let actions = match api::lang_code_actions(&path, range).await {
             Ok(actions) => actions,
@@ -406,7 +486,11 @@ pub fn code_actions(app: App, docs: Docs, path: String, handle: DocHandle, x: f6
             .take(30)
             .map(|action| {
                 let title = action.title.clone();
-                let icon = if action.preferred { "auto_fix_high" } else { "lightbulb" };
+                let icon = if action.preferred {
+                    "auto_fix_high"
+                } else {
+                    "lightbulb"
+                };
                 MenuItem::action(title, move || {
                     let action = action.clone();
                     spawn(async move {
@@ -441,12 +525,23 @@ pub fn references(app: App, path: String, handle: DocHandle, x: f64, y: f64) {
         if found.is_empty() {
             return app.info("No references were found.");
         }
-        let root = app.workspace.with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default());
+        let root = app.workspace.with_untracked(|workspace| {
+            workspace
+                .as_ref()
+                .map(|w| w.root.clone())
+                .unwrap_or_default()
+        });
         let total = found.len();
         let mut items = vec![MenuItem::label(format!("{total} references"))];
         items.extend(found.into_iter().take(40).map(|location| {
-            let label = format!("{}:{}", relative_path(&root, &location.path), location.range.start.line + 1);
-            MenuItem::action(label, move || app.open_file(location.path.clone(), Some(location.range)))
+            let label = format!(
+                "{}:{}",
+                relative_path(&root, &location.path),
+                location.range.start.line + 1
+            );
+            MenuItem::action(label, move || {
+                app.open_file(location.path.clone(), Some(location.range))
+            })
         }));
         open_menu_at(app, x, y, items);
     });
@@ -465,7 +560,10 @@ pub fn run_lens(app: App, runnable: Runnable, x: f64, y: f64) {
         x,
         y,
         vec![
-            MenuItem::action(format!("Run {}", runnable.label), move || app.run_task(task.clone())).icon("play_arrow"),
+            MenuItem::action(format!("Run {}", runnable.label), move || {
+                app.run_task(task.clone())
+            })
+            .icon("play_arrow"),
             MenuItem::action(format!("Debug {}", runnable.label), move || {
                 let Some(spec) = debug.clone() else { return };
                 app.hooks().save_all.run(());

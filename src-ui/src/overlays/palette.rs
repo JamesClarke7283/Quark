@@ -7,7 +7,10 @@
 //! `@` = symbols in this file, `:` = a line number.
 
 use leptos::{html, prelude::*};
-use quark_protocol::{Pos, Range, lang::{DocSymbol, SymbolKind}};
+use quark_protocol::{
+    Pos, Range,
+    lang::{DocSymbol, SymbolKind},
+};
 use quark_ui_kit::{prelude::*, util::parent_dir};
 
 /// What leads a result row.
@@ -55,7 +58,11 @@ pub fn fuzzy(query: &str, candidate: &str) -> Option<(i32, Vec<u32>)> {
     if query.is_empty() {
         return Some((0, Vec::new()));
     }
-    let needle: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let needle: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
     let mut marks = Vec::with_capacity(needle.len());
     let mut score = 0;
     let mut next = 0;
@@ -121,7 +128,11 @@ fn marked(label: &str, marks: &[u32]) -> impl IntoView + use<> {
 fn flatten_symbols(symbols: &[DocSymbol], container: &str, out: &mut Vec<(DocSymbol, String)>) {
     for symbol in symbols {
         out.push((symbol.clone(), container.to_owned()));
-        let inner = if container.is_empty() { symbol.name.clone() } else { format!("{container} › {}", symbol.name) };
+        let inner = if container.is_empty() {
+            symbol.name.clone()
+        } else {
+            format!("{container} › {}", symbol.name)
+        };
         flatten_symbols(&symbol.children, &inner, out);
     }
 }
@@ -190,7 +201,11 @@ pub fn Palette() -> impl IntoView {
                         Some((
                             score,
                             Item {
-                                lead: Lead::Icon(if command.icon.is_empty() { "chevron_right" } else { command.icon }),
+                                lead: Lead::Icon(if command.icon.is_empty() {
+                                    "chevron_right"
+                                } else {
+                                    command.icon
+                                }),
                                 label,
                                 marks,
                                 detail: String::new(),
@@ -209,13 +224,20 @@ pub fn Palette() -> impl IntoView {
             PaletteMode::Line => {
                 let mut parts = query.split([':', ',']).map(str::trim);
                 let line = parts.next().and_then(|line| line.parse::<u32>().ok());
-                let col = parts.next().and_then(|col| col.parse::<u32>().ok()).unwrap_or(1);
+                let col = parts
+                    .next()
+                    .and_then(|col| col.parse::<u32>().ok())
+                    .unwrap_or(1);
                 let list = match (line, app.active_path_untracked()) {
                     (Some(line), Some(path)) if line > 0 => {
                         let at = Pos::new(line - 1, col.saturating_sub(1));
                         vec![Item {
                             lead: Lead::Icon("tag"),
-                            label: if col > 1 { format!("Go to line {line}, column {col}") } else { format!("Go to line {line}") },
+                            label: if col > 1 {
+                                format!("Go to line {line}, column {col}")
+                            } else {
+                                format!("Go to line {line}")
+                            },
                             marks: Vec::new(),
                             detail: String::new(),
                             keys: None,
@@ -237,9 +259,15 @@ pub fn Palette() -> impl IntoView {
                         .into_iter()
                         .map(|file| {
                             let name_start = file.rel_path.chars().count() as u32
-                                - quark_ui_kit::util::file_name(&file.rel_path).chars().count() as u32;
-                            let marks =
-                                file.indices.iter().filter(|index| **index >= name_start).map(|index| index - name_start).collect();
+                                - quark_ui_kit::util::file_name(&file.rel_path)
+                                    .chars()
+                                    .count() as u32;
+                            let marks = file
+                                .indices
+                                .iter()
+                                .filter(|index| **index >= name_start)
+                                .map(|index| index - name_start)
+                                .collect();
                             Item {
                                 lead: Lead::File(file.path.clone()),
                                 label: quark_ui_kit::util::file_name(&file.rel_path).to_owned(),
@@ -259,20 +287,31 @@ pub fn Palette() -> impl IntoView {
                 }
                 busy.set(true);
                 spawn(async move {
-                    let root = app.workspace.with_untracked(|w| w.as_ref().map(|w| w.root.clone())).unwrap_or_default();
-                    let found = api::lang_workspace_symbols(&query).await.unwrap_or_default();
+                    let root = app
+                        .workspace
+                        .with_untracked(|w| w.as_ref().map(|w| w.root.clone()))
+                        .unwrap_or_default();
+                    let found = api::lang_workspace_symbols(&query)
+                        .await
+                        .unwrap_or_default();
                     let list = found
                         .into_iter()
                         .take(80)
                         .map(|symbol| {
-                            let marks = fuzzy(&query, &symbol.name).map(|(_, marks)| marks).unwrap_or_default();
-                            let file = quark_ui_kit::util::relative_path(&root, &symbol.location.path).to_owned();
+                            let marks = fuzzy(&query, &symbol.name)
+                                .map(|(_, marks)| marks)
+                                .unwrap_or_default();
+                            let file =
+                                quark_ui_kit::util::relative_path(&root, &symbol.location.path)
+                                    .to_owned();
                             Item {
                                 lead: Lead::Symbol(symbol.kind),
                                 label: symbol.name,
                                 marks,
                                 detail: match symbol.container {
-                                    Some(container) if !container.is_empty() => format!("{container}, {file}"),
+                                    Some(container) if !container.is_empty() => {
+                                        format!("{container}, {file}")
+                                    }
                                     _ => file,
                                 },
                                 keys: None,
@@ -284,7 +323,9 @@ pub fn Palette() -> impl IntoView {
                 });
             }
             PaletteMode::Outline => {
-                let Some(path) = app.active_path_untracked() else { return publish(Vec::new()) };
+                let Some(path) = app.active_path_untracked() else {
+                    return publish(Vec::new());
+                };
                 let build = move |symbols: &[(DocSymbol, String)]| {
                     let mut scored: Vec<(i32, usize, Item)> = symbols
                         .iter()
@@ -308,7 +349,10 @@ pub fn Palette() -> impl IntoView {
                     if !query.is_empty() {
                         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
                     }
-                    scored.into_iter().map(|(_, _, item)| item).collect::<Vec<_>>()
+                    scored
+                        .into_iter()
+                        .map(|(_, _, item)| item)
+                        .collect::<Vec<_>>()
                 };
                 match outline.get_untracked() {
                     Some(symbols) => publish(build(&symbols)),
@@ -347,7 +391,8 @@ pub fn Palette() -> impl IntoView {
             "PageDown" if count > 0 => active.update(|index| *index = (*index + 8).min(count - 1)),
             "PageUp" => active.update(|index| *index = index.saturating_sub(8)),
             "Enter" => {
-                let run = items.with_untracked(|items| items.get(active.get_untracked()).map(|item| item.run));
+                let run = items
+                    .with_untracked(|items| items.get(active.get_untracked()).map(|item| item.run));
                 if let Some(run) = run {
                     run.run(());
                 }
@@ -364,10 +409,16 @@ pub fn Palette() -> impl IntoView {
         let (mode, query) = mode_of(&typed);
         let no_folder = app.workspace.with(Option::is_none);
         match mode {
-            PaletteMode::Files if no_folder => "Open a folder to search its files. Type > to run a command.",
-            PaletteMode::Files => "No files match. Type > for commands, # for symbols, @ for this file, : for a line.",
+            PaletteMode::Files if no_folder => {
+                "Open a folder to search its files. Type > to run a command."
+            }
+            PaletteMode::Files => {
+                "No files match. Type > for commands, # for symbols, @ for this file, : for a line."
+            }
             PaletteMode::Commands => "No commands match.",
-            PaletteMode::Symbols if query.is_empty() => "Type the name of a function, type or constant.",
+            PaletteMode::Symbols if query.is_empty() => {
+                "Type the name of a function, type or constant."
+            }
             PaletteMode::Symbols => "No symbols match. The language server may still be indexing.",
             PaletteMode::Outline => "No symbols in this file.",
             PaletteMode::Line => "Type a line number, optionally followed by a colon and a column.",
@@ -477,7 +528,10 @@ mod tests {
         let scattered = fuzzy("st", "Reset layout").unwrap().0;
         assert!(start > scattered);
         // Contiguous beats spread out.
-        assert!(fuzzy("save", "File: Save").unwrap().0 > fuzzy("save", "Show all values elsewhere").unwrap().0);
+        assert!(
+            fuzzy("save", "File: Save").unwrap().0
+                > fuzzy("save", "Show all values elsewhere").unwrap().0
+        );
         assert_eq!(fuzzy("", "anything").unwrap().1, Vec::<u32>::new());
     }
 

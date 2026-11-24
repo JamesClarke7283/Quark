@@ -83,8 +83,12 @@ pub enum ColorStyle {
 }
 
 impl ColorStyle {
-    pub const ALL: [ColorStyle; 4] =
-        [ColorStyle::Vibrant, ColorStyle::Tonal, ColorStyle::Expressive, ColorStyle::Neutral];
+    pub const ALL: [ColorStyle; 4] = [
+        ColorStyle::Vibrant,
+        ColorStyle::Tonal,
+        ColorStyle::Expressive,
+        ColorStyle::Neutral,
+    ];
 
     /// Name shown in the settings.
     pub fn label(self) -> &'static str {

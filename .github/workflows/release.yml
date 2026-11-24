@@ -1,6 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
 name: 'release'
 
-# Builds the Tauri app for:
+# Builds Quark for:
 #   - Linux   x86_64  (native ubuntu-22.04)
 #   - Linux   aarch64 (native ubuntu-22.04-arm, public-repo runner)
 #   - Windows x86_64  (native windows-latest)
@@ -11,26 +14,19 @@ name: 'release'
 #   - iOS     aarch64 (unsigned IPA, native macos-latest)
 #
 # Pushing a tag like `v1.2.3` builds every target, attaches the packages to a
-# draft GitHub Release, then publishes it after all builds and uploads succeed.
+# draft GitHub Release, then publishes it once the desktop builds succeeded.
 # A manual run (workflow_dispatch) from a branch only uploads workflow artifacts.
-# Branch pushes that change build inputs run the mobile jobs and upload artifacts.
+#
+# The desktop builds are what a release needs. Android and iOS are attempted
+# and attached when they work: Quark is a desktop IDE first, and a mobile build
+# that fails does not hold a release back.
+#
+# Releases of versions below 1.0 are marked as pre-releases.
 
 on:
   push:
-    branches:
-      - '**'
     tags:
       - 'v*'
-    paths:
-      - '.cargo/**'
-      - '.github/workflows/release.yml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'Trunk.toml'
-      - 'src-tauri/**'
-      - 'src-ui/**'
-      - 'xtask/**'
   workflow_dispatch:
 
 # Required so tauri-action can create the GitHub Release on tag pushes.
@@ -122,8 +118,12 @@ jobs:
           # On a tag push -> create a draft release; otherwise just build.
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseBody: |
+            Quark ${{ github.ref_name }}. Versions below 1.0 are alpha quality: usable, young, and expected to have rough edges.
+
+            Installers: AppImage, DEB and RPM for Linux; MSI for Windows; DMG for macOS. The packages are not signed yet, so Windows and macOS ask for confirmation. Android and iOS packages are experimental and attached when their builds succeeded.
           releaseDraft: true
-          prerelease: false
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
           tauriScript: cargo tauri
           args: ${{ matrix.args }}
 
@@ -139,6 +139,9 @@ jobs:
 
   build-mobile:
     name: ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    # Best effort: see the note at the top of this file.
+    continue-on-error: true
     permissions:
       contents: read
     strategy:
@@ -266,9 +269,9 @@ jobs:
 
   publish-release:
     name: Publish GitHub release
-    if: startsWith(github.ref, 'refs/tags/')
-    # Desktop tauri-action uploads to a shared draft. Publish only after every
-    # desktop/mobile build succeeds and all mobile assets have been attached.
+    # Desktop tauri-action uploads to a shared draft. Publish once every desktop
+    # build has succeeded, with whatever the mobile builds produced.
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success'
     needs: [build, build-mobile]
     runs-on: ubuntu-22.04
     env:
@@ -278,6 +281,7 @@ jobs:
     steps:
       - name: Download mobile bundles
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           pattern: '*-aarch64-*'
           path: mobile-artifacts
@@ -286,14 +290,16 @@ jobs:
         run: |
           assets=()
           for extension in apk aab ipa; do
-            mapfile -d '' packages < <(find mobile-artifacts -type f -name "*.$extension" -print0)
+            mapfile -d '' packages < <(find mobile-artifacts -type f -name "*.$extension" -print0 2>/dev/null)
             if (( ${#packages[@]} == 0 )); then
-              echo "::error::Missing mobile release asset: .$extension"
-              exit 1
+              echo "::warning::No .$extension package was built for this release."
+              continue
             fi
             assets+=("${packages[@]}")
           done
-          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          if (( ${#assets[@]} > 0 )); then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          fi
 
       - name: Publish completed release
         run: gh release edit "$RELEASE_TAG" --draft=false

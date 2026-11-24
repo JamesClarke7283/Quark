@@ -62,7 +62,9 @@ pub async fn ai_sign_out(state: App<'_>, provider_id: String) -> Result<()> {
 /// open), newest first.
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn ai_sessions(state: App<'_>) -> Vec<AiSessionSummary> {
-    let workspace = state.root_opt().map(|root| root.to_string_lossy().into_owned());
+    let workspace = state
+        .root_opt()
+        .map(|root| root.to_string_lossy().into_owned());
     state.ai.sessions(workspace.as_deref())
 }
 
@@ -73,7 +75,9 @@ pub fn ai_session(state: App<'_>, id: String) -> Result<AiSession> {
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn ai_create_session(state: App<'_>) -> Result<AiSession> {
-    let workspace = state.root_opt().map(|root| root.to_string_lossy().into_owned());
+    let workspace = state
+        .root_opt()
+        .map(|root| root.to_string_lossy().into_owned());
     state.ai.create_session(workspace)
 }
 
@@ -100,7 +104,12 @@ pub fn ai_cancel(state: App<'_>, session_id: String) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn ai_decide(state: App<'_>, session_id: String, call_id: String, decision: ToolDecision) -> Result<()> {
+pub fn ai_decide(
+    state: App<'_>,
+    session_id: String,
+    call_id: String,
+    decision: ToolDecision,
+) -> Result<()> {
     state.ai.decide(&session_id, &call_id, decision)
 }
 

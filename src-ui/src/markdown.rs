@@ -66,17 +66,34 @@ pub fn render(source: &str) -> String {
                     events.push(Event::Text(raw));
                 }
             }
-            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
-                let remote = dest_url.starts_with("http://") || dest_url.starts_with("https://") || dest_url.starts_with("data:image/");
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
+                let remote = dest_url.starts_with("http://")
+                    || dest_url.starts_with("https://")
+                    || dest_url.starts_with("data:image/");
                 if remote {
-                    events.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
+                    events.push(Event::Start(Tag::Image {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }));
                 } else {
                     // Loaded by the view; the alt text follows as usual.
                     let mut tag = String::from("<img data-src=\"");
                     escape_html(&dest_url, &mut tag);
                     tag.push_str("\" alt=\"");
                     events.push(Event::Html(CowStr::from(tag)));
-                    events.push(Event::Start(Tag::Image { link_type, dest_url: CowStr::from(""), title, id }));
+                    events.push(Event::Start(Tag::Image {
+                        link_type,
+                        dest_url: CowStr::from(""),
+                        title,
+                        id,
+                    }));
                 }
             }
             other => events.push(other),
@@ -112,7 +129,9 @@ mod tests {
 
     #[test]
     fn the_usual_markdown() {
-        let out = render("# Title\n\nSome *emphasis* and `code`.\n\n- [x] done\n- [ ] todo\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+        let out = render(
+            "# Title\n\nSome *emphasis* and `code`.\n\n- [x] done\n- [ ] todo\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+        );
         assert!(out.contains("<h1>Title</h1>"), "{out}");
         assert!(out.contains("<em>emphasis</em>") && out.contains("<code>code</code>"));
         assert!(out.contains("type=\"checkbox\"") && out.contains("<table>"));
@@ -121,15 +140,25 @@ mod tests {
     #[test]
     fn fenced_code_is_highlighted() {
         let out = render("```rust\nfn main() {}\n```\n");
-        assert!(out.contains("<pre><code><span class=\"tok-keyword\">fn</span>"), "{out}");
+        assert!(
+            out.contains("<pre><code><span class=\"tok-keyword\">fn</span>"),
+            "{out}"
+        );
         let plain = render("```\n<b>&\n```\n");
         assert!(plain.contains("&lt;b&gt;&amp;"), "{plain}");
     }
 
     #[test]
     fn raw_html_is_inert() {
-        let out = render("Hello <img src=x onerror=alert(1)> <script>alert(2)</script>\n\n<div onclick=\"x()\">block</div>\n\n<!-- gone -->\n");
-        assert!(!out.contains("<img src=x") && !out.contains("<script>") && !out.contains("<div onclick"), "{out}");
+        let out = render(
+            "Hello <img src=x onerror=alert(1)> <script>alert(2)</script>\n\n<div onclick=\"x()\">block</div>\n\n<!-- gone -->\n",
+        );
+        assert!(
+            !out.contains("<img src=x")
+                && !out.contains("<script>")
+                && !out.contains("<div onclick"),
+            "{out}"
+        );
         assert!(out.contains("&lt;script&gt;"));
         assert!(!out.contains("gone"));
     }
@@ -137,7 +166,13 @@ mod tests {
     #[test]
     fn local_images_are_left_for_the_view() {
         let out = render("![The \"logo\"](assets/logo.svg) ![remote](https://example.com/a.png)");
-        assert!(out.contains("<img data-src=\"assets/logo.svg\" alt=\"The &quot;logo&quot;\">"), "{out}");
-        assert!(out.contains("<img src=\"https://example.com/a.png\" alt=\"remote\""), "{out}");
+        assert!(
+            out.contains("<img data-src=\"assets/logo.svg\" alt=\"The &quot;logo&quot;\">"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<img src=\"https://example.com/a.png\" alt=\"remote\""),
+            "{out}"
+        );
     }
 }

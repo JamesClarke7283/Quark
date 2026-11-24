@@ -6,7 +6,9 @@
 use std::future::Future;
 
 use leptos::prelude::*;
-use quark_protocol::git::{CommitOptions, DiffTarget, GitChange, GitCommit, GitFileStatus, GitOutput};
+use quark_protocol::git::{
+    CommitOptions, DiffTarget, GitChange, GitCommit, GitFileStatus, GitOutput,
+};
 use quark_ui_kit::{
     prelude::*,
     ui::{
@@ -31,8 +33,13 @@ fn tone(change: GitChange) -> &'static str {
 
 /// Run a Git action: show that it is in progress, report a failure, and
 /// bring the status up to date afterwards.
-fn act<F>(app: App, busy: RwSignal<Option<&'static str>>, label: &'static str, context: &'static str, action: F)
-where
+fn act<F>(
+    app: App,
+    busy: RwSignal<Option<&'static str>>,
+    label: &'static str,
+    context: &'static str,
+    action: F,
+) where
     F: Future<Output = quark_protocol::Result<()>> + 'static,
 {
     if busy.get_untracked().is_some() {
@@ -49,11 +56,27 @@ where
 }
 
 /// Report what `git fetch`, `pull` or `push` printed.
-fn report(app: App, done: &str, failed: &str, output: quark_protocol::Result<GitOutput>) -> quark_protocol::Result<()> {
+fn report(
+    app: App,
+    done: &str,
+    failed: &str,
+    output: quark_protocol::Result<GitOutput>,
+) -> quark_protocol::Result<()> {
     let output = output?;
-    let last = output.output.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned();
+    let last = output
+        .output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
     if output.ok {
-        app.toast(Toast::success(if last.is_empty() { done.to_owned() } else { format!("{done} {last}") }));
+        app.toast(Toast::success(if last.is_empty() {
+            done.to_owned()
+        } else {
+            format!("{done} {last}")
+        }));
     } else {
         app.toast(Toast::error(format!("{failed} {}", output.output.trim())).sticky());
     }
@@ -74,12 +97,22 @@ pub fn SourceControl() -> impl IntoView {
 
     let is_repo = Memo::new(move |_| app.git.with(|git| git.is_repo));
     let staged = Memo::new(move |_| {
-        app.git
-            .with(|git| git.files.iter().filter(|file| file.staged.is_some()).cloned().collect::<Vec<_>>())
+        app.git.with(|git| {
+            git.files
+                .iter()
+                .filter(|file| file.staged.is_some())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     });
     let changes = Memo::new(move |_| {
-        app.git
-            .with(|git| git.files.iter().filter(|file| file.unstaged.is_some()).cloned().collect::<Vec<_>>())
+        app.git.with(|git| {
+            git.files
+                .iter()
+                .filter(|file| file.unstaged.is_some())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     });
     let head = Memo::new(move |_| app.git.with(|git| git.head.clone()));
 
@@ -112,7 +145,10 @@ pub fn SourceControl() -> impl IntoView {
             };
             let made = api::git_commit(&options).await?;
             message.set(String::new());
-            app.success(format!("Committed {} \u{201c}{}\u{201d}", made.short_id, made.summary));
+            app.success(format!(
+                "Committed {} \u{201c}{}\u{201d}",
+                made.short_id, made.summary
+            ));
             Ok(())
         });
     };
@@ -127,21 +163,30 @@ pub fn SourceControl() -> impl IntoView {
             app,
             &event,
             vec![
-                MenuItem::action("Commit staged changes", move || commit(false, false)).icon("check"),
-                MenuItem::action("Commit all changes", move || commit(false, true)).icon("done_all"),
+                MenuItem::action("Commit staged changes", move || commit(false, false))
+                    .icon("check"),
+                MenuItem::action("Commit all changes", move || commit(false, true))
+                    .icon("done_all"),
                 MenuItem::action("Amend the last commit", move || commit(true, false)).icon("edit"),
             ],
         );
     };
     let commit_label = Signal::derive(move || match busy.get() {
         Some(label) => format!("{label}\u{2026}"),
-        None if staged.with(Vec::is_empty) && !changes.with(Vec::is_empty) => "Commit all".to_owned(),
+        None if staged.with(Vec::is_empty) && !changes.with(Vec::is_empty) => {
+            "Commit all".to_owned()
+        }
         None => "Commit".to_owned(),
     });
-    let nothing_to_commit = Signal::derive(move || busy.get().is_some() || (staged.with(Vec::is_empty) && changes.with(Vec::is_empty)));
+    let nothing_to_commit = Signal::derive(move || {
+        busy.get().is_some() || (staged.with(Vec::is_empty) && changes.with(Vec::is_empty))
+    });
 
     let branch_menu = move |event: web_sys::MouseEvent| {
-        let (x, y) = (f64::from(event.client_x()), f64::from(event.client_y()) + 12.0);
+        let (x, y) = (
+            f64::from(event.client_x()),
+            f64::from(event.client_y()) + 12.0,
+        );
         spawn(async move {
             let branches = match api::git_branches().await {
                 Ok(branches) => branches,
@@ -149,26 +194,46 @@ pub fn SourceControl() -> impl IntoView {
             };
             let mut items = vec![
                 MenuItem::action("Create branch\u{2026}", move || {
-                    prompt(app, "Create branch", "Branch name", "", "Create and switch", None, move |name| {
-                        let name = name.trim().to_owned();
-                        if !name.is_empty() {
-                            act(app, busy, "Creating branch", "Could not create the branch", async move {
-                                api::git_create_branch(&name, true).await
-                            });
-                        }
-                    });
+                    prompt(
+                        app,
+                        "Create branch",
+                        "Branch name",
+                        "",
+                        "Create and switch",
+                        None,
+                        move |name| {
+                            let name = name.trim().to_owned();
+                            if !name.is_empty() {
+                                act(
+                                    app,
+                                    busy,
+                                    "Creating branch",
+                                    "Could not create the branch",
+                                    async move { api::git_create_branch(&name, true).await },
+                                );
+                            }
+                        },
+                    );
                 })
                 .icon("add"),
                 MenuItem::label("Switch to"),
             ];
-            for branch in branches.into_iter().filter(|branch| !branch.is_remote).take(40) {
+            for branch in branches
+                .into_iter()
+                .filter(|branch| !branch.is_remote)
+                .take(40)
+            {
                 let name = branch.name.clone();
                 items.push(
                     MenuItem::action(branch.name.clone(), move || {
                         let name = name.clone();
-                        act(app, busy, "Switching branch", "Could not switch branch", async move {
-                            api::git_checkout(&name).await
-                        });
+                        act(
+                            app,
+                            busy,
+                            "Switching branch",
+                            "Could not switch branch",
+                            async move { api::git_checkout(&name).await },
+                        );
                     })
                     .checked(branch.is_current),
                 );
@@ -188,11 +253,19 @@ pub fn SourceControl() -> impl IntoView {
                 })
                 .icon("cloud_download"),
                 MenuItem::action("Stash changes", move || {
-                    act(app, busy, "Stashing", "Could not stash", async move { api::git_stash(None, true).await });
+                    act(app, busy, "Stashing", "Could not stash", async move {
+                        api::git_stash(None, true).await
+                    });
                 })
                 .icon("inventory_2"),
                 MenuItem::action("Restore stashed changes", move || {
-                    act(app, busy, "Restoring", "Could not restore the stash", async move { api::git_stash_pop().await });
+                    act(
+                        app,
+                        busy,
+                        "Restoring",
+                        "Could not restore the stash",
+                        async move { api::git_stash_pop().await },
+                    );
                 })
                 .icon("unarchive"),
                 MenuItem::action("Refresh", move || app.refresh_git()).icon("refresh"),
@@ -383,12 +456,25 @@ pub fn SourceControl() -> impl IntoView {
 }
 
 #[component]
-fn FileRow(file: GitFileStatus, staged: bool, busy: RwSignal<Option<&'static str>>) -> impl IntoView {
+fn FileRow(
+    file: GitFileStatus,
+    staged: bool,
+    busy: RwSignal<Option<&'static str>>,
+) -> impl IntoView {
     let app = use_app();
     let change = if staged { file.staged } else { file.unstaged }.unwrap_or(GitChange::Modified);
     let name = file_name(&file.rel_path).to_owned();
-    let dir = file.rel_path.strip_suffix(name.as_str()).unwrap_or("").trim_end_matches('/').to_owned();
-    let target = if staged { DiffTarget::Staged } else { DiffTarget::Unstaged };
+    let dir = file
+        .rel_path
+        .strip_suffix(name.as_str())
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_owned();
+    let target = if staged {
+        DiffTarget::Staged
+    } else {
+        DiffTarget::Unstaged
+    };
     let path = StoredValue::new(file.path.clone());
     let deleted = change == GitChange::Deleted;
     let open_diff = move |_| {
@@ -403,9 +489,13 @@ fn FileRow(file: GitFileStatus, staged: bool, busy: RwSignal<Option<&'static str
     let toggle = move |_| {
         let paths = vec![path.get_value()];
         if staged {
-            act(app, busy, "Unstaging", "Could not unstage", async move { api::git_unstage(&paths).await });
+            act(app, busy, "Unstaging", "Could not unstage", async move {
+                api::git_unstage(&paths).await
+            });
         } else {
-            act(app, busy, "Staging", "Could not stage", async move { api::git_stage(&paths).await });
+            act(app, busy, "Staging", "Could not stage", async move {
+                api::git_stage(&paths).await
+            });
         }
     };
     let discard = move |_| {
@@ -418,7 +508,13 @@ fn FileRow(file: GitFileStatus, staged: bool, busy: RwSignal<Option<&'static str
             true,
             move || {
                 let paths = vec![path.get_value()];
-                act(app, busy, "Discarding", "Could not discard the changes", async move { api::git_discard(&paths).await });
+                act(
+                    app,
+                    busy,
+                    "Discarding",
+                    "Could not discard the changes",
+                    async move { api::git_discard(&paths).await },
+                );
             },
         );
     };
@@ -466,11 +562,16 @@ fn FileRow(file: GitFileStatus, staged: bool, busy: RwSignal<Option<&'static str
 }
 
 #[component]
-fn CommitRow(commit: GitCommit, expanded: RwSignal<Option<String>>, files: RwSignal<Vec<GitFileStatus>>) -> impl IntoView {
+fn CommitRow(
+    commit: GitCommit,
+    expanded: RwSignal<Option<String>>,
+    files: RwSignal<Vec<GitFileStatus>>,
+) -> impl IntoView {
     let app = use_app();
     let id = StoredValue::new(commit.id.clone());
     let short = StoredValue::new(commit.short_id.clone());
-    let is_open = Memo::new(move |_| expanded.with(|open| open.as_deref() == Some(id.get_value().as_str())));
+    let is_open =
+        Memo::new(move |_| expanded.with(|open| open.as_deref() == Some(id.get_value().as_str())));
     let toggle = move |_| {
         if is_open.get_untracked() {
             expanded.set(None);
@@ -481,7 +582,9 @@ fn CommitRow(commit: GitCommit, expanded: RwSignal<Option<String>>, files: RwSig
         spawn(async move {
             match api::git_commit_files(&id.get_value()).await {
                 Ok(changed) => {
-                    if expanded.with_untracked(|open| open.as_deref() == Some(id.get_value().as_str())) {
+                    if expanded
+                        .with_untracked(|open| open.as_deref() == Some(id.get_value().as_str()))
+                    {
                         files.set(changed);
                     }
                 }

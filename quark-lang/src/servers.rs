@@ -442,13 +442,14 @@ fn locate(
 ) -> Option<PathBuf> {
     let expanded = expand_home(program);
     let path = Path::new(&expanded);
-    if path.is_relative() && path.components().count() > 1
+    if path.is_relative()
+        && path.components().count() > 1
         && let Some(found) = root
             .map(|root| root.join(path))
             .and_then(|candidate| platform.find(&candidate.to_string_lossy(), extra))
-        {
-            return Some(found);
-        }
+    {
+        return Some(found);
+    }
     platform.find(&expanded, extra)
 }
 

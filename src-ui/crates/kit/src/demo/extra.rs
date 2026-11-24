@@ -8,16 +8,18 @@ use leptos::prelude::set_timeout;
 use quark_protocol::{
     Pos, Range, Result,
     ai::{
-        AiEvent, AiEventEnvelope, AiMessage, AiMode, AiPart, AiRole, AiSession, AiSessionSummary, AuthState, ModelInfo,
-        ProviderConfig, ProviderKind, ProviderPreset, ProviderProbe, TokenUsage, ToolResult, ToolStatus, WireApi,
+        AiEvent, AiEventEnvelope, AiMessage, AiMode, AiPart, AiRole, AiSession, AiSessionSummary,
+        AuthState, ModelInfo, ProviderConfig, ProviderKind, ProviderPreset, ProviderProbe,
+        TokenUsage, ToolResult, ToolStatus, WireApi,
     },
     debug::{
-        DebugEvent, DebugEventEnvelope, DebugSessionInfo, DebugThread, EvalResult, OutputCategory, Scope, SessionState,
-        StackFrame, Variable,
+        DebugEvent, DebugEventEnvelope, DebugSessionInfo, DebugThread, EvalResult, OutputCategory,
+        Scope, SessionState, StackFrame, Variable,
     },
     events,
     git::{
-        DiffHunk, DiffLine, DiffLineKind, FileDiff, GitBranch, GitChange, GitCommit, GitFileStatus, GitOutput,
+        DiffHunk, DiffLine, DiffLineKind, FileDiff, GitBranch, GitChange, GitCommit, GitFileStatus,
+        GitOutput,
     },
     lang::{DocSymbol, SymbolKind},
     testing::{TestEvent, TestNode, TestNodeKind, TestOutput, TestRunSummary, TestState},
@@ -31,7 +33,13 @@ fn later(ms: u64, run: impl FnOnce() + 'static) {
     _ = set_timeout(run, std::time::Duration::from_millis(ms));
 }
 
-fn test(id: &str, label: &str, kind: TestNodeKind, file: Option<(&str, u32)>, children: Vec<TestNode>) -> TestNode {
+fn test(
+    id: &str,
+    label: &str,
+    kind: TestNodeKind,
+    file: Option<(&str, u32)>,
+    children: Vec<TestNode>,
+) -> TestNode {
     TestNode {
         id: id.to_owned(),
         label: label.to_owned(),
@@ -63,9 +71,27 @@ fn test_tree() -> Vec<TestNode> {
                         Suite,
                         Some(("src/main.rs", 42)),
                         vec![
-                            test("rust/main/tests/proton", "a_proton_has_charge_one", Test, Some(("src/main.rs", 46)), vec![]),
-                            test("rust/main/tests/neutron", "a_neutron_is_neutral", Test, Some(("src/main.rs", 51)), vec![]),
-                            test("rust/main/tests/census", "the_census_counts_flavours", Test, Some(("src/main.rs", 56)), vec![]),
+                            test(
+                                "rust/main/tests/proton",
+                                "a_proton_has_charge_one",
+                                Test,
+                                Some(("src/main.rs", 46)),
+                                vec![],
+                            ),
+                            test(
+                                "rust/main/tests/neutron",
+                                "a_neutron_is_neutral",
+                                Test,
+                                Some(("src/main.rs", 51)),
+                                vec![],
+                            ),
+                            test(
+                                "rust/main/tests/census",
+                                "the_census_counts_flavours",
+                                Test,
+                                Some(("src/main.rs", 56)),
+                                vec![],
+                            ),
                         ],
                     )],
                 ),
@@ -75,8 +101,20 @@ fn test_tree() -> Vec<TestNode> {
                     File,
                     Some(("src/flavor.rs", 0)),
                     vec![
-                        test("rust/flavor/charges", "charges_sum_to_thirds", Test, Some(("src/flavor.rs", 30)), vec![]),
-                        test("rust/flavor/masses", "masses_are_ordered", Test, Some(("src/flavor.rs", 36)), vec![]),
+                        test(
+                            "rust/flavor/charges",
+                            "charges_sum_to_thirds",
+                            Test,
+                            Some(("src/flavor.rs", 30)),
+                            vec![],
+                        ),
+                        test(
+                            "rust/flavor/masses",
+                            "masses_are_ordered",
+                            Test,
+                            Some(("src/flavor.rs", 36)),
+                            vec![],
+                        ),
                     ],
                 ),
             ],
@@ -92,8 +130,20 @@ fn test_tree() -> Vec<TestNode> {
                 File,
                 Some(("scripts/plot.py", 0)),
                 vec![
-                    test("py/plot/scale", "test_log_scale", Test, Some(("scripts/plot.py", 12)), vec![]),
-                    test("py/plot/labels", "test_axis_labels", Test, Some(("scripts/plot.py", 20)), vec![]),
+                    test(
+                        "py/plot/scale",
+                        "test_log_scale",
+                        Test,
+                        Some(("scripts/plot.py", 12)),
+                        vec![],
+                    ),
+                    test(
+                        "py/plot/labels",
+                        "test_axis_labels",
+                        Test,
+                        Some(("scripts/plot.py", 20)),
+                        vec![],
+                    ),
                 ],
             )],
         ),
@@ -119,7 +169,16 @@ fn play_tests(run_id: u32) {
     for (index, (id, state, duration, message)) in script.into_iter().enumerate() {
         let at = 250 + index as u64 * 260;
         later(at, move || {
-            emit(events::TEST_EVENT, &TestEvent { run_id, test_id: id.to_owned(), state: TestState::Running, duration_ms: None, message: None });
+            emit(
+                events::TEST_EVENT,
+                &TestEvent {
+                    run_id,
+                    test_id: id.to_owned(),
+                    state: TestState::Running,
+                    duration_ms: None,
+                    message: None,
+                },
+            );
         });
         later(at + 220, move || {
             emit(
@@ -137,13 +196,27 @@ fn play_tests(run_id: u32) {
                 TestState::Skipped => "ignored",
                 _ => "FAILED",
             };
-            emit(events::TEST_OUTPUT, &TestOutput { run_id, text: format!("test {} ... {word}\n", id.rsplit('/').next().unwrap_or(id)) });
+            emit(
+                events::TEST_OUTPUT,
+                &TestOutput {
+                    run_id,
+                    text: format!("test {} ... {word}\n", id.rsplit('/').next().unwrap_or(id)),
+                },
+            );
         });
     }
     later(2300, move || {
         emit(
             events::TEST_RUN_FINISHED,
-            &TestRunSummary { run_id, passed: 5, failed: 1, skipped: 1, errored: 0, duration_ms: 1840, cancelled: false },
+            &TestRunSummary {
+                run_id,
+                passed: 5,
+                failed: 1,
+                skipped: 1,
+                errored: 0,
+                duration_ms: 1840,
+                cancelled: false,
+            },
         );
     });
 }
@@ -154,7 +227,10 @@ thread_local! {
 }
 
 fn debug_event(event: DebugEvent) {
-    emit(events::DEBUG_EVENT, &DebugEventEnvelope { session: 1, event });
+    emit(
+        events::DEBUG_EVENT,
+        &DebugEventEnvelope { session: 1, event },
+    );
 }
 
 fn frame(line: u32) -> StackFrame {
@@ -191,7 +267,13 @@ fn variable(name: &str, value: &str, kind: &str, reference: i64) -> Variable {
 const CHAT: &str = "demo-chat";
 
 fn ai(event: AiEvent) {
-    emit(events::AI_EVENT, &AiEventEnvelope { session_id: CHAT.to_owned(), event });
+    emit(
+        events::AI_EVENT,
+        &AiEventEnvelope {
+            session_id: CHAT.to_owned(),
+            event,
+        },
+    );
 }
 
 fn model(id: &str, name: &str, efforts: &[&str]) -> ModelInfo {
@@ -208,7 +290,12 @@ fn model(id: &str, name: &str, efforts: &[&str]) -> ModelInfo {
 }
 
 fn providers() -> Vec<ProviderConfig> {
-    let provider = |id: &str, name: &str, kind: ProviderKind, url: &str, auth: AuthState, models: Vec<ModelInfo>| ProviderConfig {
+    let provider = |id: &str,
+                    name: &str,
+                    kind: ProviderKind,
+                    url: &str,
+                    auth: AuthState,
+                    models: Vec<ModelInfo>| ProviderConfig {
         id: id.to_owned(),
         name: name.to_owned(),
         kind,
@@ -228,8 +315,13 @@ fn providers() -> Vec<ProviderConfig> {
             "Moonshot AI",
             ProviderKind::OpenAiCompatible,
             "https://api.moonshot.ai/v1",
-            AuthState::ApiKey { source: "stored".to_owned() },
-            vec![model("kimi-k3", "Kimi K3", &["low", "medium", "high"]), model("kimi-k3-turbo", "Kimi K3 Turbo", &[])],
+            AuthState::ApiKey {
+                source: "stored".to_owned(),
+            },
+            vec![
+                model("kimi-k3", "Kimi K3", &["low", "medium", "high"]),
+                model("kimi-k3-turbo", "Kimi K3 Turbo", &[]),
+            ],
         ),
         provider(
             "ollama",
@@ -237,15 +329,25 @@ fn providers() -> Vec<ProviderConfig> {
             ProviderKind::Ollama,
             "http://localhost:11434",
             AuthState::None,
-            vec![model("qwen3-coder:30b", "qwen3-coder:30b", &[]), model("devstral:24b", "devstral:24b", &[])],
+            vec![
+                model("qwen3-coder:30b", "qwen3-coder:30b", &[]),
+                model("devstral:24b", "devstral:24b", &[]),
+            ],
         ),
         provider(
             "chatgpt",
             "ChatGPT",
             ProviderKind::ChatGpt,
             "",
-            AuthState::SignedIn { account: Some("ada@example.org".to_owned()), expires_ms: None },
-            vec![model("gpt-6.2-sol", "GPT-6.2 Sol", &["low", "medium", "high"])],
+            AuthState::SignedIn {
+                account: Some("ada@example.org".to_owned()),
+                expires_ms: None,
+            },
+            vec![model(
+                "gpt-6.2-sol",
+                "GPT-6.2 Sol",
+                &["low", "medium", "high"],
+            )],
         ),
     ]
 }
@@ -254,24 +356,66 @@ fn presets() -> Vec<ProviderPreset> {
     let preset = |id: &str, name: &str, url: &str, local: bool, models: usize| ProviderPreset {
         id: id.to_owned(),
         name: name.to_owned(),
-        kind: if id == "ollama" { ProviderKind::Ollama } else { ProviderKind::OpenAiCompatible },
+        kind: if id == "ollama" {
+            ProviderKind::Ollama
+        } else {
+            ProviderKind::OpenAiCompatible
+        },
         base_url: url.to_owned(),
         env: vec![format!("{}_API_KEY", id.to_uppercase())],
         doc: None,
         wire_api: WireApi::ChatCompletions,
         local,
         rank: None,
-        models: (0..models).map(|n| model(&format!("model-{n}"), "", &[])).collect(),
+        models: (0..models)
+            .map(|n| model(&format!("model-{n}"), "", &[]))
+            .collect(),
     };
     vec![
         preset("openai", "OpenAI", "https://api.openai.com/v1", false, 24),
-        preset("ollama", "Ollama (local)", "http://localhost:11434", true, 0),
+        preset(
+            "ollama",
+            "Ollama (local)",
+            "http://localhost:11434",
+            true,
+            0,
+        ),
         preset("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", true, 0),
-        preset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", false, 40),
-        preset("moonshotai", "Moonshot AI", "https://api.moonshot.ai/v1", false, 9),
-        preset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", false, 4),
-        preset("google", "Google", "https://generativelanguage.googleapis.com/v1beta/openai", false, 18),
-        preset("anthropic", "Anthropic", "https://api.anthropic.com/v1", false, 12),
+        preset(
+            "openrouter",
+            "OpenRouter",
+            "https://openrouter.ai/api/v1",
+            false,
+            40,
+        ),
+        preset(
+            "moonshotai",
+            "Moonshot AI",
+            "https://api.moonshot.ai/v1",
+            false,
+            9,
+        ),
+        preset(
+            "deepseek",
+            "DeepSeek",
+            "https://api.deepseek.com/v1",
+            false,
+            4,
+        ),
+        preset(
+            "google",
+            "Google",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            false,
+            18,
+        ),
+        preset(
+            "anthropic",
+            "Anthropic",
+            "https://api.anthropic.com/v1",
+            false,
+            12,
+        ),
         preset("xai", "xAI", "https://api.x.ai/v1", false, 10),
         preset("mistral", "Mistral", "https://api.mistral.ai/v1", false, 16),
         preset("groq", "Groq", "https://api.groq.com/openai/v1", false, 14),
@@ -284,10 +428,18 @@ fn stream_text(id: &'static str, text: &'static str, at: u64) -> u64 {
     let mut when = at;
     let mut rest = text;
     while !rest.is_empty() {
-        let cut = rest.char_indices().nth(14).map_or(rest.len(), |(index, _)| index);
+        let cut = rest
+            .char_indices()
+            .nth(14)
+            .map_or(rest.len(), |(index, _)| index);
         let (piece, tail) = rest.split_at(cut);
         rest = tail;
-        later(when, move || ai(AiEvent::TextDelta { message_id: id.to_owned(), text: piece.to_owned() }));
+        later(when, move || {
+            ai(AiEvent::TextDelta {
+                message_id: id.to_owned(),
+                text: piece.to_owned(),
+            })
+        });
         when += 24;
     }
     when
@@ -308,12 +460,18 @@ fn play_chat(text: String) {
             error: None,
         },
     });
-    ai(AiEvent::TitleChanged { title: "Check the charge calculation".to_owned() });
+    ai(AiEvent::TitleChanged {
+        title: "Check the charge calculation".to_owned(),
+    });
     later(250, || {
-        ai(AiEvent::MessageStarted { message_id: "a1".to_owned(), model: "kimi-k3".to_owned() });
+        ai(AiEvent::MessageStarted {
+            message_id: "a1".to_owned(),
+            model: "kimi-k3".to_owned(),
+        });
         ai(AiEvent::ReasoningDelta {
             message_id: "a1".to_owned(),
-            text: "The charge is computed in src/main.rs. I should read it before saying anything.".to_owned(),
+            text: "The charge is computed in src/main.rs. I should read it before saying anything."
+                .to_owned(),
         });
     });
     let done = stream_text("a1", "I'll look at how the charge is worked out.", 500);
@@ -338,8 +496,19 @@ fn play_chat(text: String) {
                 paths: Vec::new(),
             },
         });
-        ai(AiEvent::MessageFinished { message_id: "a1".to_owned(), usage: Some(TokenUsage { input: 2140, output: 96, cached: 0, reasoning: 31 }) });
-        ai(AiEvent::MessageStarted { message_id: "a2".to_owned(), model: "kimi-k3".to_owned() });
+        ai(AiEvent::MessageFinished {
+            message_id: "a1".to_owned(),
+            usage: Some(TokenUsage {
+                input: 2140,
+                output: 96,
+                cached: 0,
+                reasoning: 31,
+            }),
+        });
+        ai(AiEvent::MessageStarted {
+            message_id: "a2".to_owned(),
+            model: "kimi-k3".to_owned(),
+        });
     });
     let done = stream_text(
         "a2",
@@ -355,12 +524,19 @@ fn play_chat(text: String) {
             summary: "Edit src/main.rs".to_owned(),
             status: ToolStatus::Pending,
         });
-        ai(AiEvent::ToolStatus { call_id: "c2".to_owned(), status: ToolStatus::AwaitingApproval });
+        ai(AiEvent::ToolStatus {
+            call_id: "c2".to_owned(),
+            status: ToolStatus::AwaitingApproval,
+        });
     });
 }
 
 fn symbols() -> Vec<DocSymbol> {
-    let symbol = |name: &str, detail: &str, kind: SymbolKind, lines: (u32, u32), children: Vec<DocSymbol>| DocSymbol {
+    let symbol = |name: &str,
+                  detail: &str,
+                  kind: SymbolKind,
+                  lines: (u32, u32),
+                  children: Vec<DocSymbol>| DocSymbol {
         name: name.to_owned(),
         detail: (!detail.is_empty()).then(|| detail.to_owned()),
         kind,
@@ -386,9 +562,27 @@ fn symbols() -> Vec<DocSymbol> {
             SymbolKind::Object,
             (15, 32),
             vec![
-                symbol("proton", "fn() -> Self", SymbolKind::Function, (16, 18), vec![]),
-                symbol("charge_thirds", "fn(&self) -> i32", SymbolKind::Method, (21, 23), vec![]),
-                symbol("census", "fn(&self) -> HashMap<Flavor, usize>", SymbolKind::Method, (25, 31), vec![]),
+                symbol(
+                    "proton",
+                    "fn() -> Self",
+                    SymbolKind::Function,
+                    (16, 18),
+                    vec![],
+                ),
+                symbol(
+                    "charge_thirds",
+                    "fn(&self) -> i32",
+                    SymbolKind::Method,
+                    (21, 23),
+                    vec![],
+                ),
+                symbol(
+                    "census",
+                    "fn(&self) -> HashMap<Flavor, usize>",
+                    SymbolKind::Method,
+                    (25, 31),
+                    vec![],
+                ),
             ],
         ),
         symbol("main", "fn()", SymbolKind::Function, (34, 39), vec![]),
@@ -397,23 +591,41 @@ fn symbols() -> Vec<DocSymbol> {
             "",
             SymbolKind::Module,
             (42, 50),
-            vec![symbol("a_proton_has_charge_one", "fn()", SymbolKind::Function, (46, 49), vec![])],
+            vec![symbol(
+                "a_proton_has_charge_one",
+                "fn()",
+                SymbolKind::Function,
+                (46, 49),
+                vec![],
+            )],
         ),
     ]
 }
 
 fn ok<T: Serialize>(value: T) -> Option<Result<Value>> {
-    Some(serde_json::to_value(value).map_err(|error| quark_protocol::Error::other(error.to_string())))
+    Some(
+        serde_json::to_value(value)
+            .map_err(|error| quark_protocol::Error::other(error.to_string())),
+    )
 }
 
 fn text(args: &Value, key: &str) -> String {
-    args.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
+    args.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
 }
 
 /// The demo file at an absolute or workspace-relative path.
 fn file(path: &str) -> Option<(&'static str, &'static str)> {
-    let relative = path.strip_prefix(data::ROOT).unwrap_or(path).trim_start_matches('/');
-    data::FILES.iter().copied().find(|(name, _)| *name == relative)
+    let relative = path
+        .strip_prefix(data::ROOT)
+        .unwrap_or(path)
+        .trim_start_matches('/');
+    data::FILES
+        .iter()
+        .copied()
+        .find(|(name, _)| *name == relative)
 }
 
 /// What the file looked like before the demo's uncommitted changes.
@@ -448,7 +660,11 @@ fn diff(path: &str, relative: &str, old_text: &str, new_text: &str) -> FileDiff 
     let mut table = vec![vec![0u32; new.len() + 1]; old.len() + 1];
     for i in (0..old.len()).rev() {
         for j in (0..new.len()).rev() {
-            table[i][j] = if old[i] == new[j] { table[i + 1][j + 1] + 1 } else { table[i + 1][j].max(table[i][j + 1]) };
+            table[i][j] = if old[i] == new[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
         }
     }
     let mut lines: Vec<DiffLine> = Vec::new();
@@ -464,14 +680,29 @@ fn diff(path: &str, relative: &str, old_text: &str, new_text: &str) -> FileDiff 
             i += 1;
             j += 1;
         } else if i < old.len() && (j == new.len() || table[i + 1][j] >= table[i][j + 1]) {
-            lines.push(DiffLine { kind: DiffLineKind::Removed, old_line: Some(i as u32 + 1), new_line: None, text: old[i].to_owned() });
+            lines.push(DiffLine {
+                kind: DiffLineKind::Removed,
+                old_line: Some(i as u32 + 1),
+                new_line: None,
+                text: old[i].to_owned(),
+            });
             i += 1;
         } else {
-            lines.push(DiffLine { kind: DiffLineKind::Added, old_line: None, new_line: Some(j as u32 + 1), text: new[j].to_owned() });
+            lines.push(DiffLine {
+                kind: DiffLineKind::Added,
+                old_line: None,
+                new_line: Some(j as u32 + 1),
+                text: new[j].to_owned(),
+            });
             j += 1;
         }
     }
-    let changed: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.kind != DiffLineKind::Context).map(|(at, _)| at).collect();
+    let changed: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.kind != DiffLineKind::Context)
+        .map(|(at, _)| at)
+        .collect();
     let mut hunks: Vec<DiffHunk> = Vec::new();
     let mut at = 0;
     while at < changed.len() {
@@ -483,7 +714,8 @@ fn diff(path: &str, relative: &str, old_text: &str, new_text: &str) -> FileDiff 
         }
         at += 1;
         let slice = &lines[start..(end + 4).min(lines.len())];
-        let count = |kind: DiffLineKind| slice.iter().filter(|line| line.kind != kind).count() as u32;
+        let count =
+            |kind: DiffLineKind| slice.iter().filter(|line| line.kind != kind).count() as u32;
         hunks.push(DiffHunk {
             old_start: slice.iter().find_map(|line| line.old_line).unwrap_or(0),
             old_lines: count(DiffLineKind::Added),
@@ -498,8 +730,14 @@ fn diff(path: &str, relative: &str, old_text: &str, new_text: &str) -> FileDiff 
         rel_path: relative.to_owned(),
         old_text: old_text.to_owned(),
         new_text: new_text.to_owned(),
-        added: lines.iter().filter(|line| line.kind == DiffLineKind::Added).count() as u32,
-        removed: lines.iter().filter(|line| line.kind == DiffLineKind::Removed).count() as u32,
+        added: lines
+            .iter()
+            .filter(|line| line.kind == DiffLineKind::Added)
+            .count() as u32,
+        removed: lines
+            .iter()
+            .filter(|line| line.kind == DiffLineKind::Removed)
+            .count() as u32,
         hunks,
         binary: false,
     }
@@ -520,12 +758,48 @@ fn commits() -> Vec<GitCommit> {
         refs: refs.iter().map(|name| (*name).to_owned()).collect(),
     };
     vec![
-        commit("3f9c2ab", "Give baryons a charge", "Ada Lovelace", 0.6, &["main"]),
-        commit("b81d04e", "Plot the quark masses on a log scale", "Ada Lovelace", 5.0, &[]),
-        commit("7a2e9c1", "Add the web viewer", "Grace Hopper", 27.0, &["origin/main"]),
-        commit("e4c7f20", "Model the six quark flavours", "Ada Lovelace", 52.0, &[]),
-        commit("19d3b6a", "Describe the project in the readme", "Grace Hopper", 170.0, &[]),
-        commit("0c5aa11", "Start hadron", "Ada Lovelace", 900.0, &["v0.1.0"]),
+        commit(
+            "3f9c2ab",
+            "Give baryons a charge",
+            "Ada Lovelace",
+            0.6,
+            &["main"],
+        ),
+        commit(
+            "b81d04e",
+            "Plot the quark masses on a log scale",
+            "Ada Lovelace",
+            5.0,
+            &[],
+        ),
+        commit(
+            "7a2e9c1",
+            "Add the web viewer",
+            "Grace Hopper",
+            27.0,
+            &["origin/main"],
+        ),
+        commit(
+            "e4c7f20",
+            "Model the six quark flavours",
+            "Ada Lovelace",
+            52.0,
+            &[],
+        ),
+        commit(
+            "19d3b6a",
+            "Describe the project in the readme",
+            "Grace Hopper",
+            170.0,
+            &[],
+        ),
+        commit(
+            "0c5aa11",
+            "Start hadron",
+            "Ada Lovelace",
+            900.0,
+            &["v0.1.0"],
+        ),
     ]
 }
 
@@ -539,7 +813,12 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
         "git_diff_commit_file" => {
             let relative = text(args, "rel_path");
             let (relative, now) = file(&relative)?;
-            ok(diff(&format!("{}/{relative}", data::ROOT), relative, &before("src/main.rs", now), now))
+            ok(diff(
+                &format!("{}/{relative}", data::ROOT),
+                relative,
+                &before("src/main.rs", now),
+                now,
+            ))
         }
         "git_log" => ok(commits()),
         "git_commit_files" => ok(vec![
@@ -574,8 +853,12 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
             ])
         }
         "git_commit" => ok(commits().remove(0)),
-        "git_fetch" | "git_pull" | "git_push" => ok(GitOutput { ok: true, output: "Everything up-to-date".into() }),
-        "git_checkout" | "git_create_branch" | "git_delete_branch" | "git_stash" | "git_stash_pop" | "git_init" => ok(()),
+        "git_fetch" | "git_pull" | "git_push" => ok(GitOutput {
+            ok: true,
+            output: "Everything up-to-date".into(),
+        }),
+        "git_checkout" | "git_create_branch" | "git_delete_branch" | "git_stash"
+        | "git_stash_pop" | "git_init" => ok(()),
         "tests_discover" => ok(test_tree()),
         "tests_run" => {
             play_tests(7);
@@ -597,35 +880,84 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
                 debug_event(DebugEvent::Running { thread: None });
             });
             later(650, || {
-                debug_event(DebugEvent::Output { category: OutputCategory::Stdout, text: "Counting the quarks of a proton\n".to_owned() });
+                debug_event(DebugEvent::Output {
+                    category: OutputCategory::Stdout,
+                    text: "Counting the quarks of a proton\n".to_owned(),
+                });
                 debug_stop("breakpoint", 22);
             });
             ok(info)
         }
-        "debug_threads" => ok(vec![DebugThread { id: 1, name: "main".to_owned() }]),
+        "debug_threads" => ok(vec![DebugThread {
+            id: 1,
+            name: "main".to_owned(),
+        }]),
         "debug_stack" => {
             let line = DEBUG_LINE.with(std::cell::Cell::get);
             ok(vec![
                 frame(line),
-                StackFrame { id: 2, name: "hadron::main".to_owned(), path: Some(format!("{}/src/main.rs", data::ROOT)), line: 37, col: 4, subtle: false },
-                StackFrame { id: 3, name: "core::ops::function::FnOnce::call_once".to_owned(), path: None, line: 0, col: 0, subtle: true },
-                StackFrame { id: 4, name: "std::rt::lang_start".to_owned(), path: None, line: 0, col: 0, subtle: true },
+                StackFrame {
+                    id: 2,
+                    name: "hadron::main".to_owned(),
+                    path: Some(format!("{}/src/main.rs", data::ROOT)),
+                    line: 37,
+                    col: 4,
+                    subtle: false,
+                },
+                StackFrame {
+                    id: 3,
+                    name: "core::ops::function::FnOnce::call_once".to_owned(),
+                    path: None,
+                    line: 0,
+                    col: 0,
+                    subtle: true,
+                },
+                StackFrame {
+                    id: 4,
+                    name: "std::rt::lang_start".to_owned(),
+                    path: None,
+                    line: 0,
+                    col: 0,
+                    subtle: true,
+                },
             ])
         }
         "debug_scopes" => ok(vec![
-            Scope { name: "Locals".to_owned(), variables_ref: 100, expensive: false },
-            Scope { name: "Statics".to_owned(), variables_ref: 200, expensive: false },
-            Scope { name: "Registers".to_owned(), variables_ref: 300, expensive: true },
+            Scope {
+                name: "Locals".to_owned(),
+                variables_ref: 100,
+                expensive: false,
+            },
+            Scope {
+                name: "Statics".to_owned(),
+                variables_ref: 200,
+                expensive: false,
+            },
+            Scope {
+                name: "Registers".to_owned(),
+                variables_ref: 300,
+                expensive: true,
+            },
         ]),
         "debug_variables" => ok(match args.get("variables_ref").and_then(Value::as_i64) {
             Some(100) => vec![
-                variable("self", "Hadron { name: \"proton\", quarks: Vec(3) }", "&hadron::Hadron", 101),
+                variable(
+                    "self",
+                    "Hadron { name: \"proton\", quarks: Vec(3) }",
+                    "&hadron::Hadron",
+                    101,
+                ),
                 variable("total", "3", "i32", 0),
                 variable("label", "\"proton\"", "&str", 0),
             ],
             Some(101) => vec![
                 variable("name", "\"proton\"", "&'static str", 0),
-                variable("quarks", "Vec(3)", "alloc::vec::Vec<hadron::flavor::Flavor>", 102),
+                variable(
+                    "quarks",
+                    "Vec(3)",
+                    "alloc::vec::Vec<hadron::flavor::Flavor>",
+                    102,
+                ),
             ],
             Some(102) => vec![
                 variable("[0]", "Up", "hadron::flavor::Flavor", 0),
@@ -656,7 +988,10 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
         "debug_resume" => {
             debug_event(DebugEvent::Running { thread: Some(1) });
             later(500, || {
-                debug_event(DebugEvent::Output { category: OutputCategory::Stdout, text: "A proton has 3 quarks and charge 3/3\n".to_owned() });
+                debug_event(DebugEvent::Output {
+                    category: OutputCategory::Stdout,
+                    text: "A proton has 3 quarks and charge 3/3\n".to_owned(),
+                });
                 debug_event(DebugEvent::Exited { code: Some(0) });
                 debug_event(DebugEvent::Ended);
             });
@@ -669,7 +1004,11 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
         "debug_pause" | "debug_send_input" => ok(()),
         "ai_providers" => ok(providers()),
         "ai_presets" => ok(presets()),
-        "ai_models" => ok(providers().into_iter().find(|provider| provider.id == text(args, "id")).map(|provider| provider.models).unwrap_or_default()),
+        "ai_models" => ok(providers()
+            .into_iter()
+            .find(|provider| provider.id == text(args, "id"))
+            .map(|provider| provider.models)
+            .unwrap_or_default()),
         "ai_probe_provider" => ok(ProviderProbe {
             ok: true,
             message: "Connected. 2 models are available.".to_owned(),
@@ -707,12 +1046,20 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
             usage: TokenUsage::default(),
         }),
         "ai_send" => {
-            let said = args.get("request").and_then(|request| request.get("text")).and_then(Value::as_str).unwrap_or("").to_owned();
+            let said = args
+                .get("request")
+                .and_then(|request| request.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
             play_chat(said);
             ok(())
         }
         "ai_decide" => {
-            ai(AiEvent::ToolStatus { call_id: "c2".to_owned(), status: ToolStatus::Running });
+            ai(AiEvent::ToolStatus {
+                call_id: "c2".to_owned(),
+                status: ToolStatus::Running,
+            });
             later(300, || {
                 ai(AiEvent::ToolResult {
                     call_id: "c2".to_owned(),
@@ -724,18 +1071,45 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
                         paths: vec![format!("{}/src/main.rs", data::ROOT)],
                     },
                 });
-                ai(AiEvent::MessageFinished { message_id: "a2".to_owned(), usage: Some(TokenUsage { input: 2480, output: 212, cached: 2140, reasoning: 0 }) });
-                ai(AiEvent::MessageStarted { message_id: "a3".to_owned(), model: "kimi-k3".to_owned() });
+                ai(AiEvent::MessageFinished {
+                    message_id: "a2".to_owned(),
+                    usage: Some(TokenUsage {
+                        input: 2480,
+                        output: 212,
+                        cached: 2140,
+                        reasoning: 0,
+                    }),
+                });
+                ai(AiEvent::MessageStarted {
+                    message_id: "a3".to_owned(),
+                    model: "kimi-k3".to_owned(),
+                });
             });
-            let done = stream_text("a3", "Done. The check runs in debug builds only, so release builds pay nothing for it. Run the tests to confirm nothing else changed.", 420);
+            let done = stream_text(
+                "a3",
+                "Done. The check runs in debug builds only, so release builds pay nothing for it. Run the tests to confirm nothing else changed.",
+                420,
+            );
             later(done + 40, || {
-                ai(AiEvent::MessageFinished { message_id: "a3".to_owned(), usage: Some(TokenUsage { input: 2710, output: 41, cached: 2480, reasoning: 0 }) });
-                ai(AiEvent::TurnFinished { reason: quark_protocol::ai::StopReason::Complete, error: None });
+                ai(AiEvent::MessageFinished {
+                    message_id: "a3".to_owned(),
+                    usage: Some(TokenUsage {
+                        input: 2710,
+                        output: 41,
+                        cached: 2480,
+                        reasoning: 0,
+                    }),
+                });
+                ai(AiEvent::TurnFinished {
+                    reason: quark_protocol::ai::StopReason::Complete,
+                    error: None,
+                });
             });
             ok(())
         }
         "ai_save_provider" => ok(providers().remove(0)),
-        "ai_delete_provider" | "ai_delete_session" | "ai_rename_session" | "ai_sign_out" | "ai_cancel" | "ai_cancel_sign_in" => ok(()),
+        "ai_delete_provider" | "ai_delete_session" | "ai_rename_session" | "ai_sign_out"
+        | "ai_cancel" | "ai_cancel_sign_in" => ok(()),
         "ai_sign_in" => ok("https://auth.openai.com/api/accounts/authorize".to_owned()),
         "lang_runnables" => {
             if !text(args, "path").ends_with("src/main.rs") {
@@ -762,7 +1136,13 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
             ok(vec![
                 runnable("hadron", "run", 34, &["run", "--bin", "hadron"], true),
                 runnable("tests", "test", 42, &["test", "tests::"], false),
-                runnable("a_proton_has_charge_one", "test", 46, &["test", "tests::a_proton_has_charge_one"], true),
+                runnable(
+                    "a_proton_has_charge_one",
+                    "test",
+                    46,
+                    &["test", "tests::a_proton_has_charge_one"],
+                    true,
+                ),
             ])
         }
         "lang_document_symbols" => {

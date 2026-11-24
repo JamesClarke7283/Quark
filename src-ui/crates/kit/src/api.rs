@@ -12,22 +12,26 @@ use std::collections::BTreeMap;
 use quark_protocol::{
     Location, Pos, Range, Result, TextEdit, WorkspaceEdit,
     ai::{
-        AiSendRequest, AiSession, AiSessionSummary, AiToolInfo, ModelInfo, ProviderConfig, ProviderInput,
-        ProviderPreset, ProviderProbe, ToolDecision,
+        AiSendRequest, AiSession, AiSessionSummary, AiToolInfo, ModelInfo, ProviderConfig,
+        ProviderInput, ProviderPreset, ProviderProbe, ToolDecision,
     },
     browser::{BrowserBounds, BrowserState, ConsoleEntry},
     debug::{
-        BreakpointStatus, DebugAdapterInfo, DebugSessionId, DebugSessionInfo, DebugSpec, DebugThread, EvalResult,
-        Scope, SourceBreakpoint, StackFrame, Variable,
+        BreakpointStatus, DebugAdapterInfo, DebugSessionId, DebugSessionInfo, DebugSpec,
+        DebugThread, EvalResult, Scope, SourceBreakpoint, StackFrame, Variable,
     },
-    fs::{AppInfo, DirEntry, Eol, FileBytes, FileMatch, FileMeta, FileText, RecentWorkspace, WorkspaceInfo},
+    fs::{
+        AppInfo, DirEntry, Eol, FileBytes, FileMatch, FileMeta, FileText, RecentWorkspace,
+        WorkspaceInfo,
+    },
     git::{
-        BlameLine, CommitOptions, DiffTarget, FileDiff, GitBranch, GitCommit, GitFileStatus, GitOutput, GitStatus,
-        LineChange,
+        BlameLine, CommitOptions, DiffTarget, FileDiff, GitBranch, GitCommit, GitFileStatus,
+        GitOutput, GitStatus, LineChange,
     },
     lang::{
-        CodeAction, CompletionItem, CompletionList, DocChange, DocOpen, DocSymbol, FileDiagnostics, Hover, InlayHint,
-        RenameTarget, Runnable, SemanticToken, ServerStatus, SignatureHelp, WorkspaceSymbol,
+        CodeAction, CompletionItem, CompletionList, DocChange, DocOpen, DocSymbol, FileDiagnostics,
+        Hover, InlayHint, RenameTarget, Runnable, SemanticToken, ServerStatus, SignatureHelp,
+        WorkspaceSymbol,
     },
     search::{ReplaceSummary, SearchQuery, SearchResults},
     settings::{Settings, WorkspaceSession},

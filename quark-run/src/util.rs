@@ -41,8 +41,8 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                let popped = matches!(out.components().next_back(), Some(Component::Normal(_)))
-                    && out.pop();
+                let popped =
+                    matches!(out.components().next_back(), Some(Component::Normal(_))) && out.pop();
                 if !popped && !out.has_root() {
                     out.push("..");
                 }
@@ -228,6 +228,7 @@ pub(crate) fn strip_ansi(text: &str) -> Cow<'_, str> {
 
 /// At most `max` bytes from the start of `text`, cut at a line or character
 /// boundary, with a note when something was dropped.
+#[cfg(test)]
 pub(crate) fn cap_head(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
@@ -267,7 +268,6 @@ pub(crate) fn cap_tail(text: &str, max: usize) -> String {
 pub(crate) struct Captured {
     pub success: bool,
     pub stdout: String,
-    pub stderr: String,
 }
 
 /// Run `command` to completion with a deadline, collecting its output.
@@ -297,10 +297,12 @@ pub(crate) fn run_capture(mut command: Command, timeout: Duration) -> Option<Cap
         }
     };
     let status = status?;
+    // Standard error is read to its end so that the helper never blocks on
+    // a full pipe; nothing here has a use for what it says.
+    drop(stderr.finish());
     Some(Captured {
         success: status.success(),
         stdout: stdout.finish(),
-        stderr: stderr.finish(),
     })
 }
 
@@ -338,85 +340,6 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> Drain {
     Drain { buffer, done }
 }
 
-/// Decodes a byte stream that arrives in arbitrary chunks into text without
-/// tearing multi-byte characters apart.
-#[derive(Debug, Default)]
-pub(crate) struct Utf8Stream {
-    pending: Vec<u8>,
-}
-
-impl Utf8Stream {
-    /// Add `bytes` and return the text that is complete so far.
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
-        self.pending.extend_from_slice(bytes);
-        let mut out = String::new();
-        let mut rest: &[u8] = &self.pending;
-        loop {
-            match std::str::from_utf8(rest) {
-                Ok(text) => {
-                    out.push_str(text);
-                    rest = &[];
-                    break;
-                }
-                Err(error) => {
-                    let (valid, after) = rest.split_at(error.valid_up_to());
-                    // `valid` is valid UTF-8 by construction.
-                    out.push_str(&String::from_utf8_lossy(valid));
-                    match error.error_len() {
-                        Some(len) => {
-                            out.push('\u{fffd}');
-                            rest = &after[len..];
-                        }
-                        // An incomplete character at the end: keep it for
-                        // the next chunk.
-                        None => {
-                            rest = after;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        self.pending = rest.to_vec();
-        out
-    }
-
-    /// The text for whatever is left when the stream ends.
-    pub(crate) fn finish(&mut self) -> String {
-        let rest = std::mem::take(&mut self.pending);
-        String::from_utf8_lossy(&rest).into_owned()
-    }
-}
-
-/// Splits streamed text into lines (without their terminators).
-#[derive(Debug, Default)]
-pub(crate) struct LineBuffer {
-    partial: String,
-}
-
-impl LineBuffer {
-    /// Add `text`; returns the lines it completed.
-    pub(crate) fn push(&mut self, text: &str) -> Vec<String> {
-        self.partial.push_str(text);
-        let mut lines = Vec::new();
-        while let Some(newline) = self.partial.find('\n') {
-            let mut line: String = self.partial.drain(..=newline).collect();
-            line.pop();
-            if line.ends_with('\r') {
-                line.pop();
-            }
-            lines.push(line);
-        }
-        lines
-    }
-
-    /// The unterminated last line, if any.
-    pub(crate) fn finish(&mut self) -> Option<String> {
-        let line = std::mem::take(&mut self.partial);
-        (!line.is_empty()).then_some(line)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,7 +375,10 @@ mod tests {
             "/elsewhere/x"
         );
         assert_eq!(arg_path(&base.join("a.py"), base), "a.py");
-        assert_eq!(arg_path(Path::new("/elsewhere/a.py"), base), "/elsewhere/a.py");
+        assert_eq!(
+            arg_path(Path::new("/elsewhere/a.py"), base),
+            "/elsewhere/a.py"
+        );
     }
 
     #[cfg(unix)]
@@ -492,38 +418,15 @@ mod tests {
     fn long_text_is_capped_at_line_boundaries() {
         let text = "first line\nsecond line\nthird line\n";
         assert_eq!(cap_head(text, 100), text);
-        assert_eq!(cap_head(text, 25), "first line\nsecond line\n… (output truncated)");
+        assert_eq!(
+            cap_head(text, 25),
+            "first line\nsecond line\n… (output truncated)"
+        );
         assert_eq!(cap_tail(text, 100), text);
         assert_eq!(cap_tail(text, 14), "… (output truncated)\nthird line\n");
         // Never splits a character.
         assert!(cap_head("ééééé", 3).starts_with('é'));
         assert!(cap_tail("ééééé", 3).ends_with('é'));
-    }
-
-    #[test]
-    fn streamed_bytes_decode_without_tearing_characters() {
-        let mut stream = Utf8Stream::default();
-        let bytes = "héllo ✓".as_bytes();
-        let mut out = String::new();
-        for chunk in bytes.chunks(1) {
-            out.push_str(&stream.push(chunk));
-        }
-        out.push_str(&stream.finish());
-        assert_eq!(out, "héllo ✓");
-
-        let mut stream = Utf8Stream::default();
-        assert_eq!(stream.push(b"a\xffb"), "a\u{fffd}b");
-        assert_eq!(stream.push(b"\xe2\x9c"), "");
-        assert_eq!(stream.finish(), "\u{fffd}");
-    }
-
-    #[test]
-    fn lines_are_split_across_chunks() {
-        let mut lines = LineBuffer::default();
-        assert_eq!(lines.push("one\ntw"), vec!["one"]);
-        assert_eq!(lines.push("o\r\nthree"), vec!["two"]);
-        assert_eq!(lines.finish().as_deref(), Some("three"));
-        assert_eq!(lines.finish(), None);
     }
 
     #[cfg(unix)]
@@ -534,7 +437,6 @@ mod tests {
         let captured = run_capture(command, Duration::from_secs(10)).unwrap();
         assert!(!captured.success);
         assert_eq!(captured.stdout, "out\n");
-        assert_eq!(captured.stderr, "err\n");
 
         let mut command = quark_proc::command("sh");
         command.args(["-c", "sleep 30"]);

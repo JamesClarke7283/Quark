@@ -107,7 +107,11 @@ impl Harness {
             let bytes = index.byte_range(&self.shadow, change.range);
             self.shadow.replace_range(bytes, &change.text);
         }
-        assert_eq!(self.shadow, self.editor.text(), "the returned changes do not reproduce the text");
+        assert_eq!(
+            self.shadow,
+            self.editor.text(),
+            "the returned changes do not reproduce the text"
+        );
     }
 
     #[track_caller]
@@ -115,7 +119,11 @@ impl Harness {
         let version = self.editor.version();
         let changes = self.editor.exec(command);
         self.absorb(&changes);
-        assert_eq!(self.editor.version() != version, !changes.is_empty(), "the version follows the changes");
+        assert_eq!(
+            self.editor.version() != version,
+            !changes.is_empty(),
+            "the version follows the changes"
+        );
         self
     }
 
@@ -141,7 +149,15 @@ fn assert_edit(before: &str, command: Command, after: &str) {
 
 #[test]
 fn the_notation_round_trips() {
-    for state in ["^", "a^b", "«ab^c", "^ab»c", "a^b\nc^d", "«one^ «two^", "x\n^y»\n"] {
+    for state in [
+        "^",
+        "a^b",
+        "«ab^c",
+        "^ab»c",
+        "a^b\nc^d",
+        "«one^ «two^",
+        "x\n^y»\n",
+    ] {
         assert_eq!(Harness::new(state).state(), state);
     }
 }
@@ -151,13 +167,41 @@ fn movement() {
     assert_edit("ab^c", Command::MoveLeft { extend: false }, "a^bc");
     assert_edit("ab^c", Command::MoveRight { extend: true }, "ab«c^");
     assert_edit("a«bc^", Command::MoveLeft { extend: false }, "a^bc");
-    assert_edit("one two^ three", Command::MoveWordLeft { extend: false }, "one ^two three");
-    assert_edit("one ^two three", Command::MoveWordRight { extend: true }, "one «two^ three");
-    assert_edit("    let x^ = 1;", Command::MoveLineStart { extend: false }, "    ^let x = 1;");
-    assert_edit("    ^let x = 1;", Command::MoveLineStart { extend: false }, "^    let x = 1;");
-    assert_edit("ab^c\nde", Command::MoveLineEnd { extend: false }, "abc^\nde");
-    assert_edit("abc\nd^e", Command::MoveDocStart { extend: true }, "^abc\nd»e");
-    assert_edit("a^bc\nde", Command::MoveDocEnd { extend: false }, "abc\nde^");
+    assert_edit(
+        "one two^ three",
+        Command::MoveWordLeft { extend: false },
+        "one ^two three",
+    );
+    assert_edit(
+        "one ^two three",
+        Command::MoveWordRight { extend: true },
+        "one «two^ three",
+    );
+    assert_edit(
+        "    let x^ = 1;",
+        Command::MoveLineStart { extend: false },
+        "    ^let x = 1;",
+    );
+    assert_edit(
+        "    ^let x = 1;",
+        Command::MoveLineStart { extend: false },
+        "^    let x = 1;",
+    );
+    assert_edit(
+        "ab^c\nde",
+        Command::MoveLineEnd { extend: false },
+        "abc^\nde",
+    );
+    assert_edit(
+        "abc\nd^e",
+        Command::MoveDocStart { extend: true },
+        "^abc\nd»e",
+    );
+    assert_edit(
+        "a^bc\nde",
+        Command::MoveDocEnd { extend: false },
+        "abc\nde^",
+    );
     // Vertical movement keeps its goal column across a short line.
     let mut harness = Harness::new("abcdef^\nab\nabcdefgh");
     harness.exec(Command::MoveDown { extend: false });
@@ -165,9 +209,17 @@ fn movement() {
     harness.exec(Command::MoveDown { extend: false });
     assert_eq!(harness.state(), "abcdef\nab\nabcdef^gh");
     // Clusters are one step.
-    assert_edit("e\u{301}^x", Command::MoveLeft { extend: false }, "^e\u{301}x");
+    assert_edit(
+        "e\u{301}^x",
+        Command::MoveLeft { extend: false },
+        "^e\u{301}x",
+    );
     assert_edit("^👩‍👩‍👧x", Command::MoveRight { extend: false }, "👩‍👩‍👧^x");
-    assert_edit("f(a, ^b)", Command::MoveToMatchingBracket { extend: false }, "f(a, b^)");
+    assert_edit(
+        "f(a, ^b)",
+        Command::MoveToMatchingBracket { extend: false },
+        "f(a, b^)",
+    );
 }
 
 #[test]
@@ -183,7 +235,14 @@ fn typing_closes_and_steps_over_pairs() {
     assert_edit("f(^)", Command::Backspace, "f^");
     // No closing in front of a word.
     assert_edit("^word", Command::Insert("(".into()), "(^word");
-    let mut plain = Harness::with("^", Language::Rust, EditOptions { auto_close_brackets: false, ..EditOptions::default() });
+    let mut plain = Harness::with(
+        "^",
+        Language::Rust,
+        EditOptions {
+            auto_close_brackets: false,
+            ..EditOptions::default()
+        },
+    );
     plain.type_text("{");
     assert_eq!(plain.state(), "{^");
 }
@@ -226,7 +285,14 @@ fn tab_and_indentation() {
     assert_edit("    a^", Command::ShiftTab, "a^");
     assert_edit("      a^", Command::OutdentLines, "    a^");
     assert_edit("a^", Command::IndentLines, "    a^");
-    let mut tabs = Harness::with("a^", Language::Go, EditOptions { insert_spaces: false, ..EditOptions::default() });
+    let mut tabs = Harness::with(
+        "a^",
+        Language::Go,
+        EditOptions {
+            insert_spaces: false,
+            ..EditOptions::default()
+        },
+    );
     tabs.exec(Command::Tab);
     assert_eq!(tabs.state(), "a\t^");
 }
@@ -251,11 +317,19 @@ fn occurrences() {
     harness.exec(Command::AddNextOccurrence);
     assert_eq!(harness.state(), "foo «foo^ food foo");
     harness.exec(Command::AddNextOccurrence);
-    assert_eq!(harness.state(), "foo «foo^ food «foo^", "whole words only when started from a caret");
+    assert_eq!(
+        harness.state(),
+        "foo «foo^ food «foo^",
+        "whole words only when started from a caret"
+    );
     harness.exec(Command::AddNextOccurrence);
     assert_eq!(harness.state(), "«foo^ «foo^ food «foo^", "wraps around");
     assert_edit("a«fo^ foo", Command::AddNextOccurrence, "a«fo^ «fo^o");
-    assert_edit("x ab^c x abc xabc", Command::SelectAllOccurrences, "x «abc^ x «abc^ xabc");
+    assert_edit(
+        "x ab^c x abc xabc",
+        Command::SelectAllOccurrences,
+        "x «abc^ x «abc^ xabc",
+    );
     assert_edit("ab^c", Command::ExpandSelectionToWord, "«abc^");
     assert_edit("a^b\ncd", Command::SelectLine, "«ab\n^cd");
     assert_edit("a^b\ncd", Command::SelectAll, "«ab\ncd^");
@@ -283,14 +357,34 @@ fn line_commands() {
 
 #[test]
 fn comments() {
-    assert_edit("    let a^ = 1;", Command::ToggleLineComment, "    // let a^ = 1;");
-    assert_edit("    // let a^ = 1;", Command::ToggleLineComment, "    let a^ = 1;");
-    assert_edit("«fn f() {\n    body();\n}^", Command::ToggleLineComment, "«// fn f() {\n//     body();\n// }^");
+    assert_edit(
+        "    let a^ = 1;",
+        Command::ToggleLineComment,
+        "    // let a^ = 1;",
+    );
+    assert_edit(
+        "    // let a^ = 1;",
+        Command::ToggleLineComment,
+        "    let a^ = 1;",
+    );
+    assert_edit(
+        "«fn f() {\n    body();\n}^",
+        Command::ToggleLineComment,
+        "«// fn f() {\n//     body();\n// }^",
+    );
     assert_edit("«// a\n//b^", Command::ToggleLineComment, "«a\nb^");
     // Mixed: comment everything.
     assert_edit("«a\n// b^", Command::ToggleLineComment, "«// a\n// // b^");
-    assert_edit("x = «1 + 2^;", Command::ToggleBlockComment, "x = /* «1 + 2^ */;");
-    assert_edit("x = «/* 1 + 2 */^;", Command::ToggleBlockComment, "x = «1 + 2^;");
+    assert_edit(
+        "x = «1 + 2^;",
+        Command::ToggleBlockComment,
+        "x = /* «1 + 2^ */;",
+    );
+    assert_edit(
+        "x = «/* 1 + 2 */^;",
+        Command::ToggleBlockComment,
+        "x = «1 + 2^;",
+    );
     let mut python = Harness::with("x = 1^", Language::Python, EditOptions::default());
     python.exec(Command::ToggleLineComment);
     assert_eq!(python.state(), "# x = 1^");
@@ -304,7 +398,11 @@ fn undo_and_redo() {
     let mut harness = Harness::new("^");
     harness.type_text("hello world");
     harness.exec(Command::Undo);
-    assert_eq!(harness.state(), "hello^", "typing is undone a word at a time");
+    assert_eq!(
+        harness.state(),
+        "hello^",
+        "typing is undone a word at a time"
+    );
     harness.exec(Command::Undo);
     assert_eq!(harness.state(), "^");
     harness.exec(Command::Redo).exec(Command::Redo);
@@ -325,13 +423,21 @@ fn undo_and_redo() {
 #[test]
 fn clipboard() {
     let mut harness = Harness::new("one\ntw^o\nthree");
-    assert_eq!(harness.editor.copy(), "two\n", "an empty selection copies its line");
+    assert_eq!(
+        harness.editor.copy(),
+        "two\n",
+        "an empty selection copies its line"
+    );
     let (cut, changes) = harness.editor.cut();
     harness.absorb(&changes);
     assert_eq!(cut, "two\n");
     assert_eq!(harness.editor.text(), "one\nthree");
     harness.exec(Command::Paste("two\n".into()));
-    assert_eq!(harness.editor.text(), "one\ntwo\nthree", "a whole line is pasted above the cursor's line");
+    assert_eq!(
+        harness.editor.text(),
+        "one\ntwo\nthree",
+        "a whole line is pasted above the cursor's line"
+    );
     assert_edit("a«bc^d", Command::Paste("X\r\nY".into()), "aX\nY^d");
     // As many lines as cursors: one each.
     assert_edit("^\n^", Command::Paste("1\n2".into()), "1^\n2^");
@@ -340,46 +446,104 @@ fn clipboard() {
 #[test]
 fn pointer_input() {
     let mut harness = Harness::new("^one two\nthree");
-    harness.editor.pointer_down(Pos::new(0, 5), Granularity::Char, false, false);
+    harness
+        .editor
+        .pointer_down(Pos::new(0, 5), Granularity::Char, false, false);
     assert_eq!(harness.state(), "one t^wo\nthree");
     harness.editor.pointer_drag(Pos::new(1, 2));
     assert_eq!(harness.state(), "one t«wo\nth^ree");
-    harness.editor.pointer_down(Pos::new(0, 1), Granularity::Word, false, false);
+    harness
+        .editor
+        .pointer_down(Pos::new(0, 1), Granularity::Word, false, false);
     assert_eq!(harness.state(), "«one^ two\nthree");
     harness.editor.pointer_drag(Pos::new(0, 6));
     assert_eq!(harness.state(), "«one two^\nthree");
-    harness.editor.pointer_down(Pos::new(1, 1), Granularity::Line, false, false);
+    harness
+        .editor
+        .pointer_down(Pos::new(1, 1), Granularity::Line, false, false);
     assert_eq!(harness.state(), "one two\n«three^");
-    harness.editor.pointer_down(Pos::new(0, 0), Granularity::Char, false, true);
+    harness
+        .editor
+        .pointer_down(Pos::new(0, 0), Granularity::Char, false, true);
     assert_eq!(harness.editor.selections().len(), 2);
-    harness.editor.pointer_down(Pos::new(0, 3), Granularity::Char, true, false);
-    assert!(harness.editor.selections().iter().any(|selection| !selection.is_empty()));
+    harness
+        .editor
+        .pointer_down(Pos::new(0, 3), Granularity::Char, true, false);
+    assert!(
+        harness
+            .editor
+            .selections()
+            .iter()
+            .any(|selection| !selection.is_empty())
+    );
     // Positions outside the document are clamped.
-    harness.editor.pointer_down(Pos::new(99, 99), Granularity::Char, false, false);
+    harness
+        .editor
+        .pointer_down(Pos::new(99, 99), Granularity::Char, false, false);
     assert_eq!(harness.state(), "one two\nthree^");
 }
 
 #[test]
 fn find_and_replace() {
     let mut harness = Harness::new("^Foo foo\nfood FOO");
-    let query = |pattern: &str| FindQuery { pattern: pattern.into(), ..FindQuery::default() };
-    assert_eq!(harness.editor.find(&query("foo"), 100).unwrap().len(), 4, "case-insensitive by default");
-    let exact = FindQuery { case_sensitive: true, ..query("foo") };
+    let query = |pattern: &str| FindQuery {
+        pattern: pattern.into(),
+        ..FindQuery::default()
+    };
+    assert_eq!(
+        harness.editor.find(&query("foo"), 100).unwrap().len(),
+        4,
+        "case-insensitive by default"
+    );
+    let exact = FindQuery {
+        case_sensitive: true,
+        ..query("foo")
+    };
     let found = harness.editor.find(&exact, 100).unwrap();
     assert_eq!(found, [Range::on_line(0, 4, 7), Range::on_line(1, 0, 3)]);
-    let word = FindQuery { whole_word: true, case_sensitive: true, ..query("foo") };
+    let word = FindQuery {
+        whole_word: true,
+        case_sensitive: true,
+        ..query("foo")
+    };
     assert_eq!(harness.editor.find(&word, 100).unwrap().len(), 1);
     assert_eq!(harness.editor.find(&query("foo"), 2).unwrap().len(), 2);
     assert!(harness.editor.find(&query(""), 10).unwrap().is_empty());
-    let regex = FindQuery { is_regex: true, ..query(r"f(o+)d") };
-    assert_eq!(harness.editor.find(&regex, 10).unwrap(), [Range::on_line(1, 0, 4)]);
-    assert!(harness.editor.find(&FindQuery { is_regex: true, ..query("(") }, 10).is_err());
+    let regex = FindQuery {
+        is_regex: true,
+        ..query(r"f(o+)d")
+    };
+    assert_eq!(
+        harness.editor.find(&regex, 10).unwrap(),
+        [Range::on_line(1, 0, 4)]
+    );
+    assert!(
+        harness
+            .editor
+            .find(
+                &FindQuery {
+                    is_regex: true,
+                    ..query("(")
+                },
+                10
+            )
+            .is_err()
+    );
 
-    let changes = harness.editor.replace_match(&regex, Range::on_line(1, 0, 4), "d$1f").unwrap();
+    let changes = harness
+        .editor
+        .replace_match(&regex, Range::on_line(1, 0, 4), "d$1f")
+        .unwrap();
     harness.absorb(&changes);
     assert_eq!(harness.editor.text(), "Foo foo\ndoof FOO");
     // A range that is not a match is left alone.
-    assert!(harness.editor.replace_match(&exact, Range::on_line(0, 0, 3), "x").unwrap().is_empty());
+    assert!(
+        harness
+            .editor
+            .replace_match(&exact, Range::on_line(0, 0, 3), "x")
+            .unwrap()
+            .is_empty()
+    );
 
     let (count, changes) = harness.editor.replace_all(&query("foo"), "bar").unwrap();
     harness.absorb(&changes);
@@ -393,8 +557,14 @@ fn find_and_replace() {
 fn external_edits_carry_the_cursor() {
     let mut harness = Harness::new("let a = 1;\nlet b^ = 2;");
     let changes = harness.editor.apply_edits(&[
-        TextEdit { range: Range::on_line(0, 0, 0), text: "// first\n".into() },
-        TextEdit { range: Range::on_line(1, 8, 9), text: "20".into() },
+        TextEdit {
+            range: Range::on_line(0, 0, 0),
+            text: "// first\n".into(),
+        },
+        TextEdit {
+            range: Range::on_line(1, 8, 9),
+            text: "20".into(),
+        },
     ]);
     harness.absorb(&changes);
     assert_eq!(harness.state(), "// first\nlet a = 1;\nlet b^ = 20;");
@@ -405,15 +575,25 @@ fn external_edits_carry_the_cursor() {
     harness.absorb(&changes);
     assert_eq!(changes.len(), 1, "a minimal change");
     assert_eq!(harness.editor.text(), "let a = 1;\nlet bee = 2;\n");
-    assert!(harness.editor.set_text("let a = 1;\nlet bee = 2;\n").is_empty());
+    assert!(
+        harness
+            .editor
+            .set_text("let a = 1;\nlet bee = 2;\n")
+            .is_empty()
+    );
 }
 
 #[test]
 fn snippets_and_completions() {
     let mut harness = Harness::new("    ^");
-    let changes = harness.editor.insert_snippet("for ${1:item} in ${2:items} {\n\t$0\n}");
+    let changes = harness
+        .editor
+        .insert_snippet("for ${1:item} in ${2:items} {\n\t$0\n}");
     harness.absorb(&changes);
-    assert_eq!(harness.state(), "    for «item^ in items {\n        \n    }");
+    assert_eq!(
+        harness.state(),
+        "    for «item^ in items {\n        \n    }"
+    );
     assert!(harness.editor.snippet_active());
     harness.type_text("x");
     harness.exec(Command::Tab);
@@ -422,7 +602,10 @@ fn snippets_and_completions() {
     assert_eq!(harness.state(), "    for «x^ in items {\n        \n    }");
     harness.exec(Command::Tab).exec(Command::Tab);
     assert_eq!(harness.state(), "    for x in items {\n        ^\n    }");
-    assert!(!harness.editor.snippet_active(), "the final stop ends the session");
+    assert!(
+        !harness.editor.snippet_active(),
+        "the final stop ends the session"
+    );
     harness.exec(Command::Undo);
 
     // Linked stops are typed together.
@@ -438,23 +621,47 @@ fn snippets_and_completions() {
     let mut harness = Harness::new("fn f() {\n    Hash^\n}");
     let (range, prefix) = harness.editor.word_before_cursor();
     assert_eq!(prefix, "Hash");
-    let import = TextEdit { range: Range::on_line(0, 0, 0), text: "use std::collections::HashMap;\n".into() };
-    let changes = harness.editor.apply_completion(range, "HashMap::new($1)$0", true, &[import]);
+    let import = TextEdit {
+        range: Range::on_line(0, 0, 0),
+        text: "use std::collections::HashMap;\n".into(),
+    };
+    let changes = harness
+        .editor
+        .apply_completion(range, "HashMap::new($1)$0", true, &[import]);
     harness.absorb(&changes);
-    assert_eq!(harness.state(), "use std::collections::HashMap;\nfn f() {\n    HashMap::new(^)\n}");
+    assert_eq!(
+        harness.state(),
+        "use std::collections::HashMap;\nfn f() {\n    HashMap::new(^)\n}"
+    );
     harness.exec(Command::Undo);
-    assert_eq!(harness.editor.text(), "fn f() {\n    Hash\n}", "one undo step");
+    assert_eq!(
+        harness.editor.text(),
+        "fn f() {\n    Hash\n}",
+        "one undo step"
+    );
 }
 
 #[test]
 fn brackets_and_words() {
     let harness = Harness::new("call(a, [b, c^])");
     let (near, far) = harness.editor.matching_brackets().unwrap();
-    assert_eq!((near.min(far), near.max(far)), (Pos::new(0, 8), Pos::new(0, 13)));
-    assert_eq!(Harness::new("no brackets^").editor.matching_brackets(), None);
+    assert_eq!(
+        (near.min(far), near.max(far)),
+        (Pos::new(0, 8), Pos::new(0, 13))
+    );
+    assert_eq!(
+        Harness::new("no brackets^").editor.matching_brackets(),
+        None
+    );
     let harness = Harness::new("let some_name = 1;^");
-    assert_eq!(harness.editor.word_at(Pos::new(0, 6)), Some(Range::on_line(0, 4, 13)));
-    assert_eq!(harness.editor.word_at(Pos::new(0, 3)), Some(Range::on_line(0, 0, 3)));
+    assert_eq!(
+        harness.editor.word_at(Pos::new(0, 6)),
+        Some(Range::on_line(0, 4, 13))
+    );
+    assert_eq!(
+        harness.editor.word_at(Pos::new(0, 3)),
+        Some(Range::on_line(0, 0, 3))
+    );
     assert_eq!(harness.editor.slice(Range::on_line(0, 4, 13)), "some_name");
     assert_eq!(harness.editor.line(0), "let some_name = 1;");
     assert_eq!(harness.editor.line(7), "");
@@ -510,7 +717,9 @@ fn random_command(rng: &mut Rng) -> Command {
         32 => Command::Undo,
         33 => Command::Redo,
         _ => {
-            const PIECES: [&str; 12] = ["a", "b", " ", "(", ")", "{", "}", "\"", "é", "🦀", ";", "x1"];
+            const PIECES: [&str; 12] = [
+                "a", "b", " ", "(", ")", "{", "}", "\"", "é", "🦀", ";", "x1",
+            ];
             Command::Insert(PIECES[rng.below(PIECES.len())].to_owned())
         }
     }
@@ -520,7 +729,8 @@ fn random_command(rng: &mut Rng) -> Command {
 fn random_commands_keep_every_invariant_and_undo_restores_everything() {
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
     for round in 0..60 {
-        let original = "fn main() {\n    let total = add(1, 2);\n    println!(\"{total}\");\n}\n\n// done\n";
+        let original =
+            "fn main() {\n    let total = add(1, 2);\n    println!(\"{total}\");\n}\n\n// done\n";
         let mut harness = Harness::new(original);
         let start = harness.state();
         for step in 0..120 {
@@ -535,18 +745,33 @@ fn random_commands_keep_every_invariant_and_undo_restores_everything() {
             let selections = harness.editor.selections();
             assert!(!selections.is_empty(), "{label}");
             for pair in selections.windows(2) {
-                assert!(pair[0].end() <= pair[1].start(), "{label}: selections overlap or are unsorted");
+                assert!(
+                    pair[0].end() <= pair[1].start(),
+                    "{label}: selections overlap or are unsorted"
+                );
             }
             for selection in selections {
-                assert_eq!(harness.editor.clamp(selection.head), selection.head, "{label}");
-                assert_eq!(harness.editor.clamp(selection.anchor), selection.anchor, "{label}");
+                assert_eq!(
+                    harness.editor.clamp(selection.head),
+                    selection.head,
+                    "{label}"
+                );
+                assert_eq!(
+                    harness.editor.clamp(selection.anchor),
+                    selection.anchor,
+                    "{label}"
+                );
             }
             assert!(harness.editor.len_lines() >= 1, "{label}");
         }
         for _ in 0..400 {
             harness.exec(Command::Undo);
         }
-        assert_eq!(harness.editor.text(), original, "round {round}: undoing everything restores the text");
+        assert_eq!(
+            harness.editor.text(),
+            original,
+            "round {round}: undoing everything restores the text"
+        );
         let _ = start;
     }
 }

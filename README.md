@@ -1,187 +1,277 @@
-![image](https://github.com/JamesClarke7283/TauriLeptosTemplate/assets/78018345/e5f0d309-13f0-4e6e-b4d3-df9e979779ea)
+<p align="center">
+  <img src="src-ui/assets/quark.svg" width="96" height="96" alt="The Quark logo: a letter Q holding three quarks">
+</p>
 
+<h1 align="center">Quark</h1>
 
+<p align="center">
+  A batteries-included IDE written in Rust.<br>
+  Everything you need to write, run and debug code, in one small package.
+</p>
 
-# Tauri Leptos Example (With TailwindCSS)
+![Quark editing a Rust project, with the assistant open](assets/screenshots/editor.png)
 
-- [Tauri][tauri_web]
-- [Leptos][leptos_repo]
+> **Alpha software.** Version 0.1.0 is the first tagged release. It is usable,
+> and it is young: expect rough edges, keep your work under version control,
+> and please report what breaks. See [What has been tested](#what-has-been-tested).
 
-See [Prerequisites](#prerequisites) section.
+Quark is a desktop IDE for **Rust**, **Python** and **JavaScript/TypeScript**
+(on Node.js and Bun). It is built with [Tauri], [Leptos] and
+[Tailwind CSS]: the backend is Rust, and the interface is Rust compiled to
+WebAssembly. **No JavaScript runs in the IDE's interface** — not a framework,
+not an editor component, not a single npm package.
 
-## Prerequisites
+## What is in the box
 
-The build uses Trunk from `PATH`. Install any missing Rust build tools with Cargo.
+- **A code editor written from scratch in Rust**: multiple cursors, find and
+  replace with regular expressions, bracket matching, auto-indent, comment
+  toggling, snippets, undo history, syntax highlighting for some twenty
+  languages.
+- **Language intelligence** for all three languages: diagnostics as you type,
+  completion, hover documentation, signature help, go to definition, find
+  references, rename, formatting, code actions, an outline, and symbol search.
+- **Run and build buttons that work out what to do.** Quark detects Cargo
+  packages, Python scripts and projects, and `package.json` scripts, puts a
+  **Run** marker next to every `main` function and test, and lets you describe
+  your own tasks in `.quark/tasks.toml`.
+- **A debugger**: breakpoints (conditional and log points too), stepping, the
+  call stack, variables, watch expressions and a debug console.
+- **A test explorer** for `cargo test`, pytest and unittest, `bun test`,
+  `node --test`, Vitest and Jest.
+- **Source control** like you know it: stage, unstage, discard, commit, amend,
+  branches, fetch, pull, push, stash, history, and a diff view. Changed lines
+  are marked in the editor's gutter.
+- **Integrated terminals**, a run log, a Problems panel and project-wide
+  search and replace.
+- **Markdown preview** (side by side or alone) and an **image viewer**.
+- **An AI assistant** with its own harness: add as many OpenAI-compatible and
+  Ollama servers as you like, pick from a catalogue of some three hundred
+  known providers (OpenAI, OpenRouter, Moonshot AI / Kimi, DeepSeek, Mistral, Groq …),
+  or sign in with your ChatGPT plan. In Agent mode it can read, search and edit
+  files, run commands and check diagnostics — asking you first, if you want.
+- **An embedded browser pane** for trying out the web application you are
+  working on. The assistant can drive it too: open a page, click, type, read
+  the console.
+- **Material Design 3 Expressive**, light and dark (following your system),
+  with an accent colour of your choice: six "flavours" or any colour from the
+  picker. Every panel can be dragged to another side; Settings has a button to
+  put them back.
+
+![The debugger paused on a breakpoint](assets/screenshots/debug.png)
+
+## Languages
+
+| Language                 | Diagnostics, completion, navigation               | Formatting          | Run and test                         | Debugging             |
+| ------------------------ | ------------------------------------------------- | ------------------- | ------------------------------------ | --------------------- |
+| Rust                     | [rust-analyzer]                                   | rustfmt (through rust-analyzer) | Cargo                    | gdb, lldb-dap, CodeLLDB |
+| Python                   | Built in ([Ruff]'s parser, linter and type model); optionally ty, basedpyright, Pyright or python-lsp-server | Built in (Ruff's formatter) | The interpreter of your virtual environment, uv, pytest, unittest | debugpy |
+| JavaScript and TypeScript | Built in ([oxc]'s parser and semantic analysis); optionally typescript-language-server, vtsls or tsgo | Built in | Node.js and Bun, `package.json` scripts, Vitest, Jest | Built in (the runtimes' inspector protocol) |
+| JSON, TOML               | Built in                                          | Built in            |                                      |                       |
+
+Wherever a Rust library does the job, Quark uses it in-process instead of
+starting a program: parsing, linting, formatting, searching (ripgrep's
+libraries), fuzzy matching, file watching, Git reads (gitoxide), terminal
+emulation and Markdown rendering.
+
+## Installing
+
+Installers for Linux (AppImage, DEB, RPM), Windows (MSI) and macOS (DMG) are
+attached to each [release]. Quark is not signed yet, so Windows and macOS will
+ask you to confirm that you trust it.
+
+### System dependencies
+
+Quark itself needs only your platform's webview:
+
+- **Linux**: WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian and Ubuntu,
+  `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch).
+- **Windows**: WebView2, which is part of Windows 10 and 11.
+- **macOS**: nothing.
+
+Everything else is optional. Quark looks for these tools when it needs them
+and, when one is missing, says what to install:
+
+| Tool                         | Used for                                  | How to get it                                           |
+| ---------------------------- | ----------------------------------------- | ------------------------------------------------------- |
+| `git`                        | Network operations (fetch, pull, push), commits, stashes | Your package manager, or [git-scm.com] |
+| `rust-analyzer`, `cargo`     | Rust intelligence, building, running, tests | `rustup component add rust-analyzer`                  |
+| `gdb` 14 or newer, `lldb-dap` or CodeLLDB | Debugging Rust and other native programs | Your package manager; CodeLLDB comes with its VS Code extension |
+| `python3`                    | Running and testing Python                | Your package manager, or [uv]                           |
+| `debugpy`                    | Debugging Python                          | `pip install debugpy` in the project's environment      |
+| `node` and/or `bun`          | Running, testing and debugging JavaScript and TypeScript | [nodejs.org], [bun.sh]                   |
+| A Python language server     | Type-aware Python features beyond the built-in analysis | `uv tool install ty`, or `npm install -g pyright` |
+| A TypeScript language server | Type-aware TypeScript features beyond the built-in analysis | `npm install -g typescript-language-server typescript` |
+| [Ollama]                     | Running models for the assistant on your machine | [ollama.com]                                     |
+
+## Building from source
+
+You need Rust (stable; `rust-toolchain.toml` selects the toolchain, the
+`wasm32-unknown-unknown` target and the components), the
+[Tauri prerequisites] for your system, and two build tools:
 
 ```sh
 cargo install --locked tauri-cli --version '=2.12.1'
 cargo install --locked trunk --version '=0.22.2'
 ```
 
-Install Rust via rustup and the [Tauri desktop system prerequisites](https://v2.tauri.app/start/prerequisites/)
-for your operating system. `rust-toolchain.toml` specifies Rust stable and the
-`wasm32-unknown-unknown` target. Trunk uses the Tailwind CSS v4 CLI from
-`PATH` when available and fetches the standalone CLI when needed.
-Node.js and npm are unnecessary.
-
-## Running
-
-### Run in Dev mode
-
-```bash
-cargo tauri dev
-```
-
-### Build in Production
-
-```bash
-cargo tauri build
-```
-
-The default build compiles the Leptos frontend, attempts an ARM64 Android
-APK and AAB, then packages the desktop application. If Android setup or
-packaging fails, the build warns and continues with desktop packaging. The
-Android SDK, NDK, Java, and signing credentials are optional for desktop builds.
-Use `TAURI_BUILD_MOBILE=false cargo tauri build` to skip the Android attempt.
-In PowerShell, set `$env:TAURI_BUILD_MOBILE = 'false'` before building.
-
-To include iOS on macOS, install the iOS prerequisites below and run
-`TAURI_BUILD_MOBILE=true cargo tauri build` in Bash. In PowerShell, set
-`$env:TAURI_BUILD_MOBILE = 'true'` before building.
-The hook installs the ARM64 Rust targets and initializes missing native projects.
-Passing `--debug` applies to every bundle built by the command.
-Explicit `cargo tauri android build` commands still exit with an error if Android packaging fails.
-
-If you generated a native project with the old npm CLI, back up any native
-customizations, move that platform's directory out of `src-tauri/gen/`, and
-rerun its Cargo init command below. Reapply your customizations to the newly
-generated project so its Gradle or Xcode build calls `cargo tauri`.
-
-### Android
-
-Install Android Studio, its command-line tools, and Java 21 using the
-[Android prerequisites](https://v2.tauri.app/start/prerequisites/#android).
-Set `JAVA_HOME` to your Java installation and `ANDROID_HOME` to your Android SDK.
-With `sdkmanager` on your PATH, install the versions used by CI:
+Trunk downloads the Tailwind CSS standalone CLI, `wasm-bindgen` and `wasm-opt`
+on first use. Node.js and npm are not needed.
 
 ```sh
-sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358"
-export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+cargo tauri dev                        # run with live reload
+cargo tauri build                      # build installers for this system
+trunk serve --features demo            # the interface alone, in a browser, with a mock backend
+cargo test --workspace --exclude quark-ui
+cargo clippy --workspace --all-targets
+```
 
-# Create this app's private release signing key (once)
+`cargo tauri build` also attempts an Android build when the Android SDK is set
+up; set `TAURI_BUILD_MOBILE=false` to skip that.
+
+## Configuring build, run and debug
+
+Most projects need no configuration. To change what the buttons do, or to add
+commands of your own, choose **Configure build and run tasks** from the Run
+menu. It creates `.quark/tasks.toml` with every option explained:
+
+```toml
+[build]
+command = "cargo build --release"
+
+[run]
+command = "cargo run --release -- --port 8080"
+env = { LOG_LEVEL = "debug" }
+
+[test]
+command = "cargo test --workspace"
+
+[debug]
+program = "target/debug/server"
+args = ["--port", "8080"]
+pre_command = "cargo build"
+
+[[task]]
+name = "Lint"
+command = "cargo clippy --all-targets && cargo fmt --check"
+shell = true
+```
+
+## The assistant and your data
+
+The assistant talks only to the providers you add, with the keys you give it.
+Keys and sign-in tokens are stored on your computer, in a file only your user
+can read; a key can also be read from an environment variable instead.
+Conversations are stored locally. Nothing is sent anywhere until you send a
+message, and then only to the provider you chose: your message, the files and
+selections you attached, and — in Agent mode — what the tools it calls return.
+
+The file tools are confined to the folder you have open. By default the
+assistant asks before it changes a file, runs a command or drives the browser
+pane; you can loosen that per conversation or in Settings.
+
+"Sign in with ChatGPT" registers Quark as your own client with OpenAI's
+accounts service and uses the access your plan includes.
+
+![The assistant asking before it edits a file](assets/screenshots/assistant.png)
+
+## How it is built
+
+| Crate            | Role                                                                 |
+| ---------------- | -------------------------------------------------------------------- |
+| `quark-protocol` | The data types shared by the backend and the interface               |
+| `quark-syntax`   | Incremental syntax highlighting                                      |
+| `quark-editor`   | The editing model: rope buffer, cursors, undo, find, snippets        |
+| `quark-theme`    | Material Design 3 colour schemes from an accent colour               |
+| `quark-proc`     | Finding tools and starting processes                                 |
+| `quark-core`     | Files, project detection, file watching, search, settings            |
+| `quark-term`     | Pseudo-terminals                                                     |
+| `quark-run`      | Build and run detection, `.quark/tasks.toml`, the test explorer      |
+| `quark-git`      | Source control                                                       |
+| `quark-analysis` | Native Python and JavaScript/TypeScript analysis                     |
+| `quark-lang`     | Documents, the language server client, the facade over native analysis |
+| `quark-debug`    | Debug Adapter Protocol client; inspector bridge for Node.js and Bun  |
+| `quark-ai`       | The assistant's harness: providers, sessions, tools, the agent loop  |
+| `src-tauri`      | The desktop shell: commands that forward to the crates above         |
+| `src-ui`         | The interface (Leptos, compiled to WebAssembly)                      |
+
+The rules of the project — above all, no JavaScript in the interface — are in
+[`AGENTS.md`](AGENTS.md).
+
+## What has been tested
+
+Quark is developed on Linux, and that is where it has been exercised: the
+backend crates have about a thousand tests, among them end-to-end tests against the
+real rust-analyzer, gdb, Node.js and debugpy, and the application has been run
+on Linux.
+
+**Windows and macOS** builds are produced and tested by CI, but have not been
+used day to day. **Android and iOS** builds are attempted on release, best
+effort: an IDE that starts compilers, debuggers and language servers has little
+to work with on a phone. Bun's debugger speaks a dialect of the inspector
+protocol that could not be verified here.
+
+## Android and iOS
+
+These builds are experimental. Follow the [Tauri prerequisites] for the
+platform, then:
+
+```sh
+# Android: signing key (once), native project (once), then the build
 cargo xtask android-signing init
-
-# Generate the native project and install Android Rust targets (once)
 cargo tauri android init
-
-# Build release APK and AAB for ARM64 devices
 cargo tauri android build --ci --target aarch64 --apk --aab
-```
 
-The signed APK and AAB are under `src-tauri/gen/android/app/build/outputs/apk/`
-and `src-tauri/gen/android/app/build/outputs/bundle/`. Install the APK on an
-ARM64 device running Android 7.0 or newer; the AAB is for app distribution tools.
-Android refuses to install unsigned APKs.
-
-Keep Android signing material in the repository's `keys/` folder. The setup
-command creates these private files:
-
-```text
-keys/
-  release.jks        # Persistent Android release signing key
-  credentials.json   # Key alias, key password and keystore password
-```
-
-The entire `keys/` directory is excluded by `.gitignore`; do not commit or share
-these files. Back up both files securely: future updates must use the same key.
-Running `cargo xtask android-signing init` again preserves an existing key.
-Release builds automatically load these credentials and fail clearly if signing
-is missing. Debug builds use Android's debug signing instead.
-
-If you already have a signing key, put the keystore in `keys/` and set
-`ANDROID_KEYSTORE_PATH` to its path (for example, `keys/release.jks`), along with
-`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, and `ANDROID_STORE_PASSWORD`.
-These environment variables override the generated local credentials. See
-[Android signing](https://v2.tauri.app/distribute/sign/android/).
-
-To use the same key in GitHub Actions, authenticate the GitHub CLI (`gh`) and run:
-
-```sh
-cargo xtask android-signing github
-```
-
-This stores `ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
-and `ANDROID_STORE_PASSWORD` as Actions secrets in the current repository.
-CI restores the same private keystore for each build; it never generates a new
-signing key. After restoring a backup on another computer, keep both files in
-that checkout's `keys/` folder to sign compatible updates.
-
-If installation still says "App Not Installed", connect the device with USB
-debugging enabled and run `adb install -r /path/to/app.apk` to see the exact
-reason. A signature mismatch means an installed copy uses another key. Use its
-original key to update it; uninstalling that copy removes its app data.
-
-Android requires a positive version code. Keep the versions in
-`src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` in sync with the release
-tag when releasing, and increase the version for each update.
-
-### iOS (macOS only)
-
-Install Xcode with the iOS SDK and simulator runtime, select it as the active
-developer directory, and follow the
-[iOS prerequisites](https://v2.tauri.app/start/prerequisites/#ios).
-
-```sh
+# iOS (on macOS)
 brew install xcodegen cocoapods libimobiledevice
-
-# Generate the native project and install iOS Rust targets (once)
 cargo tauri ios init
-
-# Build an unsigned release IPA for ARM64 iOS devices
 cargo tauri ios build --ci --target aarch64 --no-sign
 ```
 
-The IPA is under `src-tauri/gen/apple/build/arm64/`. This compiles without an
-Apple development team or signing secrets. Device installation, TestFlight,
-and App Store distribution require [iOS signing](https://v2.tauri.app/distribute/sign/ios/).
+The Android signing material lives in `keys/`, which Git ignores: back it up,
+and never commit it. `cargo xtask android-signing github` copies it into the
+repository's Actions secrets for release builds.
 
-### GitHub Actions
+## Bundled work and thanks
 
-The `release` workflow builds all eight platform/architecture combinations:
+- The typeface is [Recursive] (SIL Open Font License 1.1), and the icons are a
+  subset of Google's [Material Symbols] (Apache License 2.0). Both are in
+  `src-ui/assets/fonts/` with their licences.
+- The provider catalogue in `quark-ai/presets/` is generated from
+  [opencode]'s snapshot of [models.dev] (MIT License); see the README there.
+- The "official" Rust libraries for the model APIs are the community's:
+  [async-openai] and [ollama-rs]. Neither OpenAI nor Ollama publishes a Rust
+  SDK of its own.
+- Quark stands on [Tauri], [Leptos], [Ruff], [oxc], [gitoxide], ripgrep's
+  crates, `ropey`, `vt100`, `pulldown-cmark`, `material-colors` and many more.
+  Thank you.
 
-| Target | Runner | Release artifacts |
-| --- | --- | --- |
-| Linux x86_64 and ARM64 | Ubuntu | AppImage, DEB and RPM |
-| Windows x86_64 and ARM64 | Windows | MSI |
-| macOS Intel x86_64 and Apple Silicon ARM64 | macOS | DMG and app archives |
-| Android ARM64 | Ubuntu | Signed release APK and AAB |
-| iOS ARM64 | macOS with Xcode | Unsigned release IPA |
+## Licence
 
-Branch pushes that change the app, build tooling, or release workflow build
-Android and iOS and upload their packages as Actions artifacts.
+Quark is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See [`LICENSE.md`](LICENSE.md) and [`COPYRIGHT.md`](COPYRIGHT.md).
 
-Run it manually on a branch from the Actions tab to download workflow artifacts,
-or push a `v*` tag to publish all packages on the GitHub Releases page. Tag builds attach
-desktop packages to a draft release while building. After every platform build
-succeeds, the final job attaches the APK, AAB and IPA, then automatically
-publishes the completed release. A failed build or upload leaves it unpublished.
-The Intel and Apple Silicon macOS packages have separate architecture names.
+Copyright (C) 2026 James David Clarke
 
-Android release builds require the four Actions secrets above. CI reconstructs
-the keystore, signs the APK and AAB, and verifies them before upload. iOS
-compilation uses unsigned packages and does not require signing secrets.
-CI installs the SDKs and Rust targets, then initializes each native project before
-building. The generated projects under `src-tauri/gen/` are ignored by this
-template; keep any native customization in version control and update the
-initialization step if you start maintaining them.
-
-## Credits
-
-All credit for the counter example in [`./src-ui/src/lib.rs`](src-ui/src/lib.rs)
-goes to authors and contributors of [gbj/leptos][leptos_repo] GitHub repository,
-[MIT License][leptos_license], Copyright 2022 Greg Johnston.
-
-[tauri_web]: https://tauri.app/
-[leptos_repo]: https://github.com/gbj/leptos
-[leptos_nightly_note]: https://github.com/gbj/leptos#nightly-note
-[leptos_license]: https://github.com/gbj/leptos/blob/e465867b30db8fccce7493f9fc913359246ac4bd/LICENSE
+[Tauri]: https://tauri.app/
+[Leptos]: https://leptos.dev/
+[Tailwind CSS]: https://tailwindcss.com/
+[rust-analyzer]: https://rust-analyzer.github.io/
+[Ruff]: https://docs.astral.sh/ruff/
+[oxc]: https://oxc.rs/
+[gitoxide]: https://github.com/GitoxideLabs/gitoxide
+[uv]: https://docs.astral.sh/uv/
+[Ollama]: https://ollama.com/
+[ollama.com]: https://ollama.com/
+[git-scm.com]: https://git-scm.com/
+[nodejs.org]: https://nodejs.org/
+[bun.sh]: https://bun.sh/
+[release]: https://github.com/JamesClarke7283/Quark/releases
+[Tauri prerequisites]: https://v2.tauri.app/start/prerequisites/
+[Recursive]: https://www.recursive.design/
+[Material Symbols]: https://fonts.google.com/icons
+[opencode]: https://github.com/anomalyco/opencode
+[models.dev]: https://models.dev/
+[async-openai]: https://crates.io/crates/async-openai
+[ollama-rs]: https://crates.io/crates/ollama-rs

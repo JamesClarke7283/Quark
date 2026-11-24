@@ -14,7 +14,9 @@ use std::fmt::Write as _;
 
 use leptos::{html, prelude::*};
 use quark_editor::{Command, Granularity, col_at_visual, visual_col};
-use quark_protocol::{Pos, Range, Severity, debug::SourceBreakpoint, git::LineChangeKind, lang::Diagnostic};
+use quark_protocol::{
+    Pos, Range, Severity, debug::SourceBreakpoint, git::LineChangeKind, lang::Diagnostic,
+};
 use quark_ui_kit::{
     prelude::*,
     state::{Command as UiCommand, CursorInfo},
@@ -38,7 +40,11 @@ enum Hit {
     Text(Pos),
     /// The gutter beside this line; `marker` when in the breakpoint
     /// column, `run` when in the column of the run markers.
-    Gutter { line: u32, marker: bool, run: bool },
+    Gutter {
+        line: u32,
+        marker: bool,
+        run: bool,
+    },
 }
 
 #[component]
@@ -68,22 +74,37 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             let zoom = f64::from(settings.theme.zoom.clamp(0.7, 1.6));
             let size = f64::from(settings.editor.font_size.clamp(8.0, 40.0)) * zoom;
             let line = (size * f64::from(settings.editor.line_height.clamp(1.0, 3.0))).round();
-            (size, line, settings.editor.font_family.clone(), settings.editor.ligatures)
+            (
+                size,
+                line,
+                settings.editor.font_family.clone(),
+                settings.editor.ligatures,
+            )
         })
     });
     let line_count = Memo::new(move |_| {
         handle.text_rev.track();
         handle.with(|doc| doc.editor.len_lines()).unwrap_or(1)
     });
-    let show_numbers = Memo::new(move |_| app.settings.with(|settings| settings.editor.line_numbers));
+    let show_numbers =
+        Memo::new(move |_| app.settings.with(|settings| settings.editor.line_numbers));
     let metrics = Memo::new(move |_| {
         let (_, line, ..) = font.get();
         let cell = cell.get().max(1.0);
         let digits = line_count.get().max(1).to_string().len().max(3) as f64;
         // Marker column, numbers, change bar.
         // Breakpoints, run markers, numbers, change bar.
-        let gutter = if show_numbers.get() { 34.0 + digits * cell + 14.0 } else { 42.0 };
-        Metrics { line, cell, gutter: gutter.round(), pad: 6.0 }
+        let gutter = if show_numbers.get() {
+            34.0 + digits * cell + 14.0
+        } else {
+            42.0
+        };
+        Metrics {
+            line,
+            cell,
+            gutter: gutter.round(),
+            pad: 6.0,
+        }
     });
     let measure = move || {
         if let Some(span) = probe.get_untracked() {
@@ -102,7 +123,11 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         }
     });
 
-    let tab_size = move || handle.with(|doc| u32::from(doc.options.tab_size)).unwrap_or(4);
+    let tab_size = move || {
+        handle
+            .with(|doc| u32::from(doc.options.tab_size))
+            .unwrap_or(4)
+    };
     let line_text = move |line: usize| handle.with(|doc| doc.editor.line(line)).unwrap_or_default();
 
     // ---- What is visible ----------------------------------------------------
@@ -110,8 +135,11 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         let m = metrics.get();
         let (top, _) = scroll.get();
         let count = line_count.get();
-        let first = ((top / m.line).floor() as usize).saturating_sub(OVERSCAN).min(count);
-        let last = (((top + height.get().max(m.line)) / m.line).ceil() as usize + OVERSCAN).min(count);
+        let first = ((top / m.line).floor() as usize)
+            .saturating_sub(OVERSCAN)
+            .min(count);
+        let last =
+            (((top + height.get().max(m.line)) / m.line).ceil() as usize + OVERSCAN).min(count);
         (first, last.max(first))
     });
     let content_width = Memo::new(move |_| {
@@ -122,7 +150,12 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         let m = metrics.get();
         let tab = tab_size();
         let widest = handle
-            .with(|doc| (first..last).map(|line| quark_editor::visual_width(&doc.editor.line(line), tab)).max().unwrap_or(0))
+            .with(|doc| {
+                (first..last)
+                    .map(|line| quark_editor::visual_width(&doc.editor.line(line), tab))
+                    .max()
+                    .unwrap_or(0)
+            })
             .unwrap_or(0);
         m.gutter + m.pad + f64::from(widest + 8) * m.cell
     });
@@ -133,23 +166,40 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             max_width.set(wanted);
         }
     });
-    let scroll_past_end = Memo::new(move |_| app.settings.with(|settings| settings.editor.scroll_past_end));
+    let scroll_past_end = Memo::new(move |_| {
+        app.settings
+            .with(|settings| settings.editor.scroll_past_end)
+    });
     let total_height = Memo::new(move |_| {
         let m = metrics.get();
         let lines = line_count.get() as f64 * m.line;
-        if scroll_past_end.get() { lines + (height.get() - 2.0 * m.line).max(0.0) } else { lines + m.line }
+        if scroll_past_end.get() {
+            lines + (height.get() - 2.0 * m.line).max(0.0)
+        } else {
+            lines + m.line
+        }
     });
 
     // ---- Keeping the cursor in view ------------------------------------------------
     let reveal_cursor = move |center: bool| {
-        let Some(element) = scroller.get_untracked() else { return };
-        let Some(head) = handle.with(|doc| doc.editor.primary().head) else { return };
+        let Some(element) = scroller.get_untracked() else {
+            return;
+        };
+        let Some(head) = handle.with(|doc| doc.editor.primary().head) else {
+            return;
+        };
         let m = metrics.get_untracked();
         let tab = tab_size();
         let x = m.x(visual_col(&line_text(head.line as usize), head.col, tab));
         let y = m.y(head.line as usize);
-        let (view_width, view_height) = (f64::from(element.client_width()), f64::from(element.client_height()));
-        let (mut top, mut left) = (f64::from(element.scroll_top()), f64::from(element.scroll_left()));
+        let (view_width, view_height) = (
+            f64::from(element.client_width()),
+            f64::from(element.client_height()),
+        );
+        let (mut top, mut left) = (
+            f64::from(element.scroll_top()),
+            f64::from(element.scroll_left()),
+        );
         if center {
             top = (y - view_height / 2.0 + m.line).max(0.0);
         } else if y < top + m.line {
@@ -184,7 +234,9 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
 
     // Run a command on the model and deal with everything that follows.
     let run = move |command: Command| {
-        let changes = handle.update(|doc| doc.editor.exec(command)).unwrap_or_default();
+        let changes = handle
+            .update(|doc| doc.editor.exec(command))
+            .unwrap_or_default();
         docs.changed(handle, changes);
         poke();
         reveal_cursor(false);
@@ -192,7 +244,8 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
 
     // ---- Restoring scroll, reveal requests, status bar ------------------------------
     Effect::new(move |_| {
-        if let (Some(element), Some((top, left))) = (scroller.get(), handle.with(|doc| doc.scroll)) {
+        if let (Some(element), Some((top, left))) = (scroller.get(), handle.with(|doc| doc.scroll))
+        {
             element.set_scroll_top(top as i32);
             element.set_scroll_left(left as i32);
         }
@@ -206,12 +259,17 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         app.editor_focused.set(false);
     });
     Effect::new(move |_| {
-        let Some(request) = app.reveal.get() else { return };
+        let Some(request) = app.reveal.get() else {
+            return;
+        };
         if request.path != path.get_value() {
             return;
         }
         handle.update(|doc| {
-            let range = Range::new(doc.editor.clamp(request.range.start), doc.editor.clamp(request.range.end));
+            let range = Range::new(
+                doc.editor.clamp(request.range.start),
+                doc.editor.clamp(request.range.end),
+            );
             doc.editor.select_range(range);
         });
         handle.touch();
@@ -219,10 +277,10 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         // After layout, so the scroller has its size.
         _ = request_animation_frame(move || {
             reveal_cursor(true);
-            if request.focus {
-                if let Some(element) = input.get_untracked() {
-                    _ = element.focus();
-                }
+            if request.focus
+                && let Some(element) = input.get_untracked()
+            {
+                _ = element.focus();
             }
         });
     });
@@ -291,11 +349,19 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         if matches.is_empty() {
             return;
         }
-        let Some(primary) = handle.with(|doc| doc.editor.primary()) else { return };
+        let Some(primary) = handle.with(|doc| doc.editor.primary()) else {
+            return;
+        };
         let index = if forward {
-            matches.iter().position(|found| found.start >= primary.end() && *found != primary.range()).unwrap_or(0)
+            matches
+                .iter()
+                .position(|found| found.start >= primary.end() && *found != primary.range())
+                .unwrap_or(0)
         } else {
-            matches.iter().rposition(|found| found.end <= primary.start() && *found != primary.range()).unwrap_or(matches.len() - 1)
+            matches
+                .iter()
+                .rposition(|found| found.end <= primary.start() && *found != primary.range())
+                .unwrap_or(matches.len() - 1)
         };
         handle.update(|doc| doc.editor.select_range(matches[index]));
         handle.touch();
@@ -313,7 +379,8 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         if let Some(seed) = seed {
             find.pattern.set(seed);
         }
-        find.replace_open.set(with_replace || find.replace_open.get_untracked());
+        find.replace_open
+            .set(with_replace || find.replace_open.get_untracked());
         find.open.set(true);
         quark_ui_kit::util::focus_later("[data-find-input]");
     };
@@ -326,8 +393,13 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     let replace_one = move || {
         let query = find.query();
         let replacement = find.replacement.get_untracked();
-        let Some(primary) = handle.with(|doc| doc.editor.primary().range()) else { return };
-        if find.matches.with_untracked(|matches| matches.contains(&primary)) {
+        let Some(primary) = handle.with(|doc| doc.editor.primary().range()) else {
+            return;
+        };
+        if find
+            .matches
+            .with_untracked(|matches| matches.contains(&primary))
+        {
             match handle.update(|doc| doc.editor.replace_match(&query, primary, &replacement)) {
                 Some(Ok(changes)) => docs.changed(handle, changes),
                 Some(Err(message)) => find.error.set(Some(message)),
@@ -343,7 +415,10 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         match handle.update(|doc| doc.editor.replace_all(&query, &replacement)) {
             Some(Ok((count, changes))) => {
                 docs.changed(handle, changes);
-                app.info(format!("Replaced {}", quark_ui_kit::util::plural(count, "match", "matches")));
+                app.info(format!(
+                    "Replaced {}",
+                    quark_ui_kit::util::plural(count, "match", "matches")
+                ));
             }
             Some(Err(message)) => find.error.set(Some(message)),
             None => {}
@@ -352,14 +427,25 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
 
     // ---- Commands other parts of the interface can run on this editor ------------------
     {
-        let is_me = move || app.active_path_untracked().as_deref() == Some(path.get_value().as_str());
+        let is_me =
+            move || app.active_path_untracked().as_deref() == Some(path.get_value().as_str());
         // Where the caret is in the window, for menus that open at it.
         let caret_on_screen = move || -> (f64, f64) {
-            let Some(element) = scroller.get_untracked() else { return (200.0, 200.0) };
+            let Some(element) = scroller.get_untracked() else {
+                return (200.0, 200.0);
+            };
             let rect = element.get_bounding_client_rect();
             let m = metrics.get_untracked();
-            let head = handle.with(|doc| doc.editor.primary().head).unwrap_or_default();
-            let column = visual_col(&handle.with(|doc| doc.editor.line(head.line as usize)).unwrap_or_default(), head.col, 4);
+            let head = handle
+                .with(|doc| doc.editor.primary().head)
+                .unwrap_or_default();
+            let column = visual_col(
+                &handle
+                    .with(|doc| doc.editor.line(head.line as usize))
+                    .unwrap_or_default(),
+                head.col,
+                4,
+            );
             (
                 rect.left() + m.gutter + m.pad + m.x(column) - f64::from(element.scroll_left()),
                 rect.top() + m.y(head.line as usize + 1) - f64::from(element.scroll_top()) + 4.0,
@@ -374,7 +460,9 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             .icon("save")
             .keys("Mod+S")
             .when(When::EditorOpen),
-            UiCommand::new("file.saveAll", "File", "Save all", move || docs.save_all()).icon("save").keys("Mod+Alt+S"),
+            UiCommand::new("file.saveAll", "File", "Save all", move || docs.save_all())
+                .icon("save")
+                .keys("Mod+Alt+S"),
             UiCommand::new("editor.find", "Edit", "Find in file", move || {
                 if is_me() {
                     open_find(false);
@@ -396,12 +484,18 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     return;
                 }
                 let path = path.get_value();
-                let Some((tab, spaces)) = handle.with(|doc| (doc.options.tab_size, doc.options.insert_spaces)) else { return };
+                let Some((tab, spaces)) =
+                    handle.with(|doc| (doc.options.tab_size, doc.options.insert_spaces))
+                else {
+                    return;
+                };
                 spawn(async move {
                     match api::lang_format(&path, u32::from(tab), spaces).await {
                         Ok(edits) if edits.is_empty() => {}
                         Ok(edits) => {
-                            let changes = handle.update(|doc| doc.editor.apply_edits(&edits)).unwrap_or_default();
+                            let changes = handle
+                                .update(|doc| doc.editor.apply_edits(&edits))
+                                .unwrap_or_default();
                             docs.changed(handle, changes);
                         }
                         Err(error) => app.error("Could not format the document", &error),
@@ -411,36 +505,56 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             .icon("format_indent_increase")
             .keys("Shift+Alt+F")
             .when(When::EditorOpen),
-            UiCommand::new("editor.goToDefinition", "Go", "Go to definition", move || {
-                if !is_me() {
-                    return;
-                }
-                let path = path.get_value();
-                let Some(at) = handle.with(|doc| doc.editor.primary().head) else { return };
-                spawn(async move {
-                    match api::lang_definition(&path, at).await {
-                        Ok(locations) => match locations.into_iter().next() {
-                            Some(location) => app.open_file(location.path, Some(Range::point(location.range.start))),
-                            None => app.info("No definition found for the name at the cursor."),
-                        },
-                        Err(error) => app.error("Could not look up the definition", &error),
+            UiCommand::new(
+                "editor.goToDefinition",
+                "Go",
+                "Go to definition",
+                move || {
+                    if !is_me() {
+                        return;
                     }
-                });
-            })
+                    let path = path.get_value();
+                    let Some(at) = handle.with(|doc| doc.editor.primary().head) else {
+                        return;
+                    };
+                    spawn(async move {
+                        match api::lang_definition(&path, at).await {
+                            Ok(locations) => match locations.into_iter().next() {
+                                Some(location) => app.open_file(
+                                    location.path,
+                                    Some(Range::point(location.range.start)),
+                                ),
+                                None => app.info("No definition found for the name at the cursor."),
+                            },
+                            Err(error) => app.error("Could not look up the definition", &error),
+                        }
+                    });
+                },
+            )
             .keys("F12")
             .when(When::EditorOpen),
-            UiCommand::new("editor.triggerSuggest", "Edit", "Suggest completions", move || {
-                if is_me() {
-                    intel.complete(path.get_value(), handle, None);
-                }
-            })
+            UiCommand::new(
+                "editor.triggerSuggest",
+                "Edit",
+                "Suggest completions",
+                move || {
+                    if is_me() {
+                        intel.complete(path.get_value(), handle, None);
+                    }
+                },
+            )
             .keys("Ctrl+Space")
             .when(When::EditorFocus),
-            UiCommand::new("editor.signatureHelp", "Edit", "Show the call's parameters", move || {
-                if is_me() {
-                    intel.signature_help(path.get_value(), handle);
-                }
-            })
+            UiCommand::new(
+                "editor.signatureHelp",
+                "Edit",
+                "Show the call's parameters",
+                move || {
+                    if is_me() {
+                        intel.signature_help(path.get_value(), handle);
+                    }
+                },
+            )
             .keys("Mod+Shift+Space")
             .when(When::EditorFocus),
             UiCommand::new("editor.rename", "Edit", "Rename symbol", move || {
@@ -451,30 +565,45 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             .icon("edit")
             .keys("F2")
             .when(When::EditorOpen),
-            UiCommand::new("editor.codeActions", "Edit", "Show fixes and refactorings", move || {
-                if is_me() {
-                    let (x, y) = caret_on_screen();
-                    intel::code_actions(app, docs, path.get_value(), handle, x, y);
-                }
-            })
+            UiCommand::new(
+                "editor.codeActions",
+                "Edit",
+                "Show fixes and refactorings",
+                move || {
+                    if is_me() {
+                        let (x, y) = caret_on_screen();
+                        intel::code_actions(app, docs, path.get_value(), handle, x, y);
+                    }
+                },
+            )
             .icon("lightbulb")
             .keys("Mod+.")
             .when(When::EditorOpen),
-            UiCommand::new("editor.references", "Go", "Find all references", move || {
-                if is_me() {
-                    let (x, y) = caret_on_screen();
-                    intel::references(app, path.get_value(), handle, x, y);
-                }
-            })
+            UiCommand::new(
+                "editor.references",
+                "Go",
+                "Find all references",
+                move || {
+                    if is_me() {
+                        let (x, y) = caret_on_screen();
+                        intel::references(app, path.get_value(), handle, x, y);
+                    }
+                },
+            )
             .keys("Shift+F12")
             .when(When::EditorOpen),
-            UiCommand::new("editor.toggleBreakpoint", "Debug", "Toggle breakpoint", move || {
-                if is_me() {
-                    if let Some(line) = handle.with(|doc| doc.editor.primary().head.line) {
+            UiCommand::new(
+                "editor.toggleBreakpoint",
+                "Debug",
+                "Toggle breakpoint",
+                move || {
+                    if is_me()
+                        && let Some(line) = handle.with(|doc| doc.editor.primary().head.line)
+                    {
                         toggle_breakpoint(app, &path.get_value(), line);
                     }
-                }
-            })
+                },
+            )
             .icon("radio_button_checked")
             .keys("F9")
             .when(When::EditorOpen),
@@ -498,7 +627,11 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         let last_line = line_count.get_untracked().saturating_sub(1);
         let line = ((y / m.line).floor().max(0.0) as usize).min(last_line);
         if x < m.gutter {
-            return Some(Hit::Gutter { line: line as u32, marker: x < 17.0, run: (17.0..34.0).contains(&x) });
+            return Some(Hit::Gutter {
+                line: line as u32,
+                marker: x < 17.0,
+                run: (17.0..34.0).contains(&x),
+            });
         }
         let text_x = x - m.gutter - m.pad + f64::from(element.scroll_left());
         let column = (text_x / m.cell).round().max(0.0) as u32;
@@ -516,17 +649,39 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             _ = element.focus();
         }
         match target {
-            Hit::Gutter { line, marker: true, .. } => toggle_breakpoint(app, &path.get_value(), line),
-            Hit::Gutter { line, run: true, .. }
-                if intel.lenses.with_untracked(|lenses| lenses.iter().any(|lens| lens.range.start.line == line)) =>
+            Hit::Gutter {
+                line, marker: true, ..
+            } => toggle_breakpoint(app, &path.get_value(), line),
+            Hit::Gutter {
+                line, run: true, ..
+            } if intel.lenses.with_untracked(|lenses| {
+                lenses.iter().any(|lens| lens.range.start.line == line)
+            }) =>
             {
-                if let Some(lens) = intel.lenses.with_untracked(|lenses| lenses.iter().find(|lens| lens.range.start.line == line).cloned()) {
-                    intel::run_lens(app, lens, f64::from(event.client_x()), f64::from(event.client_y()) + 10.0);
+                if let Some(lens) = intel.lenses.with_untracked(|lenses| {
+                    lenses
+                        .iter()
+                        .find(|lens| lens.range.start.line == line)
+                        .cloned()
+                }) {
+                    intel::run_lens(
+                        app,
+                        lens,
+                        f64::from(event.client_x()),
+                        f64::from(event.client_y()) + 10.0,
+                    );
                 }
                 return;
             }
             Hit::Gutter { line, .. } => {
-                handle.update(|doc| doc.editor.pointer_down(Pos::new(line, 0), Granularity::Line, event.shift_key(), false));
+                handle.update(|doc| {
+                    doc.editor.pointer_down(
+                        Pos::new(line, 0),
+                        Granularity::Line,
+                        event.shift_key(),
+                        false,
+                    )
+                });
                 dragging.set_value(true);
             }
             Hit::Text(pos) => {
@@ -536,17 +691,27 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     _ => Granularity::Char,
                 };
                 let add = event.alt_key() || (event.ctrl_key() && event.shift_key());
-                handle.update(|doc| doc.editor.pointer_down(pos, granularity, event.shift_key() && !add, add));
+                handle.update(|doc| {
+                    doc.editor
+                        .pointer_down(pos, granularity, event.shift_key() && !add, add)
+                });
                 dragging.set_value(true);
                 // Ctrl/Cmd+click jumps to the definition.
-                let jump = if is_mac() { event.meta_key() } else { event.ctrl_key() && !event.shift_key() };
+                let jump = if is_mac() {
+                    event.meta_key()
+                } else {
+                    event.ctrl_key() && !event.shift_key()
+                };
                 if jump && event.detail() == 1 {
                     handle.touch();
                     app.exec("editor.goToDefinition");
                 }
             }
         }
-        if let Some(element) = event.current_target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) {
+        if let Some(element) = event
+            .current_target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        {
             _ = element.set_pointer_capture(event.pointer_id());
         }
         handle.touch();
@@ -568,7 +733,10 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     let on_pointer_up = move |event: web_sys::PointerEvent| {
         if dragging.get_value() {
             dragging.set_value(false);
-            if let Some(element) = event.current_target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) {
+            if let Some(element) = event
+                .current_target()
+                .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+            {
                 _ = element.release_pointer_capture(event.pointer_id());
             }
         }
@@ -577,7 +745,9 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     // ---- Keyboard ---------------------------------------------------------------------------
     let page = move || {
         let m = metrics.get_untracked();
-        ((height.get_untracked() / m.line).floor() as u32).saturating_sub(2).max(1)
+        ((height.get_untracked() / m.line).floor() as u32)
+            .saturating_sub(2)
+            .max(1)
     };
     let on_keydown = move |event: web_sys::KeyboardEvent| {
         if event.is_composing() || event.default_prevented() {
@@ -585,7 +755,11 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         }
         let shift = event.shift_key();
         let alt = event.alt_key();
-        let command_key = if is_mac() { event.meta_key() } else { event.ctrl_key() };
+        let command_key = if is_mac() {
+            event.meta_key()
+        } else {
+            event.ctrl_key()
+        };
         // Word movement is Option on Apple systems, Ctrl elsewhere.
         let word_key = if is_mac() { alt } else { event.ctrl_key() };
         let key = event.key();
@@ -618,12 +792,17 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 return;
             }
         }
-        if key == "Escape" && (intel.hover.with_untracked(Option::is_some) || intel.signature.with_untracked(Option::is_some)) {
+        if key == "Escape"
+            && (intel.hover.with_untracked(Option::is_some)
+                || intel.signature.with_untracked(Option::is_some))
+        {
             intel.dismiss();
             intel.signature.set(None);
         }
         let command = match key.as_str() {
-            "ArrowLeft" if is_mac() && command_key => Some(Command::MoveLineStart { extend: shift }),
+            "ArrowLeft" if is_mac() && command_key => {
+                Some(Command::MoveLineStart { extend: shift })
+            }
             "ArrowRight" if is_mac() && command_key => Some(Command::MoveLineEnd { extend: shift }),
             "ArrowLeft" if word_key => Some(Command::MoveWordLeft { extend: shift }),
             "ArrowRight" if word_key => Some(Command::MoveWordRight { extend: shift }),
@@ -643,8 +822,14 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             "End" if command_key => Some(Command::MoveDocEnd { extend: shift }),
             "Home" => Some(Command::MoveLineStart { extend: shift }),
             "End" => Some(Command::MoveLineEnd { extend: shift }),
-            "PageUp" => Some(Command::MovePageUp { extend: shift, lines: page() }),
-            "PageDown" => Some(Command::MovePageDown { extend: shift, lines: page() }),
+            "PageUp" => Some(Command::MovePageUp {
+                extend: shift,
+                lines: page(),
+            }),
+            "PageDown" => Some(Command::MovePageDown {
+                extend: shift,
+                lines: page(),
+            }),
             "Backspace" if word_key => Some(Command::DeleteWordLeft),
             "Backspace" if is_mac() && command_key => Some(Command::DeleteToLineStart),
             "Backspace" => Some(Command::Backspace),
@@ -675,7 +860,9 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 ("]", _) | ("}", _) => Some(Command::IndentLines),
                 ("[", _) | ("{", _) => Some(Command::OutdentLines),
                 ("k", true) => Some(Command::DeleteLines),
-                ("\\", true) | ("|", true) => Some(Command::MoveToMatchingBracket { extend: false }),
+                ("\\", true) | ("|", true) => {
+                    Some(Command::MoveToMatchingBracket { extend: false })
+                }
                 ("j", false) if !is_mac() => None,
                 _ => None,
             },
@@ -694,7 +881,9 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             }
         } else if key == "Escape" {
             event.prevent_default();
-        } else if key == "F3" || (command_key && key.eq_ignore_ascii_case("g")) && find.open.get_untracked() {
+        } else if key == "F3"
+            || (command_key && key.eq_ignore_ascii_case("g")) && find.open.get_untracked()
+        {
             event.prevent_default();
             find_step(!shift);
         }
@@ -709,11 +898,17 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             intel.dismiss();
             return;
         };
-        if !app.settings.with_untracked(|settings| settings.editor.suggest_on_type) {
+        if !app
+            .settings
+            .with_untracked(|settings| settings.editor.suggest_on_type)
+        {
             return;
         }
         if typed.is_alphanumeric() || typed == '_' {
-            match intel.completion.with_untracked(|open| open.as_ref().map(|open| open.incomplete)) {
+            match intel
+                .completion
+                .with_untracked(|open| open.as_ref().map(|open| open.incomplete))
+            {
                 Some(false) => intel.refilter(handle),
                 _ => intel.complete(path.get_value(), handle, None),
             }
@@ -738,7 +933,9 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         after_typing(&text);
     };
     let on_input = move |event: web_sys::Event| {
-        let composing_now = event.dyn_ref::<web_sys::InputEvent>().is_some_and(web_sys::InputEvent::is_composing);
+        let composing_now = event
+            .dyn_ref::<web_sys::InputEvent>()
+            .is_some_and(web_sys::InputEvent::is_composing);
         if composing_now || composing.get_untracked() {
             return;
         }
@@ -759,16 +956,26 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         handle.rev.track();
         let (first, last) = visible.get();
         let m = metrics.get();
-        let show_whitespace = app.settings.with(|settings| settings.editor.render_whitespace);
+        let show_whitespace = app
+            .settings
+            .with(|settings| settings.editor.render_whitespace);
         let mut out = String::with_capacity((last - first) * 96);
         handle.update(|doc| {
             let tab = u32::from(doc.options.tab_size);
-            let Doc { editor, highlighter, .. } = doc;
+            let Doc {
+                editor,
+                highlighter,
+                ..
+            } = doc;
             let text_of = |line: usize| (line < editor.len_lines()).then(|| editor.line(line));
             for line in first..last {
                 let text = editor.line(line);
                 let tokens = highlighter.tokens(line, &text_of);
-                _ = write!(out, "<div class=\"ed-line\" style=\"top:{:.1}px\">", m.y(line));
+                _ = write!(
+                    out,
+                    "<div class=\"ed-line\" style=\"top:{:.1}px\">",
+                    m.y(line)
+                );
                 render::line_html(&text, &tokens, tab, show_whitespace, &mut out);
                 out.push_str("</div>");
             }
@@ -777,7 +984,8 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     };
     let diagnostics = Memo::new(move |_| app.diagnostics.with(|store| store.of(&path.get_value())));
     let breakpoints = Memo::new(move |_| {
-        app.breakpoints.with(|all| all.get(&path.get_value()).cloned().unwrap_or_default())
+        app.breakpoints
+            .with(|all| all.get(&path.get_value()).cloned().unwrap_or_default())
     });
     let exec_line = Memo::new(move |_| {
         app.debug.with(|debug| {
@@ -789,8 +997,14 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 .map(|frame| frame.line as usize)
         })
     });
-    let highlight_line = Memo::new(move |_| app.settings.with(|settings| settings.editor.highlight_current_line));
-    let match_brackets = Memo::new(move |_| app.settings.with(|settings| settings.editor.bracket_matching));
+    let highlight_line = Memo::new(move |_| {
+        app.settings
+            .with(|settings| settings.editor.highlight_current_line)
+    });
+    let match_brackets = Memo::new(move |_| {
+        app.settings
+            .with(|settings| settings.editor.bracket_matching)
+    });
 
     let back_html = move || {
         handle.rev.track();
@@ -799,35 +1013,81 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         let tab = tab_size();
         let mut out = String::new();
         let Some((selections, primary, brackets)) = handle.with(|doc| {
-            let brackets = if match_brackets.get() { doc.editor.matching_brackets() } else { None };
-            (doc.editor.selections().to_vec(), doc.editor.primary(), brackets)
+            let brackets = if match_brackets.get() {
+                doc.editor.matching_brackets()
+            } else {
+                None
+            };
+            (
+                doc.editor.selections().to_vec(),
+                doc.editor.primary(),
+                brackets,
+            )
         }) else {
             return out;
         };
-        if let Some(line) = exec_line.get().filter(|line| *line >= first && *line < last) {
-            _ = write!(out, "<div class=\"ed-exec-line\" style=\"top:{:.1}px;height:{:.1}px\"></div>", m.y(line), m.line);
+        if let Some(line) = exec_line
+            .get()
+            .filter(|line| *line >= first && *line < last)
+        {
+            _ = write!(
+                out,
+                "<div class=\"ed-exec-line\" style=\"top:{:.1}px;height:{:.1}px\"></div>",
+                m.y(line),
+                m.line
+            );
         }
         if highlight_line.get() && primary.is_empty() && selections.len() == 1 {
             let line = primary.head.line as usize;
             if line >= first && line < last {
-                _ = write!(out, "<div class=\"ed-current-line\" style=\"top:{:.1}px;height:{:.1}px\"></div>", m.y(line), m.line);
+                _ = write!(
+                    out,
+                    "<div class=\"ed-current-line\" style=\"top:{:.1}px;height:{:.1}px\"></div>",
+                    m.y(line),
+                    m.line
+                );
             }
         }
         // Everything below is positioned from the text origin.
-        _ = write!(out, "<div style=\"position:absolute;top:0;left:{:.1}px\">", m.gutter + m.pad);
+        _ = write!(
+            out,
+            "<div style=\"position:absolute;top:0;left:{:.1}px\">",
+            m.gutter + m.pad
+        );
         let current = primary.range();
         find.matches.with(|matches| {
             let from = matches.partition_point(|found| (found.end.line as usize) < first);
-            for found in matches[from..].iter().take_while(|found| (found.start.line as usize) < last) {
-                let attributes = if *found == current { "data-current" } else { "" };
-                render::range_boxes("ed-match", attributes, *found, false, first, last, &m, tab, &line_text, &mut out);
+            for found in matches[from..]
+                .iter()
+                .take_while(|found| (found.start.line as usize) < last)
+            {
+                let attributes = if *found == current {
+                    "data-current"
+                } else {
+                    ""
+                };
+                render::range_boxes(
+                    "ed-match", attributes, *found, false, first, last, &m, tab, &line_text,
+                    &mut out,
+                );
             }
         });
         render::selections_html(&selections, first, last, &m, tab, &line_text, &mut out);
         if let Some((near, far)) = brackets {
             for at in [near, far] {
                 let range = Range::new(at, Pos::new(at.line, at.col + 1));
-                render::range_boxes("ed-bracket", "", range, false, first, last, &m, tab, &line_text, &mut out);
+                render::range_boxes(
+                    "ed-bracket",
+                    "",
+                    range,
+                    false,
+                    first,
+                    last,
+                    &m,
+                    tab,
+                    &line_text,
+                    &mut out,
+                );
             }
         }
         out.push_str("</div>");
@@ -840,7 +1100,11 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         let m = metrics.get();
         let tab = tab_size();
         let mut out = String::new();
-        _ = write!(out, "<div style=\"position:absolute;top:0;left:{:.1}px\">", m.gutter + m.pad);
+        _ = write!(
+            out,
+            "<div style=\"position:absolute;top:0;left:{:.1}px\">",
+            m.gutter + m.pad
+        );
         diagnostics.with(|list| {
             for diagnostic in list {
                 let (start, end) = (diagnostic.range.start, diagnostic.range.end);
@@ -854,16 +1118,44 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     Severity::Hint => "hint",
                 };
                 // An empty range still deserves a visible mark.
-                let range = if start == end { Range::new(start, Pos::new(end.line, end.col + 1)) } else { diagnostic.range };
+                let range = if start == end {
+                    Range::new(start, Pos::new(end.line, end.col + 1))
+                } else {
+                    diagnostic.range
+                };
                 let mut boxes = String::new();
-                render::range_boxes("ed-squiggle", &format!("data-severity=\"{severity}\""), range, false, first, last, &m, tab, &line_text, &mut boxes);
+                render::range_boxes(
+                    "ed-squiggle",
+                    &format!("data-severity=\"{severity}\""),
+                    range,
+                    false,
+                    first,
+                    last,
+                    &m,
+                    tab,
+                    &line_text,
+                    &mut boxes,
+                );
                 // Squiggles sit at the bottom of their line.
-                out.push_str(&boxes.replace("height:", &format!("margin-top:{:.1}px;max-height:3px;height:", m.line - 3.0)));
+                out.push_str(&boxes.replace(
+                    "height:",
+                    &format!("margin-top:{:.1}px;max-height:3px;height:", m.line - 3.0),
+                ));
             }
         });
         if let Some(selections) = handle.with(|doc| doc.editor.selections().to_vec()) {
-            let blinking = blink.get() && app.settings.with(|settings| settings.editor.cursor_blink);
-            render::cursors_html(&selections, first, last, &m, tab, blinking, &line_text, &mut out);
+            let blinking =
+                blink.get() && app.settings.with(|settings| settings.editor.cursor_blink);
+            render::cursors_html(
+                &selections,
+                first,
+                last,
+                &m,
+                tab,
+                blinking,
+                &line_text,
+                &mut out,
+            );
         }
         out.push_str("</div>");
         out
@@ -875,7 +1167,9 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         let m = metrics.get();
         let mut out = String::new();
         let numbers = show_numbers.get();
-        let current = handle.with(|doc| doc.editor.primary().head.line as usize).unwrap_or(0);
+        let current = handle
+            .with(|doc| doc.editor.primary().head.line as usize)
+            .unwrap_or(0);
         if numbers {
             for line in first..last {
                 _ = write!(
@@ -944,7 +1238,10 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 );
             }
         });
-        if let Some(line) = exec_line.get().filter(|line| *line >= first && *line < last) {
+        if let Some(line) = exec_line
+            .get()
+            .filter(|line| *line >= first && *line < last)
+        {
             _ = write!(
                 out,
                 "<span class=\"icon icon-fill\" style=\"position:absolute;top:{:.1}px;left:2px;font-size:{:.0}px;color:var(--color-warning)\">arrow_right</span>",
@@ -959,9 +1256,22 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     let input_style = move || {
         handle.rev.track();
         let m = metrics.get();
-        let Some(head) = handle.with(|doc| doc.editor.primary().head) else { return String::new() };
-        let x = m.gutter + m.pad + m.x(visual_col(&line_text(head.line as usize), head.col, tab_size()));
-        format!("top:{:.1}px;left:{:.1}px;height:{:.1}px", m.y(head.line as usize), x, m.line)
+        let Some(head) = handle.with(|doc| doc.editor.primary().head) else {
+            return String::new();
+        };
+        let x = m.gutter
+            + m.pad
+            + m.x(visual_col(
+                &line_text(head.line as usize),
+                head.col,
+                tab_size(),
+            ));
+        format!(
+            "top:{:.1}px;left:{:.1}px;height:{:.1}px",
+            m.y(head.line as usize),
+            x,
+            m.line
+        )
     };
 
     // Resting the pointer on something shows what is known about it: the
@@ -975,9 +1285,15 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             return;
         };
         let line: Vec<char> = line_text(pos.line as usize).chars().collect();
-        let on_word = line.get(pos.col as usize).is_some_and(|c| c.is_alphanumeric() || *c == '_');
-        let problems: Vec<Diagnostic> =
-            diagnostics.with_untracked(|list| list.iter().filter(|diagnostic| diagnostic.range.touches(pos)).cloned().collect());
+        let on_word = line
+            .get(pos.col as usize)
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_');
+        let problems: Vec<Diagnostic> = diagnostics.with_untracked(|list| {
+            list.iter()
+                .filter(|diagnostic| diagnostic.range.touches(pos))
+                .cloned()
+                .collect()
+        });
         intel.hover_at(path.get_value(), pos, problems, on_word);
     };
 
@@ -985,12 +1301,21 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     // because there is no room below.
     let popup_place = move |pos: Pos, room: f64| -> (String, bool) {
         let m = metrics.get();
-        let x = m.gutter + m.pad + m.x(visual_col(&line_text(pos.line as usize), pos.col, tab_size()));
+        let x = m.gutter
+            + m.pad
+            + m.x(visual_col(
+                &line_text(pos.line as usize),
+                pos.col,
+                tab_size(),
+            ));
         let (top, _) = scroll.get();
         let below = m.y(pos.line as usize + 1);
         let up = below + room > top + height.get() && m.y(pos.line as usize) - top > room;
         let style = if up {
-            format!("left:{x:.1}px;top:{:.1}px;transform:translateY(-100%)", m.y(pos.line as usize) - 2.0)
+            format!(
+                "left:{x:.1}px;top:{:.1}px;transform:translateY(-100%)",
+                m.y(pos.line as usize) - 2.0
+            )
         } else {
             format!("left:{x:.1}px;top:{:.1}px", below + 2.0)
         };
@@ -1056,11 +1381,10 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                         .icon("content_copy"),
                         MenuItem::action("Paste", move || {
                             spawn(async move {
-                                if let Ok(text) = api::clipboard_read().await {
-                                    if !text.is_empty() {
+                                if let Ok(text) = api::clipboard_read().await
+                                    && !text.is_empty() {
                                         run(Command::Paste(text));
                                     }
-                                }
                             });
                         })
                         .icon("content_paste"),
@@ -1126,11 +1450,10 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                         }
                         on:paste=move |event| {
                             event.prevent_default();
-                            if let Some(text) = event.clipboard_data().and_then(|data| data.get_data("text/plain").ok()) {
-                                if !text.is_empty() {
+                            if let Some(text) = event.clipboard_data().and_then(|data| data.get_data("text/plain").ok())
+                                && !text.is_empty() {
                                     run(Command::Paste(text));
                                 }
-                            }
                         }
                         on:focus=move |_| {
                             focused.set(true);
@@ -1291,18 +1614,21 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     }
 }
 
-
-
-
 /// Add or remove the breakpoint on a line, and tell the debugger.
 pub fn toggle_breakpoint(app: App, path: &str, line: u32) {
-    let mut list: Vec<SourceBreakpoint> = app.breakpoints.with_untracked(|all| all.get(path).cloned().unwrap_or_default());
+    let mut list: Vec<SourceBreakpoint> = app
+        .breakpoints
+        .with_untracked(|all| all.get(path).cloned().unwrap_or_default());
     match list.iter().position(|breakpoint| breakpoint.line == line) {
         Some(index) => {
             list.remove(index);
         }
         None => {
-            list.push(SourceBreakpoint { line, enabled: true, ..SourceBreakpoint::default() });
+            list.push(SourceBreakpoint {
+                line,
+                enabled: true,
+                ..SourceBreakpoint::default()
+            });
             list.sort_by_key(|breakpoint| breakpoint.line);
         }
     }

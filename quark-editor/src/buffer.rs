@@ -123,7 +123,10 @@ impl Buffer {
 
     /// Number of lines: one more than the number of `\n`.
     pub(crate) fn len_lines(&self) -> usize {
-        self.rope.len_lines().saturating_sub(self.extra_breaks.len()).max(1)
+        self.rope
+            .len_lines()
+            .saturating_sub(self.extra_breaks.len())
+            .max(1)
     }
 
     /// Index of the last line.
@@ -213,7 +216,10 @@ impl Buffer {
         if pos.line as usize > last {
             return self.end_pos();
         }
-        Pos::new(pos.line, pos.col.min(to_u32(self.line_len(pos.line as usize))))
+        Pos::new(
+            pos.line,
+            pos.col.min(to_u32(self.line_len(pos.line as usize))),
+        )
     }
 
     /// The position just past the last character.

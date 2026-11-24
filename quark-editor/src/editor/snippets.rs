@@ -44,7 +44,10 @@ impl Editor {
     pub fn insert_snippet(&mut self, snippet: &str) -> Vec<DocChange> {
         self.interrupt();
         let primary = self.primary();
-        let (start, end) = (self.buf.offset(primary.start()), self.buf.offset(primary.end()));
+        let (start, end) = (
+            self.buf.offset(primary.start()),
+            self.buf.offset(primary.end()),
+        );
         let mut tx = self.begin();
         self.snippet_into(&mut tx, start, end, snippet);
         self.commit(tx, Group::Alone)
@@ -53,7 +56,13 @@ impl Editor {
     /// Accept a completion: replace `range` with `text` and apply
     /// `additional` edits (such as an added import), as one undo step. When
     /// `is_snippet`, `text` is a snippet and its first tab stop is selected.
-    pub fn apply_completion(&mut self, range: Range, text: &str, is_snippet: bool, additional: &[TextEdit]) -> Vec<DocChange> {
+    pub fn apply_completion(
+        &mut self,
+        range: Range,
+        text: &str,
+        is_snippet: bool,
+        additional: &[TextEdit],
+    ) -> Vec<DocChange> {
         self.interrupt();
         let (start, end) = (self.buf.offset(range.start), self.buf.offset(range.end));
         let (start, end) = (start.min(end), start.max(end));
@@ -62,7 +71,10 @@ impl Editor {
         let extra: Vec<Edit> = additional
             .iter()
             .map(|edit| {
-                let (from, to) = (self.buf.offset(edit.range.start), self.buf.offset(edit.range.end));
+                let (from, to) = (
+                    self.buf.offset(edit.range.start),
+                    self.buf.offset(edit.range.end),
+                );
                 Edit::new(from.min(to), from.max(to), edit.text.clone())
             })
             .filter(|edit| edit.end <= start || edit.start >= end)
@@ -71,7 +83,12 @@ impl Editor {
             (start, end)
         } else {
             let mapper = self.apply(&mut tx, extra);
-            (mapper.map(start, Bias::After), mapper.map(end, Bias::Before).max(mapper.map(start, Bias::After)))
+            (
+                mapper.map(start, Bias::After),
+                mapper
+                    .map(end, Bias::Before)
+                    .max(mapper.map(start, Bias::After)),
+            )
         };
         if is_snippet {
             self.snippet_into(&mut tx, start, end, text);
@@ -95,13 +112,25 @@ impl Editor {
         let mut stops: Vec<Stop> = Vec::new();
         for stop in &parsed.stops {
             let range = (start + stop.start, start + stop.end);
-            match stops.iter_mut().find(|existing| existing.number == stop.number) {
+            match stops
+                .iter_mut()
+                .find(|existing| existing.number == stop.number)
+            {
                 Some(existing) => existing.ranges.push(range),
-                None => stops.push(Stop { number: stop.number, ranges: vec![range] }),
+                None => stops.push(Stop {
+                    number: stop.number,
+                    ranges: vec![range],
+                }),
             }
         }
         // 1, 2, 3 … then the final position.
-        stops.sort_by_key(|stop| if stop.number == 0 { u32::MAX } else { stop.number });
+        stops.sort_by_key(|stop| {
+            if stop.number == 0 {
+                u32::MAX
+            } else {
+                stop.number
+            }
+        });
         let only_final = stops.len() == 1;
         self.snippets.clear();
         self.snippets.push(Session { stops, current: 0 });
@@ -114,7 +143,9 @@ impl Editor {
     /// Select the current tab stop of the innermost session; reaching the
     /// final one ends the session.
     fn select_stop(&mut self) {
-        let Some(session) = self.snippets.last() else { return };
+        let Some(session) = self.snippets.last() else {
+            return;
+        };
         let Some(stop) = session.stops.get(session.current) else {
             self.snippets.clear();
             return;
@@ -128,13 +159,17 @@ impl Editor {
     }
 
     pub(super) fn next_tabstop(&mut self) {
-        let Some(session) = self.snippets.last_mut() else { return };
+        let Some(session) = self.snippets.last_mut() else {
+            return;
+        };
         session.current += 1;
         self.select_stop();
     }
 
     pub(super) fn prev_tabstop(&mut self) {
-        let Some(session) = self.snippets.last_mut() else { return };
+        let Some(session) = self.snippets.last_mut() else {
+            return;
+        };
         if session.current > 0 {
             session.current -= 1;
             self.select_stop();
@@ -160,9 +195,14 @@ impl Editor {
 
     /// End the session when the primary cursor has left every tab stop.
     pub(super) fn prune_snippets(&mut self) {
-        let Some(session) = self.snippets.last() else { return };
+        let Some(session) = self.snippets.last() else {
+            return;
+        };
         let primary = self.primary();
-        let (start, end) = (self.buf.offset(primary.start()), self.buf.offset(primary.end()));
+        let (start, end) = (
+            self.buf.offset(primary.start()),
+            self.buf.offset(primary.end()),
+        );
         let inside = session
             .stops
             .iter()

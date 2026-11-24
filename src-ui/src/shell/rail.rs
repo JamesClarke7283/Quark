@@ -46,8 +46,14 @@ pub fn badge_of(app: App, panel: PanelId) -> Option<PanelBadge> {
             let (errors, warnings) = app.diagnostics.with(|diagnostics| diagnostics.counts());
             (errors + warnings > 0).then_some(PanelBadge::Count(errors + warnings))
         }
-        PanelId::Debug => app.debug.with(|debug| debug.is_active()).then_some(PanelBadge::Dot),
-        PanelId::RunLog => app.tasks.with(|tasks| !tasks.is_empty()).then_some(PanelBadge::Dot),
+        PanelId::Debug => app
+            .debug
+            .with(|debug| debug.is_active())
+            .then_some(PanelBadge::Dot),
+        PanelId::RunLog => app
+            .tasks
+            .with(|tasks| !tasks.is_empty())
+            .then_some(PanelBadge::Dot),
         _ => None,
     }
 }
@@ -56,11 +62,17 @@ pub fn badge_of(app: App, panel: PanelId) -> Option<PanelBadge> {
 pub fn Rail(side: DockSide) -> impl IntoView {
     let app = use_app();
     let panels = Memo::new(move |_| app.layout.with(|layout| layout.dock(side).panels.clone()));
-    let tip_side = if side == DockSide::Left { "right" } else { "left" };
+    let tip_side = if side == DockSide::Left {
+        "right"
+    } else {
+        "left"
+    };
     // Where a dragged panel would be inserted in this rail.
     let insertion = Memo::new(move |_| {
         app.panel_drag.with(|drag| {
-            drag.and_then(|drag| drag.target).filter(|(target, _)| *target == side).map(|(_, index)| index)
+            drag.and_then(|drag| drag.target)
+                .filter(|(target, _)| *target == side)
+                .map(|(_, index)| index)
         })
     });
     let marker = move |index: usize| {
@@ -127,7 +139,10 @@ fn RailItem(panel: PanelId, side: DockSide, tip_side: &'static str) -> impl Into
         })
     });
     let badge = Memo::new(move |_| badge_of(app, panel));
-    let dragged = Memo::new(move |_| app.panel_drag.with(|drag| drag.is_some_and(|drag| drag.panel == panel)));
+    let dragged = Memo::new(move |_| {
+        app.panel_drag
+            .with(|drag| drag.is_some_and(|drag| drag.panel == panel))
+    });
     view! {
         <button
             type="button"

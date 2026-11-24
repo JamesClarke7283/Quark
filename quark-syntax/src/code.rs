@@ -13,8 +13,8 @@ use quark_protocol::Language;
 
 use crate::{
     scan::{
-        Lexer, NumberStyle, case_kind, comment_kind, in_sorted, is_blank, is_ident_continue, is_ident_start,
-        is_operator_byte, is_punctuation_byte, lower,
+        Lexer, NumberStyle, case_kind, comment_kind, in_sorted, is_blank, is_ident_continue,
+        is_ident_start, is_operator_byte, is_punctuation_byte, lower,
     },
     state::{Frame, LineState, str_flags},
     token::{Token, TokenKind},
@@ -68,24 +68,90 @@ const PYTHON: Dialect = Dialect {
     line_comments: &["#"],
     block_comments: false,
     keywords: &[
-        "and", "as", "assert", "async", "class", "def", "del", "from", "global", "import", "in", "is", "lambda",
-        "nonlocal", "not", "or", "type", "with",
+        "and", "as", "assert", "async", "class", "def", "del", "from", "global", "import", "in",
+        "is", "lambda", "nonlocal", "not", "or", "type", "with",
     ],
     control: &[
-        "await", "break", "case", "continue", "elif", "else", "except", "finally", "for", "if", "match", "pass", "raise",
-        "return", "try", "while", "yield",
+        "await", "break", "case", "continue", "elif", "else", "except", "finally", "for", "if",
+        "match", "pass", "raise", "return", "try", "while", "yield",
     ],
     types: &[
-        "bool", "bytearray", "bytes", "complex", "dict", "float", "frozenset", "int", "list", "object", "set", "str",
+        "bool",
+        "bytearray",
+        "bytes",
+        "complex",
+        "dict",
+        "float",
+        "frozenset",
+        "int",
+        "list",
+        "object",
+        "set",
+        "str",
         "tuple",
     ],
-    constants: &["Ellipsis", "False", "None", "NotImplemented", "True", "__debug__"],
+    constants: &[
+        "Ellipsis",
+        "False",
+        "None",
+        "NotImplemented",
+        "True",
+        "__debug__",
+    ],
     builtins: &[
-        "abs", "all", "any", "ascii", "bin", "breakpoint", "callable", "chr", "classmethod", "compile", "delattr",
-        "dir", "divmod", "enumerate", "eval", "exec", "filter", "format", "getattr", "globals", "hasattr", "hash",
-        "help", "hex", "id", "input", "isinstance", "issubclass", "iter", "len", "locals", "map", "max", "min", "next",
-        "oct", "open", "ord", "pow", "print", "property", "range", "repr", "reversed", "round", "setattr", "slice",
-        "sorted", "staticmethod", "sum", "super", "vars", "zip",
+        "abs",
+        "all",
+        "any",
+        "ascii",
+        "bin",
+        "breakpoint",
+        "callable",
+        "chr",
+        "classmethod",
+        "compile",
+        "delattr",
+        "dir",
+        "divmod",
+        "enumerate",
+        "eval",
+        "exec",
+        "filter",
+        "format",
+        "getattr",
+        "globals",
+        "hasattr",
+        "hash",
+        "help",
+        "hex",
+        "id",
+        "input",
+        "isinstance",
+        "issubclass",
+        "iter",
+        "len",
+        "locals",
+        "map",
+        "max",
+        "min",
+        "next",
+        "oct",
+        "open",
+        "ord",
+        "pow",
+        "print",
+        "property",
+        "range",
+        "repr",
+        "reversed",
+        "round",
+        "setattr",
+        "slice",
+        "sorted",
+        "staticmethod",
+        "sum",
+        "super",
+        "vars",
+        "zip",
     ],
     receivers: &["cls", "self"],
     definers: &[
@@ -106,17 +172,67 @@ const PYTHON: Dialect = Dialect {
 };
 
 const JS_KEYWORDS: &[&str] = &[
-    "abstract", "as", "asserts", "async", "class", "const", "constructor", "debugger", "declare", "default", "delete",
-    "enum", "export", "extends", "from", "function", "get", "implements", "import", "in", "infer", "instanceof",
-    "interface", "is", "keyof", "let", "module", "namespace", "new", "of", "override", "package", "private",
-    "protected", "public", "readonly", "satisfies", "set", "static", "type", "typeof", "var", "void", "with",
+    "abstract",
+    "as",
+    "asserts",
+    "async",
+    "class",
+    "const",
+    "constructor",
+    "debugger",
+    "declare",
+    "default",
+    "delete",
+    "enum",
+    "export",
+    "extends",
+    "from",
+    "function",
+    "get",
+    "implements",
+    "import",
+    "in",
+    "infer",
+    "instanceof",
+    "interface",
+    "is",
+    "keyof",
+    "let",
+    "module",
+    "namespace",
+    "new",
+    "of",
+    "override",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "satisfies",
+    "set",
+    "static",
+    "type",
+    "typeof",
+    "var",
+    "void",
+    "with",
 ];
 const JS_CONTROL: &[&str] = &[
-    "await", "break", "case", "catch", "continue", "do", "else", "finally", "for", "if", "return", "switch", "throw",
-    "try", "while", "yield",
+    "await", "break", "case", "catch", "continue", "do", "else", "finally", "for", "if", "return",
+    "switch", "throw", "try", "while", "yield",
 ];
-const JS_TYPES: &[&str] =
-    &["any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "undefined", "unknown"];
+const JS_TYPES: &[&str] = &[
+    "any",
+    "bigint",
+    "boolean",
+    "never",
+    "number",
+    "object",
+    "string",
+    "symbol",
+    "undefined",
+    "unknown",
+];
 const JS_DEFINERS: &[(&str, TokenKind)] = &[
     ("class", TokenKind::Type),
     ("enum", TokenKind::Type),
@@ -159,21 +275,94 @@ const C_FAMILY: Dialect = Dialect {
     line_comments: &["//"],
     block_comments: true,
     keywords: &[
-        "abstract", "alignas", "alignof", "as", "auto", "class", "concept", "const", "consteval", "constexpr",
-        "constinit", "data", "decltype", "default", "delete", "enum", "explicit", "export", "extends", "extern",
-        "final", "friend", "fun", "func", "implements", "import", "in", "inline", "interface", "internal", "is", "let",
-        "mutable", "namespace", "new", "noexcept", "object", "operator", "override", "package", "private", "protected",
-        "public", "register", "requires", "restrict", "sealed", "sizeof", "static", "static_assert", "struct",
-        "template", "thread_local", "typedef", "typename", "union", "using", "val", "var", "virtual", "volatile",
+        "abstract",
+        "alignas",
+        "alignof",
+        "as",
+        "auto",
+        "class",
+        "concept",
+        "const",
+        "consteval",
+        "constexpr",
+        "constinit",
+        "data",
+        "decltype",
+        "default",
+        "delete",
+        "enum",
+        "explicit",
+        "export",
+        "extends",
+        "extern",
+        "final",
+        "friend",
+        "fun",
+        "func",
+        "implements",
+        "import",
+        "in",
+        "inline",
+        "interface",
+        "internal",
+        "is",
+        "let",
+        "mutable",
+        "namespace",
+        "new",
+        "noexcept",
+        "object",
+        "operator",
+        "override",
+        "package",
+        "private",
+        "protected",
+        "public",
+        "register",
+        "requires",
+        "restrict",
+        "sealed",
+        "sizeof",
+        "static",
+        "static_assert",
+        "struct",
+        "template",
+        "thread_local",
+        "typedef",
+        "typename",
+        "union",
+        "using",
+        "val",
+        "var",
+        "virtual",
+        "volatile",
     ],
     control: &[
-        "break", "case", "catch", "co_await", "co_return", "co_yield", "continue", "do", "else", "finally", "for",
-        "goto", "guard", "if", "return", "switch", "throw", "try", "when", "while",
+        "break",
+        "case",
+        "catch",
+        "co_await",
+        "co_return",
+        "co_yield",
+        "continue",
+        "do",
+        "else",
+        "finally",
+        "for",
+        "goto",
+        "guard",
+        "if",
+        "return",
+        "switch",
+        "throw",
+        "try",
+        "when",
+        "while",
     ],
     types: &[
-        "bool", "byte", "char", "char16_t", "char32_t", "char8_t", "double", "float", "int", "int16_t", "int32_t",
-        "int64_t", "int8_t", "long", "short", "signed", "size_t", "ssize_t", "uint16_t", "uint32_t", "uint64_t",
-        "uint8_t", "unsigned", "void", "wchar_t",
+        "bool", "byte", "char", "char16_t", "char32_t", "char8_t", "double", "float", "int",
+        "int16_t", "int32_t", "int64_t", "int8_t", "long", "short", "signed", "size_t", "ssize_t",
+        "uint16_t", "uint32_t", "uint64_t", "uint8_t", "unsigned", "void", "wchar_t",
     ],
     constants: &["NULL", "false", "nil", "null", "nullptr", "true"],
     builtins: &[],
@@ -204,22 +393,69 @@ const C_FAMILY: Dialect = Dialect {
 const GO: Dialect = Dialect {
     line_comments: &["//"],
     block_comments: true,
-    keywords: &["chan", "const", "func", "import", "interface", "map", "package", "struct", "type", "var"],
+    keywords: &[
+        "chan",
+        "const",
+        "func",
+        "import",
+        "interface",
+        "map",
+        "package",
+        "struct",
+        "type",
+        "var",
+    ],
     control: &[
-        "break", "case", "continue", "default", "defer", "else", "fallthrough", "for", "go", "goto", "if", "range",
-        "return", "select", "switch",
+        "break",
+        "case",
+        "continue",
+        "default",
+        "defer",
+        "else",
+        "fallthrough",
+        "for",
+        "go",
+        "goto",
+        "if",
+        "range",
+        "return",
+        "select",
+        "switch",
     ],
     types: &[
-        "any", "bool", "byte", "complex128", "complex64", "error", "float32", "float64", "int", "int16", "int32",
-        "int64", "int8", "rune", "string", "uint", "uint16", "uint32", "uint64", "uint8", "uintptr",
+        "any",
+        "bool",
+        "byte",
+        "complex128",
+        "complex64",
+        "error",
+        "float32",
+        "float64",
+        "int",
+        "int16",
+        "int32",
+        "int64",
+        "int8",
+        "rune",
+        "string",
+        "uint",
+        "uint16",
+        "uint32",
+        "uint64",
+        "uint8",
+        "uintptr",
     ],
     constants: &["false", "iota", "nil", "true"],
     builtins: &[
-        "append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make", "max", "min", "new",
-        "panic", "print", "println", "real", "recover",
+        "append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make",
+        "max", "min", "new", "panic", "print", "println", "real", "recover",
     ],
     receivers: &[],
-    definers: &[("func", TokenKind::Function), ("package", TokenKind::Namespace), ("type", TokenKind::Type)],
+    definers: &[
+        ("func", TokenKind::Function),
+        ("package", TokenKind::Namespace),
+        ("type", TokenKind::Type),
+    ],
     case_insensitive: false,
     single_quoted_strings: false,
     backtick: Backtick::Raw,
@@ -235,22 +471,119 @@ const SQL: Dialect = Dialect {
     line_comments: &["--"],
     block_comments: true,
     keywords: &[
-        "add", "all", "alter", "and", "any", "as", "asc", "between", "by", "cascade", "check", "column", "commit",
-        "constraint", "create", "cross", "database", "default", "delete", "desc", "distinct", "drop", "exists",
-        "foreign", "from", "full", "grant", "group", "having", "in", "index", "inner", "insert", "intersect", "into",
-        "is", "join", "key", "left", "like", "limit", "not", "offset", "on", "or", "order", "outer", "primary",
-        "references", "returning", "revoke", "right", "rollback", "schema", "select", "set", "table", "transaction",
-        "trigger", "truncate", "union", "unique", "update", "using", "values", "view", "where", "with",
+        "add",
+        "all",
+        "alter",
+        "and",
+        "any",
+        "as",
+        "asc",
+        "between",
+        "by",
+        "cascade",
+        "check",
+        "column",
+        "commit",
+        "constraint",
+        "create",
+        "cross",
+        "database",
+        "default",
+        "delete",
+        "desc",
+        "distinct",
+        "drop",
+        "exists",
+        "foreign",
+        "from",
+        "full",
+        "grant",
+        "group",
+        "having",
+        "in",
+        "index",
+        "inner",
+        "insert",
+        "intersect",
+        "into",
+        "is",
+        "join",
+        "key",
+        "left",
+        "like",
+        "limit",
+        "not",
+        "offset",
+        "on",
+        "or",
+        "order",
+        "outer",
+        "primary",
+        "references",
+        "returning",
+        "revoke",
+        "right",
+        "rollback",
+        "schema",
+        "select",
+        "set",
+        "table",
+        "transaction",
+        "trigger",
+        "truncate",
+        "union",
+        "unique",
+        "update",
+        "using",
+        "values",
+        "view",
+        "where",
+        "with",
     ],
-    control: &["begin", "case", "else", "end", "if", "loop", "return", "then", "when", "while"],
+    control: &[
+        "begin", "case", "else", "end", "if", "loop", "return", "then", "when", "while",
+    ],
     types: &[
-        "bigint", "blob", "boolean", "char", "date", "datetime", "decimal", "double", "float", "int", "integer",
-        "json", "jsonb", "numeric", "real", "serial", "smallint", "text", "time", "timestamp", "uuid", "varchar",
+        "bigint",
+        "blob",
+        "boolean",
+        "char",
+        "date",
+        "datetime",
+        "decimal",
+        "double",
+        "float",
+        "int",
+        "integer",
+        "json",
+        "jsonb",
+        "numeric",
+        "real",
+        "serial",
+        "smallint",
+        "text",
+        "time",
+        "timestamp",
+        "uuid",
+        "varchar",
     ],
     constants: &["false", "null", "true"],
     builtins: &[
-        "avg", "coalesce", "concat", "count", "length", "lower", "max", "min", "now", "nullif", "round", "substring",
-        "sum", "trim", "upper",
+        "avg",
+        "coalesce",
+        "concat",
+        "count",
+        "length",
+        "lower",
+        "max",
+        "min",
+        "now",
+        "nullif",
+        "round",
+        "substring",
+        "sum",
+        "trim",
+        "upper",
     ],
     receivers: &[],
     definers: &[],
@@ -268,17 +601,20 @@ const SQL: Dialect = Dialect {
 const SHELL: Dialect = Dialect {
     line_comments: &["#"],
     block_comments: false,
-    keywords: &["declare", "export", "function", "in", "local", "readonly", "typeset", "unset"],
+    keywords: &[
+        "declare", "export", "function", "in", "local", "readonly", "typeset", "unset",
+    ],
     control: &[
-        "break", "case", "continue", "do", "done", "elif", "else", "esac", "exit", "fi", "for", "if", "return",
-        "select", "then", "until", "while",
+        "break", "case", "continue", "do", "done", "elif", "else", "esac", "exit", "fi", "for",
+        "if", "return", "select", "then", "until", "while",
     ],
     types: &[],
     constants: &[],
     builtins: &[
-        "alias", "bg", "cat", "cd", "command", "cp", "echo", "eval", "exec", "false", "fg", "getopts", "grep", "kill",
-        "ls", "mkdir", "mv", "popd", "printf", "pushd", "pwd", "read", "rm", "sed", "set", "shift", "source", "test",
-        "trap", "true", "type", "ulimit", "umask", "wait",
+        "alias", "bg", "cat", "cd", "command", "cp", "echo", "eval", "exec", "false", "fg",
+        "getopts", "grep", "kill", "ls", "mkdir", "mv", "popd", "printf", "pushd", "pwd", "read",
+        "rm", "sed", "set", "shift", "source", "test", "trap", "true", "type", "ulimit", "umask",
+        "wait",
     ],
     receivers: &[],
     definers: &[("function", TokenKind::Function)],
@@ -360,7 +696,12 @@ fn fragment(lx: &mut Lexer<'_>, start: usize, end: usize) {
         let mut inner = Lexer::new(lang, lx.text(start, end), 0, &mut state, 0, &mut tokens);
         code(&mut inner, dialect(lang));
     }
-    for Token { start: from, end: to, kind } in tokens {
+    for Token {
+        start: from,
+        end: to,
+        kind,
+    } in tokens
+    {
         lx.emit(start + from as usize, start + to as usize, kind);
     }
 }
@@ -434,7 +775,9 @@ fn template_text(lx: &mut Lexer<'_>) -> bool {
                         lx.pos = end;
                         // Remember that we are inside the substitution.
                         match lx.top() {
-                            Some(Frame::JsTemplate { .. }) => lx.set_top(Frame::JsTemplate { braces: open }),
+                            Some(Frame::JsTemplate { .. }) => {
+                                lx.set_top(Frame::JsTemplate { braces: open })
+                            }
                             _ => {
                                 lx.push(Frame::JsTemplate { braces: open });
                             }
@@ -463,7 +806,11 @@ fn python_string(lx: &mut Lexer<'_>, start: usize) {
     } else {
         lx.pos += 1;
     }
-    let closed = if format { format_string(lx, start, quote, triple, raw) } else { lx.quoted(start, quote, TokenKind::String, flags) };
+    let closed = if format {
+        format_string(lx, start, quote, triple, raw)
+    } else {
+        lx.quoted(start, quote, TokenKind::String, flags)
+    };
     if !closed && triple {
         lx.push(Frame::Str { quote, flags });
     }
@@ -645,7 +992,11 @@ fn code(lx: &mut Lexer<'_>, dialect: &Dialect) {
         if byte == b'#' {
             lx.pos = first;
             // The directive, up to a trailing comment.
-            let end = lx.src.find("//").or_else(|| lx.src.find("/*")).unwrap_or(lx.len());
+            let end = lx
+                .src
+                .find("//")
+                .or_else(|| lx.src.find("/*"))
+                .unwrap_or(lx.len());
             lx.emit(first, end, TokenKind::Macro);
             lx.pos = end;
         }
@@ -657,9 +1008,15 @@ fn code(lx: &mut Lexer<'_>, dialect: &Dialect) {
             lx.skip_blanks();
             continue;
         }
-        if dialect.line_comments.iter().any(|marker| lx.looking_at(marker)) {
+        if dialect
+            .line_comments
+            .iter()
+            .any(|marker| lx.looking_at(marker))
+        {
             // In shell, `#` only starts a comment at the start of a word.
-            let allowed = !dialect.dollar || lx.pos == 0 || matches!(lx.byte(lx.pos - 1), b' ' | b'\t' | b';');
+            let allowed = !dialect.dollar
+                || lx.pos == 0
+                || matches!(lx.byte(lx.pos - 1), b' ' | b'\t' | b';');
             if allowed {
                 let doc = !dialect.dollar && (lx.looking_at("///") || lx.looking_at("//!"));
                 lx.emit_rest(comment_kind(doc));
@@ -678,7 +1035,10 @@ fn code(lx: &mut Lexer<'_>, dialect: &Dialect) {
             // Python string prefixes: r"…", b'…', f"…".
             if dialect.python_strings && word.len() <= 2 && matches!(lx.peek(), b'"' | b'\'') {
                 let lowered = word.to_ascii_lowercase();
-                if lowered.bytes().all(|b| matches!(b, b'r' | b'b' | b'f' | b'u' | b't')) {
+                if lowered
+                    .bytes()
+                    .all(|b| matches!(b, b'r' | b'b' | b'f' | b'u' | b't'))
+                {
                     python_string(lx, start);
                     after_value = true;
                     expect = None;
@@ -686,7 +1046,11 @@ fn code(lx: &mut Lexer<'_>, dialect: &Dialect) {
                 }
             }
             let kind = classify(lx, dialect, word, start, expect.take(), command_start);
-            expect = dialect.definers.iter().find(|(keyword, _)| *keyword == word).map(|(_, kind)| *kind);
+            expect = dialect
+                .definers
+                .iter()
+                .find(|(keyword, _)| *keyword == word)
+                .map(|(_, kind)| *kind);
             if let Some(kind) = kind {
                 lx.emit(start, lx.pos, kind);
             }
@@ -752,7 +1116,10 @@ fn code(lx: &mut Lexer<'_>, dialect: &Dialect) {
                     }
                     Backtick::Raw => {
                         if !lx.quoted(start, b'`', TokenKind::String, 0) {
-                            lx.push(Frame::Str { quote: b'`', flags: 0 });
+                            lx.push(Frame::Str {
+                                quote: b'`',
+                                flags: 0,
+                            });
                         }
                     }
                     Backtick::Identifier => {
@@ -807,7 +1174,9 @@ fn code(lx: &mut Lexer<'_>, dialect: &Dialect) {
             }
             b'-' if dialect.dollar && (is_ident_start(lx.peek_at(1)) || lx.peek_at(1) == b'-') => {
                 // A command-line option: leave it uncoloured.
-                lx.eat_while(|b| !is_blank(b) && b != b';' && b != b')' && b != b'|' && b != b'=' && b < 0x80);
+                lx.eat_while(|b| {
+                    !is_blank(b) && b != b';' && b != b')' && b != b'|' && b != b'=' && b < 0x80
+                });
                 after_value = true;
             }
             _ if is_operator_byte(c) => {
@@ -842,8 +1211,13 @@ fn classify(
     command_start: bool,
 ) -> Option<TokenKind> {
     let mut buffer = [0u8; 32];
-    let lookup = if dialect.case_insensitive { lower(word, &mut buffer).unwrap_or(word) } else { word };
-    let after_dot = start > 0 && lx.byte(start - 1) == b'.' && !(start > 1 && lx.byte(start - 2) == b'.');
+    let lookup = if dialect.case_insensitive {
+        lower(word, &mut buffer).unwrap_or(word)
+    } else {
+        word
+    };
+    let after_dot =
+        start > 0 && lx.byte(start - 1) == b'.' && !(start > 1 && lx.byte(start - 2) == b'.');
     let (next_index, next) = lx.next_non_blank(lx.pos);
     let called = next == b'(';
 
@@ -853,20 +1227,40 @@ fn classify(
             // starts and a block follows: `match x:` but not `match = 3`.
             if matches!(lookup, "match" | "case") && dialect.python_strings {
                 let code = lx.src.split('#').next().unwrap_or(lx.src).trim_end();
-                if !lx.src[..start].trim().is_empty() || !code.ends_with(':') || matches!(next, b'=' | b'.' | b',') {
+                if !lx.src[..start].trim().is_empty()
+                    || !code.ends_with(':')
+                    || matches!(next, b'=' | b'.' | b',')
+                {
                     return None;
                 }
             }
             return Some(TokenKind::ControlKeyword);
         }
         if in_sorted(dialect.keywords, lookup) {
-            if lookup == "type" && dialect.python_strings && (!lx.src[..start].trim().is_empty() || !is_ident_start(next)) {
-                return if called { Some(TokenKind::Function) } else { None };
+            if lookup == "type"
+                && dialect.python_strings
+                && (!lx.src[..start].trim().is_empty() || !is_ident_start(next))
+            {
+                return if called {
+                    Some(TokenKind::Function)
+                } else {
+                    None
+                };
             }
             // Contextual keywords used as names: `get(…)`, `type = …`.
-            let contextual = matches!(lookup, "get" | "set" | "type" | "of" | "from" | "as" | "is" | "module" | "package");
-            if contextual && !dialect.case_insensitive && (called || matches!(next, b'=' | b':' | b',' | b')' | b'.' | b';')) {
-                return if called { Some(TokenKind::Function) } else { None };
+            let contextual = matches!(
+                lookup,
+                "get" | "set" | "type" | "of" | "from" | "as" | "is" | "module" | "package"
+            );
+            if contextual
+                && !dialect.case_insensitive
+                && (called || matches!(next, b'=' | b':' | b',' | b')' | b'.' | b';'))
+            {
+                return if called {
+                    Some(TokenKind::Function)
+                } else {
+                    None
+                };
             }
             return Some(TokenKind::Keyword);
         }
@@ -890,7 +1284,9 @@ fn classify(
         // `name=value` and `name() {`.
         return match next {
             b'=' if next_index == lx.pos => Some(TokenKind::Variable),
-            b'(' if next_index == lx.pos && lx.byte(next_index + 1) == b')' => Some(TokenKind::Function),
+            b'(' if next_index == lx.pos && lx.byte(next_index + 1) == b')' => {
+                Some(TokenKind::Function)
+            }
             _ => None,
         };
     }

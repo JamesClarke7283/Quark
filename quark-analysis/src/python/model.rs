@@ -51,9 +51,7 @@ impl Origin {
     /// Whether the source is the `__init__` file of a package.
     pub fn is_package_init(&self) -> bool {
         match self {
-            Origin::File(path) => path
-                .file_stem()
-                .is_some_and(|stem| stem == "__init__"),
+            Origin::File(path) => path.file_stem().is_some_and(|stem| stem == "__init__"),
             Origin::Bundled(path) => path.ends_with("/__init__.pyi"),
             Origin::Namespace(_) => true,
         }
@@ -193,10 +191,9 @@ impl FunctionInfo {
     /// Accessed like an attribute.
     pub fn is_property(&self) -> bool {
         self.has_decorator(&["property", "cached_property", "abstractproperty"])
-            || self
-                .decorators
-                .iter()
-                .any(|d| d.ends_with(".setter") || d.ends_with(".getter") || d.ends_with(".deleter"))
+            || self.decorators.iter().any(|d| {
+                d.ends_with(".setter") || d.ends_with(".getter") || d.ends_with(".deleter")
+            })
     }
 
     pub fn is_static(&self) -> bool {
@@ -381,14 +378,6 @@ impl Module {
             }
         }
     }
-
-    /// The file to open for this module, when it has one.
-    pub fn file(&self) -> Option<&PathBuf> {
-        match &self.origin {
-            Origin::File(path) => Some(path),
-            _ => None,
-        }
-    }
 }
 
 /// Parse `text` and summarise it.
@@ -531,7 +520,8 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn range(&self, node: &impl Ranged) -> Range {
         let range = node.range();
-        self.doc.range(range.start().to_usize(), range.end().to_usize())
+        self.doc
+            .range(range.start().to_usize(), range.end().to_usize())
     }
 
     fn text(&self, node: &impl Ranged) -> &str {
@@ -780,9 +770,7 @@ impl Builder<'_> {
             Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
                 // `a, b = 1, "x"` pairs up; anything else binds without a value.
                 let values: Option<&[Expr]> = match value {
-                    Some(Expr::Tuple(tuple)) if tuple.elts.len() == elts.len() => {
-                        Some(&tuple.elts)
-                    }
+                    Some(Expr::Tuple(tuple)) if tuple.elts.len() == elts.len() => Some(&tuple.elts),
                     Some(Expr::List(list)) if list.elts.len() == elts.len() => Some(&list.elts),
                     _ => None,
                 };
@@ -838,7 +826,10 @@ impl Builder<'_> {
     fn variadic(&self, p: &ast::Parameter, kind: ParamKind) -> Param {
         Param {
             name: p.name.to_string(),
-            annotation: p.annotation.as_deref().and_then(|a| self.annotation_text(a)),
+            annotation: p
+                .annotation
+                .as_deref()
+                .and_then(|a| self.annotation_text(a)),
             default: None,
             kind,
         }
@@ -1003,20 +994,6 @@ pub(crate) fn class_symbol(class: &StmtClassDef, doc: &Doc<'_>, is_stub: bool) -
         is_init: false,
     }
     .class(class)
-}
-
-/// The signature of a lambda or function parameter list.
-pub(crate) fn parameters_signature(
-    parameters: &Parameters,
-    returns: Option<&Expr>,
-    doc: &Doc<'_>,
-) -> Signature {
-    Builder {
-        doc: doc.clone(),
-        is_stub: false,
-        is_init: false,
-    }
-    .signature(parameters, returns)
 }
 
 /// The methods defined directly in a class body, including those inside
@@ -1294,7 +1271,10 @@ class Base:
             Detail::Variable(v) => assert_eq!(v.value.as_deref(), Some("{}")),
             other => panic!("{other:?}"),
         }
-        assert_eq!(class.member("area").unwrap().kind(true), SymbolKind::Property);
+        assert_eq!(
+            class.member("area").unwrap().kind(true),
+            SymbolKind::Property
+        );
         assert_eq!(
             class.member("__init__").unwrap().kind(true),
             SymbolKind::Constructor
@@ -1318,7 +1298,13 @@ class Base:
         );
         assert_eq!(
             m.all.as_deref(),
-            Some(&["loads".to_string(), "public".to_string(), "extra".to_string()][..])
+            Some(
+                &[
+                    "loads".to_string(),
+                    "public".to_string(),
+                    "extra".to_string()
+                ][..]
+            )
         );
         let exported = |name: &str| m.exports(m.get(name).unwrap());
         assert!(exported("loads"));

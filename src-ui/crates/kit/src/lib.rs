@@ -28,7 +28,9 @@ pub mod prelude {
 
     pub use crate::{
         api,
-        state::{App, Command, Overlay, PaletteMode, SettingsSection, Tab, TabId, TabKind, When, use_app},
+        state::{
+            App, Command, Overlay, PaletteMode, SettingsSection, Tab, TabId, TabKind, When, use_app,
+        },
         ui::{
             button::{Button, ButtonKind, IconButton},
             controls::{Checkbox, Segmented, Select, Slider, Switch},

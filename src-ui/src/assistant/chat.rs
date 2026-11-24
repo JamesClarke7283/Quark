@@ -5,7 +5,8 @@
 
 use leptos::prelude::*;
 use quark_protocol::ai::{
-    AiAttachment, AiMode, AiPart, AiRole, AiSendRequest, ApprovalPolicy, ToolDecision, ToolResult, ToolStatus,
+    AiAttachment, AiMode, AiPart, AiRole, AiSendRequest, ApprovalPolicy, ToolDecision, ToolResult,
+    ToolStatus,
 };
 use quark_ui_kit::{
     prelude::*,
@@ -31,7 +32,8 @@ fn tool_icon(name: &str) -> &'static str {
 }
 
 fn open_providers(app: App) {
-    app.overlay.set(Overlay::Settings(SettingsSection::Providers));
+    app.overlay
+        .set(Overlay::Settings(SettingsSection::Providers));
 }
 
 /// Send the draft as the next message of the conversation on show.
@@ -41,25 +43,46 @@ fn send(app: App, assistant: Assistant) {
         return;
     }
     let Some((provider, model)) = untrack(|| assistant.selection(app)) else {
-        app.toast(Toast::info("Add a provider first.").action("Open providers", move || open_providers(app)));
+        app.toast(
+            Toast::info("Add a provider first.")
+                .action("Open providers", move || open_providers(app)),
+        );
         return;
     };
     if model.id.is_empty() {
-        app.toast(Toast::info(format!("{} lists no models. Add one on the Providers page.", provider.name)).action(
-            "Open providers",
-            move || open_providers(app),
-        ));
+        app.toast(
+            Toast::info(format!(
+                "{} lists no models. Add one on the Providers page.",
+                provider.name
+            ))
+            .action("Open providers", move || open_providers(app)),
+        );
         return;
     }
-    let (mode, approval, effort) =
-        app.settings.with_untracked(|settings| (settings.ai.mode, settings.ai.approval, settings.ai.effort.clone()));
+    let (mode, approval, effort) = app.settings.with_untracked(|settings| {
+        (
+            settings.ai.mode,
+            settings.ai.approval,
+            settings.ai.effort.clone(),
+        )
+    });
     let active = app.hooks().active_document.run(());
     let mut attachments = Vec::new();
     if let Some(document) = &active {
-        if let Some((range, selected)) = document.selection.clone().filter(|(_, selected)| !selected.trim().is_empty()) {
-            attachments.push(AiAttachment::Selection { path: document.path.clone(), range, text: selected });
+        if let Some((range, selected)) = document
+            .selection
+            .clone()
+            .filter(|(_, selected)| !selected.trim().is_empty())
+        {
+            attachments.push(AiAttachment::Selection {
+                path: document.path.clone(),
+                range,
+                text: selected,
+            });
         } else if assistant.with_file.get_untracked() {
-            attachments.push(AiAttachment::File { path: document.path.clone() });
+            attachments.push(AiAttachment::File {
+                path: document.path.clone(),
+            });
         }
     }
     assistant.draft.set(String::new());
@@ -133,7 +156,9 @@ fn ToolCard(
     let open = RwSignal::new(matches!(status, ToolStatus::AwaitingApproval));
     let call = StoredValue::new(call_id);
     let decide = move |decision: ToolDecision| {
-        let Some(session) = assistant.session_id.get_untracked() else { return };
+        let Some(session) = assistant.session_id.get_untracked() else {
+            return;
+        };
         spawn(async move {
             if let Err(error) = api::ai_decide(&session, &call.get_value(), decision).await {
                 app.error("Could not pass on your answer", &error);
@@ -156,8 +181,14 @@ fn ToolCard(
         .and_then(|value| serde_json::to_string_pretty(&value).ok())
         .unwrap_or(args);
     let diff = result.as_ref().and_then(|result| result.diff.clone());
-    let output = result.as_ref().map(|result| result.output.clone()).filter(|output| !output.trim().is_empty());
-    let paths = result.as_ref().map(|result| result.paths.clone()).unwrap_or_default();
+    let output = result
+        .as_ref()
+        .map(|result| result.output.clone())
+        .filter(|output| !output.trim().is_empty());
+    let paths = result
+        .as_ref()
+        .map(|result| result.paths.clone())
+        .unwrap_or_default();
     let waiting = status == ToolStatus::AwaitingApproval;
     let tool = name.clone();
     view! {
@@ -227,7 +258,14 @@ fn ToolCard(
 #[component]
 fn MessageView(message: Message) -> impl IntoView {
     let app = use_app();
-    let root = Signal::derive(move || app.workspace.with(|workspace| workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default()));
+    let root = Signal::derive(move || {
+        app.workspace.with(|workspace| {
+            workspace
+                .as_ref()
+                .map(|w| w.root.clone())
+                .unwrap_or_default()
+        })
+    });
     let parts = message.parts;
     let error = message.error;
     if message.role == AiRole::User {
@@ -324,9 +362,15 @@ fn MessageView(message: Message) -> impl IntoView {
 
 /// The provider and model picker.
 fn model_menu(app: App, assistant: Assistant, event: &web_sys::MouseEvent) {
-    let chosen = untrack(|| assistant.selection(app)).map(|(provider, model)| (provider.id, model.id));
+    let chosen =
+        untrack(|| assistant.selection(app)).map(|(provider, model)| (provider.id, model.id));
     let mut items = Vec::new();
-    for provider in assistant.providers.get_untracked().into_iter().filter(|provider| provider.enabled) {
+    for provider in assistant
+        .providers
+        .get_untracked()
+        .into_iter()
+        .filter(|provider| provider.enabled)
+    {
         items.push(MenuItem::label(provider.name.clone()));
         if provider.models.is_empty() {
             let id = provider.id.clone();
@@ -346,7 +390,9 @@ fn model_menu(app: App, assistant: Assistant, event: &web_sys::MouseEvent) {
         }
         for model in provider.models.iter().take(40) {
             let (provider_id, model_id) = (provider.id.clone(), model.id.clone());
-            let checked = chosen.as_ref().is_some_and(|(p, m)| *p == provider_id && *m == model_id);
+            let checked = chosen
+                .as_ref()
+                .is_some_and(|(p, m)| *p == provider_id && *m == model_id);
             items.push(
                 MenuItem::action(model.display().to_owned(), move || {
                     let (provider_id, model_id) = (provider_id.clone(), model_id.clone());
@@ -359,7 +405,9 @@ fn model_menu(app: App, assistant: Assistant, event: &web_sys::MouseEvent) {
             );
         }
     }
-    items.push(MenuItem::action("Manage providers\u{2026}", move || open_providers(app)).icon("hub"));
+    items.push(
+        MenuItem::action("Manage providers\u{2026}", move || open_providers(app)).icon("hub"),
+    );
     open_menu_for(app, event, items);
 }
 
@@ -367,10 +415,21 @@ fn model_menu(app: App, assistant: Assistant, event: &web_sys::MouseEvent) {
 fn Composer() -> impl IntoView {
     let app = use_app();
     let assistant = use_assistant();
-    let selection = Memo::new(move |_| assistant.selection(app).map(|(provider, model)| (provider.name, model)));
+    let selection = Memo::new(move |_| {
+        assistant
+            .selection(app)
+            .map(|(provider, model)| (provider.name, model))
+    });
     let mode = Signal::derive(move || app.settings.with(|settings| settings.ai.mode));
     let approval = Signal::derive(move || app.settings.with(|settings| settings.ai.approval));
-    let efforts = Memo::new(move |_| selection.with(|chosen| chosen.as_ref().map(|(_, model)| model.efforts.clone()).unwrap_or_default()));
+    let efforts = Memo::new(move |_| {
+        selection.with(|chosen| {
+            chosen
+                .as_ref()
+                .map(|(_, model)| model.efforts.clone())
+                .unwrap_or_default()
+        })
+    });
     let keys = Callback::new(move |event: web_sys::KeyboardEvent| {
         if event.key() == "Enter" && !event.shift_key() && !event.is_composing() {
             event.prevent_default();
@@ -380,8 +439,10 @@ fn Composer() -> impl IntoView {
     let active_file = Memo::new(move |_| app.active_path().map(|path| file_name(&path).to_owned()));
     let approval_menu = move |event: web_sys::MouseEvent| {
         let item = |label: &str, policy: ApprovalPolicy| {
-            MenuItem::action(label, move || app.update_settings(|settings| settings.ai.approval = policy))
-                .checked(approval.get_untracked() == policy)
+            MenuItem::action(label, move || {
+                app.update_settings(|settings| settings.ai.approval = policy)
+            })
+            .checked(approval.get_untracked() == policy)
         };
         open_menu_for(
             app,
@@ -389,16 +450,24 @@ fn Composer() -> impl IntoView {
             vec![
                 MenuItem::label("Before the agent acts"),
                 item("Ask every time", ApprovalPolicy::Ask),
-                item("Edit files freely, ask for commands", ApprovalPolicy::AutoEdit),
+                item(
+                    "Edit files freely, ask for commands",
+                    ApprovalPolicy::AutoEdit,
+                ),
                 item("Never ask", ApprovalPolicy::Auto),
             ],
         );
     };
     let effort_menu = move |event: web_sys::MouseEvent| {
-        let current = app.settings.with_untracked(|settings| settings.ai.effort.clone());
+        let current = app
+            .settings
+            .with_untracked(|settings| settings.ai.effort.clone());
         let mut items = vec![MenuItem::label("Reasoning effort")];
         items.push(
-            MenuItem::action("Model default", move || app.update_settings(|settings| settings.ai.effort = None)).checked(current.is_none()),
+            MenuItem::action("Model default", move || {
+                app.update_settings(|settings| settings.ai.effort = None)
+            })
+            .checked(current.is_none()),
         );
         for effort in efforts.get_untracked() {
             let chosen = effort.clone();
@@ -534,7 +603,8 @@ pub fn AssistantPanel() -> impl IntoView {
     });
     let history = move |event: web_sys::MouseEvent| {
         let current = assistant.session_id.get_untracked();
-        let mut items = vec![MenuItem::action("New chat", move || assistant.new_chat()).icon("add")];
+        let mut items =
+            vec![MenuItem::action("New chat", move || assistant.new_chat()).icon("add")];
         let sessions = assistant.sessions.get_untracked();
         if !sessions.is_empty() {
             items.push(MenuItem::label("Recent"));
@@ -542,9 +612,11 @@ pub fn AssistantPanel() -> impl IntoView {
         for session in sessions.into_iter().take(15) {
             let id = session.id.clone();
             items.push(
-                MenuItem::action(session.title.clone(), move || assistant.open(app, id.clone()))
-                    .checked(current.as_deref() == Some(session.id.as_str()))
-                    .titled(format_ago(session.updated_ms as i64)),
+                MenuItem::action(session.title.clone(), move || {
+                    assistant.open(app, id.clone())
+                })
+                .checked(current.as_deref() == Some(session.id.as_str()))
+                .titled(format_ago(session.updated_ms as i64)),
             );
         }
         if let Some(current) = current {
@@ -568,7 +640,11 @@ pub fn AssistantPanel() -> impl IntoView {
     };
     let title = Signal::derive(move || {
         let title = assistant.title.get();
-        if title.is_empty() { "Assistant".to_owned() } else { title }
+        if title.is_empty() {
+            "Assistant".to_owned()
+        } else {
+            title
+        }
     });
     let detail = Signal::derive(move || {
         let total = assistant.usage.with(|usage| usage.total());
@@ -578,7 +654,11 @@ pub fn AssistantPanel() -> impl IntoView {
             _ => format!("{:.1}k tokens", total as f64 / 1000.0),
         }
     });
-    let no_provider = Signal::derive(move || assistant.providers.with(|providers| !providers.iter().any(|provider| provider.enabled)));
+    let no_provider = Signal::derive(move || {
+        assistant
+            .providers
+            .with(|providers| !providers.iter().any(|provider| provider.enabled))
+    });
     let suggest = move |text: &'static str| {
         view! {
             <button

@@ -26,8 +26,8 @@ pub(crate) const KEYWORDS: &[&str] = &[
 
 /// The primitive types.
 pub(crate) const PRIMITIVES: &[&str] = &[
-    "bool", "char", "f128", "f16", "f32", "f64", "i128", "i16", "i32", "i64", "i8", "isize",
-    "str", "u128", "u16", "u32", "u64", "u8", "usize",
+    "bool", "char", "f128", "f16", "f32", "f64", "i128", "i16", "i32", "i64", "i8", "isize", "str",
+    "u128", "u16", "u32", "u64", "u8", "usize",
 ];
 
 /// What the keyword just before an identifier says the identifier is.
@@ -118,7 +118,10 @@ fn code(lx: &mut Lexer<'_>) {
 fn string(lx: &mut Lexer<'_>, start: usize) {
     lx.pos += 1;
     if !lx.quoted(start, b'"', TokenKind::String, str_flags::ESCAPES) {
-        lx.push(Frame::Str { quote: b'"', flags: str_flags::ESCAPES });
+        lx.push(Frame::Str {
+            quote: b'"',
+            flags: str_flags::ESCAPES,
+        });
     }
 }
 
@@ -146,7 +149,11 @@ fn raw_string_body(lx: &mut Lexer<'_>, start: usize, hashes: u8) -> bool {
 fn prefixed_literal(lx: &mut Lexer<'_>) -> bool {
     let start = lx.pos;
     let first = lx.peek();
-    let after_prefix = if matches!(first, b'b' | b'c') { start + 1 } else { start };
+    let after_prefix = if matches!(first, b'b' | b'c') {
+        start + 1
+    } else {
+        start
+    };
     match lx.byte(after_prefix) {
         b'"' if after_prefix > start => {
             lx.pos = after_prefix;
@@ -226,7 +233,14 @@ fn quote(lx: &mut Lexer<'_>, expected: Expect) {
     lx.pos += 1;
     lx.eat_ident();
     let label = expected == Expect::Label || labels_a_block(lx);
-    lx.emit_from(start, if label { TokenKind::Label } else { TokenKind::Lifetime });
+    lx.emit_from(
+        start,
+        if label {
+            TokenKind::Label
+        } else {
+            TokenKind::Lifetime
+        },
+    );
 }
 
 /// True when the lifetime just scanned is followed by `: loop`, `: while`,

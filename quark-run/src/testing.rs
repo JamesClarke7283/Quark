@@ -34,10 +34,7 @@ use quark_protocol::{
 
 use crate::{
     Env, RunContext, js, python,
-    rust::{
-        self,
-        cargo::TargetKind,
-    },
+    rust::{self, cargo::TargetKind},
     tools::{self, Tools},
     util,
 };
@@ -70,16 +67,32 @@ fn files_under(root: &Path, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 
 /// Nest sites (in source order, each with its path of enclosing suites)
 /// into a tree below a file node.
-fn nest(file_node: &mut TestNode, sites: &[RunnableSite], runner: &str, path: &Path, leaf_id: impl Fn(&[String]) -> String) {
-    for site in sites.iter().filter(|site| matches!(site.kind, RunnableKind::Test | RunnableKind::Bench)) {
+fn nest(
+    file_node: &mut TestNode,
+    sites: &[RunnableSite],
+    runner: &str,
+    path: &Path,
+    leaf_id: impl Fn(&[String]) -> String,
+) {
+    for site in sites
+        .iter()
+        .filter(|site| matches!(site.kind, RunnableKind::Test | RunnableKind::Bench))
+    {
         let mut parent = &mut *file_node;
         let (name, suites) = match site.test_path.split_last() {
             Some(split) => split,
             None => continue,
         };
         for (depth, suite) in suites.iter().enumerate() {
-            let suite_id = format!("{}{SEP}suite{SEP}{}", parent_file_id(path), site.test_path[..=depth].join("::"));
-            let position = parent.children.iter().position(|child| child.id == suite_id);
+            let suite_id = format!(
+                "{}{SEP}suite{SEP}{}",
+                parent_file_id(path),
+                site.test_path[..=depth].join("::")
+            );
+            let position = parent
+                .children
+                .iter()
+                .position(|child| child.id == suite_id);
             let index = match position {
                 Some(index) => index,
                 None => {
@@ -98,8 +111,16 @@ fn nest(file_node: &mut TestNode, sites: &[RunnableSite], runner: &str, path: &P
             parent = &mut parent.children[index];
         }
         if site.is_suite {
-            let suite_id = format!("{}{SEP}suite{SEP}{}", parent_file_id(path), site.test_path.join("::"));
-            match parent.children.iter_mut().find(|child| child.id == suite_id) {
+            let suite_id = format!(
+                "{}{SEP}suite{SEP}{}",
+                parent_file_id(path),
+                site.test_path.join("::")
+            );
+            match parent
+                .children
+                .iter_mut()
+                .find(|child| child.id == suite_id)
+            {
                 Some(existing) => existing.range = Some(site.range),
                 None => parent.children.push(TestNode {
                     id: suite_id,
@@ -141,7 +162,13 @@ fn file_node(path: &Path, base: &Path, runner: &str) -> TestNode {
     }
 }
 
-fn project_node(label: String, key: &str, runner: &str, path: &Path, children: Vec<TestNode>) -> TestNode {
+fn project_node(
+    label: String,
+    key: &str,
+    runner: &str,
+    path: &Path,
+    children: Vec<TestNode>,
+) -> TestNode {
     TestNode {
         id: format!("project{SEP}{key}"),
         label,
@@ -171,23 +198,31 @@ pub(crate) fn discover(env: Env<'_>) -> Vec<TestNode> {
             let mut files = Vec::new();
             for path in files_under(&package.dir, |path| util::extension(path) == "rs") {
                 // A nested package's files belong to that package.
-                let nested = workspace
-                    .packages
-                    .iter()
-                    .any(|other| other.manifest != package.manifest && other.dir.starts_with(&package.dir) && path.starts_with(&other.dir));
+                let nested = workspace.packages.iter().any(|other| {
+                    other.manifest != package.manifest
+                        && other.dir.starts_with(&package.dir)
+                        && path.starts_with(&other.dir)
+                });
                 if nested {
                     continue;
                 }
-                let Some(text) = util::read_text(&path, MAX_SOURCE_BYTES) else { continue };
+                let Some(text) = util::read_text(&path, MAX_SOURCE_BYTES) else {
+                    continue;
+                };
                 if !text.contains("#[") {
                     continue;
                 }
                 let sites = crate::rust_runnable_sites(&text);
-                if !sites.iter().any(|site| site.kind == RunnableKind::Test || site.kind == RunnableKind::Bench) {
+                if !sites
+                    .iter()
+                    .any(|site| site.kind == RunnableKind::Test || site.kind == RunnableKind::Bench)
+                {
                     continue;
                 }
                 let single = [Arc::clone(workspace)];
-                let Some(located) = rust::tasks::locate(&single, &path) else { continue };
+                let Some(located) = rust::tasks::locate(&single, &path) else {
+                    continue;
+                };
                 if located.owner.package.manifest != package.manifest {
                     continue;
                 }
@@ -196,30 +231,56 @@ pub(crate) fn discover(env: Env<'_>) -> Vec<TestNode> {
                 let module = located.module.clone();
                 let mut node = file_node(&path, &package.dir, "cargo");
                 nest(&mut node, &sites, "cargo", &path, |test_path| {
-                    let full: Vec<&str> = module.iter().chain(test_path).map(String::as_str).collect();
-                    id(&["rust", &manifest, target.kind.as_str(), &target.name, &full.join("::")])
+                    let full: Vec<&str> =
+                        module.iter().chain(test_path).map(String::as_str).collect();
+                    id(&[
+                        "rust",
+                        &manifest,
+                        target.kind.as_str(),
+                        &target.name,
+                        &full.join("::"),
+                    ])
                 });
                 if !node.children.is_empty() {
                     files.push(node);
                 }
             }
             if !files.is_empty() {
-                projects.push(project_node(package.name.clone(), &util::path_str(&package.manifest), "cargo", &package.dir, files));
+                projects.push(project_node(
+                    package.name.clone(),
+                    &util::path_str(&package.manifest),
+                    "cargo",
+                    &package.dir,
+                    files,
+                ));
             }
         }
     }
 
     // ---- Python and JavaScript: by project directory ------------------------------
     let read_sites = |path: &Path, language: Language| -> Vec<RunnableSite> {
-        let Some(text) = util::read_text(path, MAX_SOURCE_BYTES) else { return Vec::new() };
-        (env.ctx.sites)(&quark_analysis::Source { path, text: &text, language, root: Some(root) })
+        let Some(text) = util::read_text(path, MAX_SOURCE_BYTES) else {
+            return Vec::new();
+        };
+        (env.ctx.sites)(&quark_analysis::Source {
+            path,
+            text: &text,
+            language,
+            root: Some(root),
+        })
     };
     let mut python_projects: BTreeMap<PathBuf, Vec<TestNode>> = BTreeMap::new();
     let mut js_projects: BTreeMap<(PathBuf, js::JsRunner), Vec<TestNode>> = BTreeMap::new();
-    for path in files_under(root, |path| util::extension(path) == "py" || js::is_js_file(path)) {
+    for path in files_under(root, |path| {
+        util::extension(path) == "py" || js::is_js_file(path)
+    }) {
         if util::extension(&path) == "py" {
             let in_tests_dir = path.strip_prefix(root).is_ok_and(|relative| {
-                relative.parent().is_some_and(|parent| parent.components().any(|part| part.as_os_str() == "tests" || part.as_os_str() == "test"))
+                relative.parent().is_some_and(|parent| {
+                    parent
+                        .components()
+                        .any(|part| part.as_os_str() == "tests" || part.as_os_str() == "test")
+                })
             });
             if !python::is_test_file_name(&util::file_name(&path)) && !in_tests_dir {
                 continue;
@@ -227,9 +288,13 @@ pub(crate) fn discover(env: Env<'_>) -> Vec<TestNode> {
             let dir = python::project_dir_for(env, &path);
             let file = util::path_str(&path);
             let mut node = file_node(&path, &dir, "pytest");
-            nest(&mut node, &read_sites(&path, Language::Python), "pytest", &path, |test_path| {
-                id(&["py", &file, &test_path.join("::")])
-            });
+            nest(
+                &mut node,
+                &read_sites(&path, Language::Python),
+                "pytest",
+                &path,
+                |test_path| id(&["py", &file, &test_path.join("::")]),
+            );
             if !node.children.is_empty() {
                 python_projects.entry(dir).or_default().push(node);
             }
@@ -239,9 +304,13 @@ pub(crate) fn discover(env: Env<'_>) -> Vec<TestNode> {
             let runner = js::test_runner(env, text.as_deref(), &dir);
             let file = util::path_str(&path);
             let mut node = file_node(&path, &dir, runner.as_str());
-            nest(&mut node, &read_sites(&path, Language::from_path(&file)), runner.as_str(), &path, |test_path| {
-                id(&["js", &file, &test_path.join(" > ")])
-            });
+            nest(
+                &mut node,
+                &read_sites(&path, Language::from_path(&file)),
+                runner.as_str(),
+                &path,
+                |test_path| id(&["js", &file, &test_path.join(" > ")]),
+            );
             if !node.children.is_empty() {
                 js_projects.entry((dir, runner)).or_default().push(node);
             }
@@ -254,11 +323,26 @@ pub(crate) fn discover(env: Env<'_>) -> Vec<TestNode> {
         for file in &mut files {
             set_runner(file, runner.as_str());
         }
-        projects.push(project_node(python::project_name(&dir), &format!("py:{}", util::path_str(&dir)), runner.as_str(), &dir, files));
+        projects.push(project_node(
+            python::project_name(&dir),
+            &format!("py:{}", util::path_str(&dir)),
+            runner.as_str(),
+            &dir,
+            files,
+        ));
     }
     for ((dir, runner), files) in js_projects {
-        let name = js::read_package(&dir).and_then(|package| package.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| util::file_name(&dir));
-        projects.push(project_node(name, &format!("js:{}:{}", runner.as_str(), util::path_str(&dir)), runner.as_str(), &dir, files));
+        let name = js::read_package(&dir)
+            .and_then(|package| package.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| util::file_name(&dir));
+        projects.push(project_node(
+            name,
+            &format!("js:{}:{}", runner.as_str(), util::path_str(&dir)),
+            runner.as_str(),
+            &dir,
+            files,
+        ));
     }
     projects
 }
@@ -277,7 +361,10 @@ fn selected(tree: &[TestNode], ids: &[String]) -> Vec<TestNode> {
         let chosen = inherited || ids.is_empty() || ids.contains(&node.id);
         if node.kind == TestNodeKind::Test {
             if chosen {
-                out.push(TestNode { children: Vec::new(), ..node.clone() });
+                out.push(TestNode {
+                    children: Vec::new(),
+                    ..node.clone()
+                });
             }
             return;
         }
@@ -339,7 +426,11 @@ struct Cancel {
 
 impl TestRunner {
     pub fn new(events: Arc<dyn EventSink>) -> TestRunner {
-        TestRunner { events, next_id: AtomicU32::new(1), cancels: Arc::default() }
+        TestRunner {
+            events,
+            next_id: AtomicU32::new(1),
+            cancels: Arc::default(),
+        }
     }
 
     /// Run the nodes with these ids (a project, file or suite id runs
@@ -351,13 +442,28 @@ impl TestRunner {
         let tests = selected(tree, ids);
         let cancel = Arc::new(Cancel::default());
         self.cancels.lock().insert(run_id, Arc::clone(&cancel));
-        let (events, cancels, ctx) = (Arc::clone(&self.events), Arc::clone(&self.cancels), ctx.clone());
-        let spawned = std::thread::Builder::new().name("quark-tests".into()).spawn(move || {
-            let tools = Tools::system();
-            let summary = execute(Env { ctx: &ctx, tools: &tools }, run_id, tests, events.as_ref(), &cancel);
-            cancels.lock().remove(&run_id);
-            events::emit(events.as_ref(), events::TEST_RUN_FINISHED, &summary);
-        });
+        let (events, cancels, ctx) = (
+            Arc::clone(&self.events),
+            Arc::clone(&self.cancels),
+            ctx.clone(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("quark-tests".into())
+            .spawn(move || {
+                let tools = Tools::system();
+                let summary = execute(
+                    Env {
+                        ctx: &ctx,
+                        tools: &tools,
+                    },
+                    run_id,
+                    tests,
+                    events.as_ref(),
+                    &cancel,
+                );
+                cancels.lock().remove(&run_id);
+                events::emit(events.as_ref(), events::TEST_RUN_FINISHED, &summary);
+            });
         if let Err(error) = spawned {
             self.cancels.lock().remove(&run_id);
             return Err(error.into());
@@ -386,29 +492,50 @@ fn parts(test_id: &str) -> Vec<&str> {
 fn batches(env: Env<'_>, tests: &[TestNode], scratch: &Path) -> Vec<Batch> {
     let mut out: Vec<Batch> = Vec::new();
     // Rust: by manifest and target.
-    let mut cargo: BTreeMap<(String, String, String), Vec<(String, String)>> = BTreeMap::new();
-    let mut py: BTreeMap<PathBuf, Vec<(String, PathBuf, String)>> = BTreeMap::new();
-    let mut js: BTreeMap<(PathBuf, js::JsRunner), Vec<(String, PathBuf, String)>> = BTreeMap::new();
+    /// Tests of one file-based runner: id, file, name.
+    type Picked = Vec<(String, PathBuf, String)>;
+    /// A Cargo target: manifest, kind, name.
+    type CargoTarget = (String, String, String);
+    let mut cargo: BTreeMap<CargoTarget, Vec<(String, String)>> = BTreeMap::new();
+    let mut py: BTreeMap<PathBuf, Picked> = BTreeMap::new();
+    let mut js: BTreeMap<(PathBuf, js::JsRunner), Picked> = BTreeMap::new();
     for test in tests {
         match parts(&test.id).as_slice() {
             ["rust", manifest, kind, target, path] => {
-                cargo.entry(((*manifest).to_owned(), (*kind).to_owned(), (*target).to_owned())).or_default().push((test.id.clone(), (*path).to_owned()));
+                cargo
+                    .entry((
+                        (*manifest).to_owned(),
+                        (*kind).to_owned(),
+                        (*target).to_owned(),
+                    ))
+                    .or_default()
+                    .push((test.id.clone(), (*path).to_owned()));
             }
             ["py", file, path] => {
                 let file = PathBuf::from(file);
-                py.entry(python::project_dir_for(env, &file)).or_default().push((test.id.clone(), file, (*path).to_owned()));
+                py.entry(python::project_dir_for(env, &file))
+                    .or_default()
+                    .push((test.id.clone(), file, (*path).to_owned()));
             }
             ["js", file, title] => {
                 let file = PathBuf::from(file);
                 let dir = js::project_dir_for(env, &file);
                 let runner = js::JsRunner::parse(&test.runner).unwrap_or(js::JsRunner::Node);
-                js.entry((dir, runner)).or_default().push((test.id.clone(), file, (*title).to_owned()));
+                js.entry((dir, runner)).or_default().push((
+                    test.id.clone(),
+                    file,
+                    (*title).to_owned(),
+                ));
             }
             _ => {}
         }
     }
     for ((manifest, kind, target), list) in cargo {
-        let mut args = vec!["test".to_owned(), "--manifest-path".to_owned(), manifest.clone()];
+        let mut args = vec![
+            "test".to_owned(),
+            "--manifest-path".to_owned(),
+            manifest.clone(),
+        ];
         if let Some(kind) = TargetKind::parse(&kind) {
             args.extend(rust::cargo::select_args(kind, &target));
         }
@@ -419,13 +546,19 @@ fn batches(env: Env<'_>, tests: &[TestNode], scratch: &Path) -> Vec<Batch> {
         if list.len() <= 24 {
             args.extend(list.iter().map(|(_, path)| path.clone()));
         }
-        let cwd = Path::new(&manifest).parent().map(Path::to_path_buf).unwrap_or_else(|| env.root().to_path_buf());
+        let cwd = Path::new(&manifest)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| env.root().to_path_buf());
         out.push(Batch {
             program: "cargo".to_owned(),
             args,
             cwd,
             kind: BatchKind::Cargo,
-            tests: list.into_iter().map(|(test_id, path)| (test_id, path.split("::").map(str::to_owned).collect())).collect(),
+            tests: list
+                .into_iter()
+                .map(|(test_id, path)| (test_id, path.split("::").map(str::to_owned).collect()))
+                .collect(),
             report: None,
         });
     }
@@ -443,12 +576,29 @@ fn batches(env: Env<'_>, tests: &[TestNode], scratch: &Path) -> Vec<Batch> {
         match runner {
             python::PyRunner::Pytest => {
                 let report = scratch.join(format!("pytest-{index}.xml"));
-                args.extend(["-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"].map(str::to_owned));
+                args.extend(
+                    [
+                        "-m",
+                        "pytest",
+                        "-q",
+                        "--no-header",
+                        "-p",
+                        "no:cacheprovider",
+                    ]
+                    .map(str::to_owned),
+                );
                 args.push(format!("--junitxml={}", report.display()));
                 for (_, file, path) in &list {
                     args.push(format!("{}::{path}", python::pytest_path(file, &dir)));
                 }
-                out.push(Batch { program, args, cwd: dir, kind: BatchKind::Pytest, tests, report: Some(report) });
+                out.push(Batch {
+                    program,
+                    args,
+                    cwd: dir,
+                    kind: BatchKind::Pytest,
+                    tests,
+                    report: Some(report),
+                });
             }
             python::PyRunner::Unittest => {
                 args.extend(["-m", "unittest", "-v"].map(str::to_owned));
@@ -457,7 +607,14 @@ fn batches(env: Env<'_>, tests: &[TestNode], scratch: &Path) -> Vec<Batch> {
                         args.push(format!("{}.{}", module.dotted, path.replace("::", ".")));
                     }
                 }
-                out.push(Batch { program, args, cwd: dir, kind: BatchKind::Unittest, tests, report: None });
+                out.push(Batch {
+                    program,
+                    args,
+                    cwd: dir,
+                    kind: BatchKind::Unittest,
+                    tests,
+                    report: None,
+                });
             }
         }
     }
@@ -493,36 +650,69 @@ fn batches(env: Env<'_>, tests: &[TestNode], scratch: &Path) -> Vec<Batch> {
             args,
             cwd: dir,
             kind,
-            tests: list.into_iter().map(|(test_id, _, title)| (test_id, title.split(" > ").map(str::to_owned).collect())).collect(),
+            tests: list
+                .into_iter()
+                .map(|(test_id, _, title)| {
+                    (test_id, title.split(" > ").map(str::to_owned).collect())
+                })
+                .collect(),
             report: (kind == BatchKind::JsJunit).then_some(report),
         });
     }
     out
 }
 
-fn execute(env: Env<'_>, run_id: u32, tests: Vec<TestNode>, events: &dyn EventSink, cancel: &Cancel) -> TestRunSummary {
+fn execute(
+    env: Env<'_>,
+    run_id: u32,
+    tests: Vec<TestNode>,
+    events: &dyn EventSink,
+    cancel: &Cancel,
+) -> TestRunSummary {
     let started = Instant::now();
-    let report = |test_id: &str, state: TestState, duration_ms: Option<u64>, message: Option<String>| {
-        events::emit(events, events::TEST_EVENT, &TestEvent { run_id, test_id: test_id.to_owned(), state, duration_ms, message });
-    };
+    let report =
+        |test_id: &str, state: TestState, duration_ms: Option<u64>, message: Option<String>| {
+            events::emit(
+                events,
+                events::TEST_EVENT,
+                &TestEvent {
+                    run_id,
+                    test_id: test_id.to_owned(),
+                    state,
+                    duration_ms,
+                    message,
+                },
+            );
+        };
     for test in &tests {
         report(&test.id, TestState::Queued, None, None);
     }
-    let mut summary = TestRunSummary { run_id, passed: 0, failed: 0, skipped: 0, errored: 0, duration_ms: 0, cancelled: false };
+    let mut summary = TestRunSummary {
+        run_id,
+        passed: 0,
+        failed: 0,
+        skipped: 0,
+        errored: 0,
+        duration_ms: 0,
+        cancelled: false,
+    };
     let scratch = tempfile::tempdir().ok();
-    let scratch_path = scratch.as_ref().map_or_else(std::env::temp_dir, |dir| dir.path().to_path_buf());
+    let scratch_path = scratch
+        .as_ref()
+        .map_or_else(std::env::temp_dir, |dir| dir.path().to_path_buf());
 
     for batch in batches(env, &tests, &scratch_path) {
-        let mut finish = |test_id: &str, state: TestState, duration_ms: Option<u64>, message: Option<String>| {
-            match state {
-                TestState::Passed => summary.passed += 1,
-                TestState::Failed => summary.failed += 1,
-                TestState::Skipped => summary.skipped += 1,
-                TestState::Errored => summary.errored += 1,
-                TestState::Queued | TestState::Running => {}
-            }
-            report(test_id, state, duration_ms, message);
-        };
+        let mut finish =
+            |test_id: &str, state: TestState, duration_ms: Option<u64>, message: Option<String>| {
+                match state {
+                    TestState::Passed => summary.passed += 1,
+                    TestState::Failed => summary.failed += 1,
+                    TestState::Skipped => summary.skipped += 1,
+                    TestState::Errored => summary.errored += 1,
+                    TestState::Queued | TestState::Running => {}
+                }
+                report(test_id, state, duration_ms, message);
+            };
         if cancel.flag.load(Ordering::Acquire) {
             for (test_id, _) in &batch.tests {
                 finish(test_id, TestState::Skipped, None, None);
@@ -553,7 +743,10 @@ fn execute(env: Env<'_>, run_id: u32, tests: Vec<TestNode>, events: &dyn EventSi
         };
         let cancelled = cancel.flag.load(Ordering::Acquire);
         for (test_id, names) in &batch.tests {
-            let matching: Vec<&Case> = cases.iter().filter(|case| case_matches(case, names, batch.kind)).collect();
+            let matching: Vec<&Case> = cases
+                .iter()
+                .filter(|case| case_matches(case, names, batch.kind))
+                .collect();
             if matching.is_empty() {
                 // Nothing was reported for this test.
                 let (state, message) = if cancelled {
@@ -561,10 +754,16 @@ fn execute(env: Env<'_>, run_id: u32, tests: Vec<TestNode>, events: &dyn EventSi
                 } else if batch.kind == BatchKind::ExitCode {
                     match exit_code {
                         Some(0) => (TestState::Passed, None),
-                        _ => (TestState::Failed, Some("The test run failed; see the output for details.".to_owned())),
+                        _ => (
+                            TestState::Failed,
+                            Some("The test run failed; see the output for details.".to_owned()),
+                        ),
                     }
                 } else if exit_code == Some(0) {
-                    (TestState::Skipped, Some("The runner did not report this test.".to_owned()))
+                    (
+                        TestState::Skipped,
+                        Some("The runner did not report this test.".to_owned()),
+                    )
                 } else {
                     (TestState::Errored, Some(util::cap_tail(&output, 4000)))
                 };
@@ -572,12 +771,20 @@ fn execute(env: Env<'_>, run_id: u32, tests: Vec<TestNode>, events: &dyn EventSi
                 continue;
             }
             // A parametrised test is one node with several cases.
-            let worst = [TestState::Errored, TestState::Failed, TestState::Passed, TestState::Skipped]
-                .into_iter()
-                .find(|state| matching.iter().any(|case| case.state == *state))
-                .unwrap_or(TestState::Passed);
+            let worst = [
+                TestState::Errored,
+                TestState::Failed,
+                TestState::Passed,
+                TestState::Skipped,
+            ]
+            .into_iter()
+            .find(|state| matching.iter().any(|case| case.state == *state))
+            .unwrap_or(TestState::Passed);
             let duration: u64 = matching.iter().filter_map(|case| case.duration_ms).sum();
-            let message = matching.iter().find(|case| case.state == worst).and_then(|case| case.message.clone());
+            let message = matching
+                .iter()
+                .find(|case| case.state == worst)
+                .and_then(|case| case.message.clone());
             finish(test_id, worst, (duration > 0).then_some(duration), message);
         }
     }
@@ -588,8 +795,12 @@ fn execute(env: Env<'_>, run_id: u32, tests: Vec<TestNode>, events: &dyn EventSi
 
 /// Whether a reported case is the test identified by `names`.
 fn case_matches(case: &Case, names: &[String], kind: BatchKind) -> bool {
-    let Some(wanted) = names.last() else { return false };
-    let Some(reported) = case.names.last() else { return false };
+    let Some(wanted) = names.last() else {
+        return false;
+    };
+    let Some(reported) = case.names.last() else {
+        return false;
+    };
     match kind {
         BatchKind::Cargo => {
             let full = names.join("::");
@@ -604,28 +815,54 @@ fn case_matches(case: &Case, names: &[String], kind: BatchKind) -> bool {
             }
             // Module and classes must agree where the report has them.
             let context = case.names[..case.names.len() - 1].join(".");
-            names[..names.len() - 1].iter().all(|part| context.is_empty() || context.split('.').any(|piece| piece == part))
+            names[..names.len() - 1]
+                .iter()
+                .all(|part| context.is_empty() || context.split('.').any(|piece| piece == part))
         }
         BatchKind::JsJunit | BatchKind::ExitCode => {
             let joined = names.join(" > ");
             let context = case.names[..case.names.len() - 1].join(" ");
             *reported == joined
                 || reported.ends_with(&format!(" > {wanted}"))
-                || reported.ends_with(&format!(" {wanted}")) && names.len() > 1 && reported.contains(names[names.len() - 2].as_str())
-                || (reported == wanted && names[..names.len() - 1].last().is_none_or(|parent| context.is_empty() || context.contains(parent.as_str())))
+                || reported.ends_with(&format!(" {wanted}"))
+                    && names.len() > 1
+                    && reported.contains(names[names.len() - 2].as_str())
+                || (reported == wanted
+                    && names[..names.len() - 1].last().is_none_or(|parent| {
+                        context.is_empty() || context.contains(parent.as_str())
+                    }))
         }
     }
 }
 
 /// Run one batch to completion, forwarding its output as it arrives.
-fn run_batch(batch: &Batch, run_id: u32, events: &dyn EventSink, cancel: &Cancel) -> (String, Option<i32>) {
+fn run_batch(
+    batch: &Batch,
+    run_id: u32,
+    events: &dyn EventSink,
+    cancel: &Cancel,
+) -> (String, Option<i32>) {
     let mut command = quark_proc::command(&batch.program);
-    command.args(&batch.args).current_dir(&batch.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    command.env("CARGO_TERM_COLOR", "never").env("NO_COLOR", "1").env("PYTHONUNBUFFERED", "1");
+    command
+        .args(&batch.args)
+        .current_dir(&batch.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+        .env("CARGO_TERM_COLOR", "never")
+        .env("NO_COLOR", "1")
+        .env("PYTHONUNBUFFERED", "1");
     events::emit(
         events,
         events::TEST_OUTPUT,
-        &TestOutput { run_id, text: format!("$ {}\n", crate::spec::command_line(&batch.program, &batch.args)) },
+        &TestOutput {
+            run_id,
+            text: format!(
+                "$ {}\n",
+                crate::spec::command_line(&batch.program, &batch.args)
+            ),
+        },
     );
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -640,8 +877,14 @@ fn run_batch(batch: &Batch, run_id: u32, events: &dyn EventSink, cancel: &Cancel
             readers.push(std::thread::spawn(move || {
                 let mut reader = BufReader::new(stream);
                 let mut line = Vec::new();
-                while reader.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
-                    if tx.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+                while reader
+                    .read_until(b'\n', &mut line)
+                    .is_ok_and(|read| read > 0)
+                {
+                    if tx
+                        .send(String::from_utf8_lossy(&line).into_owned())
+                        .is_err()
+                    {
                         break;
                     }
                     line.clear();
@@ -649,13 +892,30 @@ fn run_batch(batch: &Batch, run_id: u32, events: &dyn EventSink, cancel: &Cancel
             }));
         }
     };
-    pipe(child.stdout.take().map(|stream| Box::new(stream) as Box<dyn Read + Send>));
-    pipe(child.stderr.take().map(|stream| Box::new(stream) as Box<dyn Read + Send>));
+    pipe(
+        child
+            .stdout
+            .take()
+            .map(|stream| Box::new(stream) as Box<dyn Read + Send>),
+    );
+    pipe(
+        child
+            .stderr
+            .take()
+            .map(|stream| Box::new(stream) as Box<dyn Read + Send>),
+    );
     drop(tx);
     let mut output = String::new();
     for line in rx {
         let clean = util::strip_ansi(&line).into_owned();
-        events::emit(events, events::TEST_OUTPUT, &TestOutput { run_id, text: clean.clone() });
+        events::emit(
+            events,
+            events::TEST_OUTPUT,
+            &TestOutput {
+                run_id,
+                text: clean.clone(),
+            },
+        );
         output.push_str(&clean);
     }
     for reader in readers {
@@ -676,7 +936,10 @@ fn parse_libtest(output: &str) -> Vec<Case> {
             if let Some((name, text)) = failure.take() {
                 messages.insert(name, text);
             }
-            if let Some(name) = rest.strip_suffix(" stdout ----").or_else(|| rest.strip_suffix(" stderr ----")) {
+            if let Some(name) = rest
+                .strip_suffix(" stdout ----")
+                .or_else(|| rest.strip_suffix(" stderr ----"))
+            {
                 failure = Some((name.to_owned(), String::new()));
             }
             continue;
@@ -691,8 +954,12 @@ fn parse_libtest(output: &str) -> Vec<Case> {
                 continue;
             }
         }
-        let Some(rest) = line.strip_prefix("test ") else { continue };
-        let Some((name, status)) = rest.rsplit_once(" ... ") else { continue };
+        let Some(rest) = line.strip_prefix("test ") else {
+            continue;
+        };
+        let Some((name, status)) = rest.rsplit_once(" ... ") else {
+            continue;
+        };
         let name = name.split(" - ").next().unwrap_or(name).trim();
         let state = match status.trim() {
             "ok" => TestState::Passed,
@@ -701,14 +968,21 @@ fn parse_libtest(output: &str) -> Vec<Case> {
             status if status.starts_with("bench") => TestState::Passed,
             _ => continue,
         };
-        cases.push(Case { names: name.split("::").map(str::to_owned).collect(), state, duration_ms: None, message: None });
+        cases.push(Case {
+            names: name.split("::").map(str::to_owned).collect(),
+            state,
+            duration_ms: None,
+            message: None,
+        });
     }
     if let Some((name, text)) = failure {
         messages.insert(name, text);
     }
     for case in &mut cases {
         if case.state == TestState::Failed {
-            case.message = messages.get(&case.names.join("::")).map(|text| text.trim_end().to_owned());
+            case.message = messages
+                .get(&case.names.join("::"))
+                .map(|text| text.trim_end().to_owned());
         }
     }
     cases
@@ -719,8 +993,12 @@ fn parse_unittest(output: &str) -> Vec<Case> {
     let mut cases = Vec::new();
     for line in output.lines() {
         // test_name (package.module.Class.test_name) ... ok
-        let Some((head, status)) = line.rsplit_once(" ... ") else { continue };
-        let Some((name, context)) = head.split_once(" (") else { continue };
+        let Some((head, status)) = line.rsplit_once(" ... ") else {
+            continue;
+        };
+        let Some((name, context)) = head.split_once(" (") else {
+            continue;
+        };
         let context = context.trim_end_matches(')');
         let state = match status.trim() {
             "ok" | "expected failure" => TestState::Passed,
@@ -733,18 +1011,29 @@ fn parse_unittest(output: &str) -> Vec<Case> {
         if names.last().map(String::as_str) != Some(name.trim()) {
             names.push(name.trim().to_owned());
         }
-        cases.push(Case { names, state, duration_ms: None, message: None });
+        cases.push(Case {
+            names,
+            state,
+            duration_ms: None,
+            message: None,
+        });
     }
     // Failure reports follow, one block per failed test:
     // "FAIL: test_name (context)" … up to a line of dashes or equals signs.
     let mut current: Option<(String, String)> = None;
     let mut reports: Vec<(String, String)> = Vec::new();
     for line in output.lines() {
-        if let Some(rest) = line.strip_prefix("FAIL: ").or_else(|| line.strip_prefix("ERROR: ")) {
+        if let Some(rest) = line
+            .strip_prefix("FAIL: ")
+            .or_else(|| line.strip_prefix("ERROR: "))
+        {
             if let Some(done) = current.take() {
                 reports.push(done);
             }
-            current = Some((rest.split(" (").next().unwrap_or(rest).to_owned(), String::new()));
+            current = Some((
+                rest.split(" (").next().unwrap_or(rest).to_owned(),
+                String::new(),
+            ));
         } else if let Some((_, text)) = current.as_mut() {
             if line.starts_with("======") || line.starts_with("Ran ") {
                 reports.extend(current.take());
@@ -774,7 +1063,12 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 }
 
 fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#10;", "\n").replace("&amp;", "&")
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#10;", "\n")
+        .replace("&amp;", "&")
 }
 
 /// Results from a JUnit XML report (pytest, bun, vitest, node).
@@ -783,32 +1077,49 @@ fn parse_junit(xml: &str) -> Vec<Case> {
     let mut rest = xml;
     while let Some(start) = rest.find("<testcase") {
         let after = &rest[start..];
-        let Some(tag_end) = after.find('>') else { break };
+        let Some(tag_end) = after.find('>') else {
+            break;
+        };
         let tag = &after[..=tag_end];
         let self_closing = tag.ends_with("/>");
-        let body_end = if self_closing { tag_end + 1 } else { after.find("</testcase>").unwrap_or(after.len()) };
-        let body = if self_closing { "" } else { &after[tag_end + 1..body_end] };
+        let body_end = if self_closing {
+            tag_end + 1
+        } else {
+            after.find("</testcase>").unwrap_or(after.len())
+        };
+        let body = if self_closing {
+            ""
+        } else {
+            &after[tag_end + 1..body_end]
+        };
 
         let name = attribute(tag, "name").unwrap_or_default();
-        let mut names: Vec<String> =
-            attribute(tag, "classname").filter(|class| !class.is_empty()).map(|class| vec![class]).unwrap_or_default();
+        let mut names: Vec<String> = attribute(tag, "classname")
+            .filter(|class| !class.is_empty())
+            .map(|class| vec![class])
+            .unwrap_or_default();
         names.push(name);
-        let duration_ms = attribute(tag, "time").and_then(|time| time.parse::<f64>().ok()).map(|seconds| (seconds * 1000.0) as u64);
+        let duration_ms = attribute(tag, "time")
+            .and_then(|time| time.parse::<f64>().ok())
+            .map(|seconds| (seconds * 1000.0) as u64);
         let detail = |element: &str| -> Option<String> {
             let at = body.find(&format!("<{element}"))?;
             let element_tag_end = at + body[at..].find('>')?;
             let element_tag = &body[at..=element_tag_end];
             let mut text = attribute(element_tag, "message").unwrap_or_default();
-            if !element_tag.ends_with("/>") {
-                if let Some(close) = body[element_tag_end..].find(&format!("</{element}>")) {
-                    let inner = body[element_tag_end + 1..element_tag_end + close].trim();
-                    let inner = inner.strip_prefix("<![CDATA[").and_then(|inner| inner.strip_suffix("]]>")).unwrap_or(inner);
-                    if !inner.is_empty() {
-                        if !text.is_empty() {
-                            text.push('\n');
-                        }
-                        text.push_str(&unescape(inner));
+            if !element_tag.ends_with("/>")
+                && let Some(close) = body[element_tag_end..].find(&format!("</{element}>"))
+            {
+                let inner = body[element_tag_end + 1..element_tag_end + close].trim();
+                let inner = inner
+                    .strip_prefix("<![CDATA[")
+                    .and_then(|inner| inner.strip_suffix("]]>"))
+                    .unwrap_or(inner);
+                if !inner.is_empty() {
+                    if !text.is_empty() {
+                        text.push('\n');
                     }
+                    text.push_str(&unescape(inner));
                 }
             }
             Some(text)
@@ -818,11 +1129,19 @@ fn parse_junit(xml: &str) -> Vec<Case> {
         } else if let Some(text) = detail("error") {
             (TestState::Errored, Some(text))
         } else if let Some(text) = detail("skipped") {
-            (TestState::Skipped, Some(text).filter(|text| !text.is_empty()))
+            (
+                TestState::Skipped,
+                Some(text).filter(|text| !text.is_empty()),
+            )
         } else {
             (TestState::Passed, None)
         };
-        cases.push(Case { names, state, duration_ms, message });
+        cases.push(Case {
+            names,
+            state,
+            duration_ms,
+            message,
+        });
         rest = &after[body_end.max(1)..];
     }
     cases
@@ -847,10 +1166,23 @@ mod tests {
         assert_eq!(cases[2].state, TestState::Skipped);
         assert_eq!(cases[3].names, ["tests", "boom"]);
         let names = |path: &str| path.split("::").map(str::to_owned).collect::<Vec<_>>();
-        assert!(case_matches(&cases[0], &names("tests::adds"), BatchKind::Cargo));
-        assert!(!case_matches(&cases[0], &names("tests::add"), BatchKind::Cargo));
+        assert!(case_matches(
+            &cases[0],
+            &names("tests::adds"),
+            BatchKind::Cargo
+        ));
+        assert!(!case_matches(
+            &cases[0],
+            &names("tests::add"),
+            BatchKind::Cargo
+        ));
         // A case of a parametrised test belongs to the test.
-        let case = Case { names: names("tests::adds::case_1"), state: TestState::Passed, duration_ms: None, message: None };
+        let case = Case {
+            names: names("tests::adds::case_1"),
+            state: TestState::Passed,
+            duration_ms: None,
+            message: None,
+        };
         assert!(case_matches(&case, &names("tests::adds"), BatchKind::Cargo));
     }
 
@@ -864,26 +1196,85 @@ mod tests {
 <testcase classname="tests.test_math" name="test_err"><error message="boom"/></testcase>
 </testsuite></testsuites>"#;
         let cases = parse_junit(xml);
-        assert_eq!(cases.iter().map(|case| case.state).collect::<Vec<_>>(), [TestState::Passed, TestState::Failed, TestState::Skipped, TestState::Errored]);
+        assert_eq!(
+            cases.iter().map(|case| case.state).collect::<Vec<_>>(),
+            [
+                TestState::Passed,
+                TestState::Failed,
+                TestState::Skipped,
+                TestState::Errored
+            ]
+        );
         assert_eq!(cases[0].duration_ms, Some(2));
-        assert!(cases[1].message.as_ref().unwrap().contains(">   assert 3 == 4"));
-        let names = |list: &[&str]| list.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>();
-        assert!(case_matches(&cases[0], &names(&["test_math", "TestMath", "test_mul"]), BatchKind::Pytest));
-        assert!(!case_matches(&cases[0], &names(&["test_other", "TestMath", "test_mul"]), BatchKind::Pytest));
-        assert!(case_matches(&cases[1], &names(&["test_math", "test_add"]), BatchKind::Pytest), "parametrised");
+        assert!(
+            cases[1]
+                .message
+                .as_ref()
+                .unwrap()
+                .contains(">   assert 3 == 4")
+        );
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|part| (*part).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(case_matches(
+            &cases[0],
+            &names(&["test_math", "TestMath", "test_mul"]),
+            BatchKind::Pytest
+        ));
+        assert!(!case_matches(
+            &cases[0],
+            &names(&["test_other", "TestMath", "test_mul"]),
+            BatchKind::Pytest
+        ));
+        assert!(
+            case_matches(
+                &cases[1],
+                &names(&["test_math", "test_add"]),
+                BatchKind::Pytest
+            ),
+            "parametrised"
+        );
         // JavaScript runners name cases in several ways.
-        let case = |classname: &str, name: &str| Case { names: vec![classname.to_owned(), name.to_owned()], state: TestState::Passed, duration_ms: None, message: None };
-        assert!(case_matches(&case("math", "adds"), &names(&["math", "adds"]), BatchKind::JsJunit));
-        assert!(case_matches(&case("src/a.test.ts", "math > adds"), &names(&["math", "adds"]), BatchKind::JsJunit));
-        assert!(!case_matches(&case("other", "adds"), &names(&["math", "adds"]), BatchKind::JsJunit));
+        let case = |classname: &str, name: &str| Case {
+            names: vec![classname.to_owned(), name.to_owned()],
+            state: TestState::Passed,
+            duration_ms: None,
+            message: None,
+        };
+        assert!(case_matches(
+            &case("math", "adds"),
+            &names(&["math", "adds"]),
+            BatchKind::JsJunit
+        ));
+        assert!(case_matches(
+            &case("src/a.test.ts", "math > adds"),
+            &names(&["math", "adds"]),
+            BatchKind::JsJunit
+        ));
+        assert!(!case_matches(
+            &case("other", "adds"),
+            &names(&["math", "adds"]),
+            BatchKind::JsJunit
+        ));
     }
 
     #[test]
     fn unittest_output_is_understood() {
         let output = "test_mul (test_math.TestMath.test_mul) ... ok\ntest_div (test_math.TestMath.test_div) ... FAIL\ntest_old (test_math.TestMath) ... skipped 'later'\n\n======================================================================\nFAIL: test_div (test_math.TestMath.test_div)\n----------------------------------------------------------------------\nTraceback (most recent call last):\nAssertionError: 1 != 2\n\n----------------------------------------------------------------------\nRan 3 tests in 0.001s\n";
         let cases = parse_unittest(output);
-        assert_eq!(cases.iter().map(|case| case.state).collect::<Vec<_>>(), [TestState::Passed, TestState::Failed, TestState::Skipped]);
-        assert!(cases[1].message.as_ref().unwrap().contains("AssertionError: 1 != 2"));
+        assert_eq!(
+            cases.iter().map(|case| case.state).collect::<Vec<_>>(),
+            [TestState::Passed, TestState::Failed, TestState::Skipped]
+        );
+        assert!(
+            cases[1]
+                .message
+                .as_ref()
+                .unwrap()
+                .contains("AssertionError: 1 != 2")
+        );
         assert_eq!(cases[2].names.last().map(String::as_str), Some("test_old"));
     }
 
@@ -916,8 +1307,15 @@ mod tests {
         let file = &tree[0].children[0];
         assert_eq!(file.label, "src/lib.rs");
         let suite = &file.children[0];
-        assert_eq!((suite.label.as_str(), suite.kind), ("tests", TestNodeKind::Suite));
-        let labels: Vec<&str> = suite.children.iter().map(|test| test.label.as_str()).collect();
+        assert_eq!(
+            (suite.label.as_str(), suite.kind),
+            ("tests", TestNodeKind::Suite)
+        );
+        let labels: Vec<&str> = suite
+            .children
+            .iter()
+            .map(|test| test.label.as_str())
+            .collect();
         assert_eq!(labels, ["adds", "breaks", "later"]);
 
         let (tx, rx) = mpsc::channel();
@@ -925,7 +1323,9 @@ mod tests {
         let run_id = runner.run(&ctx, &tree, &[]).unwrap();
         let mut states: HashMap<String, (TestState, Option<String>)> = HashMap::new();
         let summary = loop {
-            let (event, payload) = rx.recv_timeout(Duration::from_secs(300)).expect("the run reports");
+            let (event, payload) = rx
+                .recv_timeout(Duration::from_secs(300))
+                .expect("the run reports");
             match event.as_str() {
                 events::TEST_EVENT => {
                     let event: TestEvent = serde_json::from_value(payload).unwrap();
@@ -933,11 +1333,22 @@ mod tests {
                     let label = event.test_id.rsplit("::").next().unwrap().to_owned();
                     states.insert(label, (event.state, event.message));
                 }
-                events::TEST_RUN_FINISHED => break serde_json::from_value::<TestRunSummary>(payload).unwrap(),
+                events::TEST_RUN_FINISHED => {
+                    break serde_json::from_value::<TestRunSummary>(payload).unwrap();
+                }
                 _ => {}
             }
         };
-        assert_eq!((summary.passed, summary.failed, summary.skipped, summary.errored), (1, 1, 1, 0), "{states:?}");
+        assert_eq!(
+            (
+                summary.passed,
+                summary.failed,
+                summary.skipped,
+                summary.errored
+            ),
+            (1, 1, 1, 0),
+            "{states:?}"
+        );
         assert_eq!(states["adds"].0, TestState::Passed);
         assert_eq!(states["breaks"].0, TestState::Failed);
         assert!(states["breaks"].1.as_ref().unwrap().contains("arithmetic"));
@@ -947,7 +1358,9 @@ mod tests {
         let only = suite.children[0].id.clone();
         runner.run(&ctx, &tree, &[only]).unwrap();
         let summary = loop {
-            let (event, payload) = rx.recv_timeout(Duration::from_secs(300)).expect("the run reports");
+            let (event, payload) = rx
+                .recv_timeout(Duration::from_secs(300))
+                .expect("the run reports");
             if event == events::TEST_RUN_FINISHED {
                 break serde_json::from_value::<TestRunSummary>(payload).unwrap();
             }

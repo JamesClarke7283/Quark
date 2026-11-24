@@ -583,14 +583,6 @@ impl Editor {
         self.set_offsets(list, self.primary);
     }
 
-    /// Carries selections given in old offsets through a batch of edits:
-    /// every selection keeps covering the text it covered, carets follow the
-    /// text behind them.
-    fn carry(&mut self, old: &[(usize, usize)], mapper: &Mapper) {
-        let places: Vec<Place> = old.iter().map(|&(a, h)| Place::span(a, h)).collect();
-        self.place(&places, mapper);
-    }
-
     /// Applies `edits` as one undo step and places the cursors.
     fn edit(&mut self, edits: Vec<Edit>, places: &[Place], group: Group) -> Vec<DocChange> {
         let mut tx = self.begin();

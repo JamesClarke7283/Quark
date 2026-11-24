@@ -163,11 +163,6 @@ impl IgnoreRules {
         }
     }
 
-    /// The workspace root the rules belong to.
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// Forget everything read so far, so that edited ignore files, a new
     /// `.git` directory and the like take effect.
     pub(crate) fn reload(&self) {
@@ -364,10 +359,7 @@ mod tests {
             .filter_map(|entry| crate::util::rel_slash(root, entry.path()))
             .collect();
         seen.sort();
-        assert_eq!(
-            seen,
-            [".config/settings.txt", ".gitignore", "src/main.txt"]
-        );
+        assert_eq!(seen, [".config/settings.txt", ".gitignore", "src/main.txt"]);
     }
 
     #[test]

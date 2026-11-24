@@ -23,7 +23,10 @@ impl Editor {
                 edits.push(Edit::delete(start, self.buf.line_start(last + 1)));
             } else if first > 0 {
                 // The block reaches the end: take the line break before it.
-                edits.push(Edit::delete(self.buf.line_end(first - 1), self.buf.line_end(last)));
+                edits.push(Edit::delete(
+                    self.buf.line_end(first - 1),
+                    self.buf.line_end(last),
+                ));
             } else {
                 edits.push(Edit::delete(0, self.buf.len_chars()));
             }
@@ -55,20 +58,36 @@ impl Editor {
             let block = self.buf.string(block_start, block_end);
             let (neighbour, region_start, region_end, shift) = if down {
                 let (start, end) = self.buf.line_bounds(last + 1);
-                (self.buf.string(start, end), block_start, end, (end - start + 1) as isize)
+                (
+                    self.buf.string(start, end),
+                    block_start,
+                    end,
+                    (end - start + 1) as isize,
+                )
             } else {
                 let (start, end) = self.buf.line_bounds(first - 1);
-                (self.buf.string(start, end), start, block_end, -((end - start + 1) as isize))
+                (
+                    self.buf.string(start, end),
+                    start,
+                    block_end,
+                    -((end - start + 1) as isize),
+                )
             };
-            let text = if down { format!("{neighbour}\n{block}") } else { format!("{block}\n{neighbour}") };
+            let text = if down {
+                format!("{neighbour}\n{block}")
+            } else {
+                format!("{block}\n{neighbour}")
+            };
             edits.push(Edit::new(region_start, region_end, text));
             // The cursors travel with their lines.
             for (index, &sel) in self.selections.iter().enumerate() {
                 let (sel_first, sel_last) = self.touched_lines(sel);
                 if sel_first >= first && sel_last <= last {
                     let (anchor, head) = offsets[index];
-                    offsets[index] =
-                        ((anchor as isize + shift).max(0) as usize, (head as isize + shift).max(0) as usize);
+                    offsets[index] = (
+                        (anchor as isize + shift).max(0) as usize,
+                        (head as isize + shift).max(0) as usize,
+                    );
                 }
             }
         }
@@ -155,7 +174,11 @@ impl Editor {
     /// Sort the lines of every multi-line selection; without one, the whole
     /// document.
     pub(super) fn sort_lines(&mut self) -> Vec<DocChange> {
-        let mut blocks: Vec<(usize, usize)> = self.line_blocks(true).into_iter().filter(|(first, last)| last > first).collect();
+        let mut blocks: Vec<(usize, usize)> = self
+            .line_blocks(true)
+            .into_iter()
+            .filter(|(first, last)| last > first)
+            .collect();
         if blocks.is_empty() {
             blocks.push((0, self.buf.last_line()));
         }
@@ -166,7 +189,11 @@ impl Editor {
             let end = self.buf.line_end(last);
             let text = self.buf.string(start, end);
             let mut lines: Vec<&str> = text.split('\n').collect();
-            lines.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+            lines.sort_by(|a, b| {
+                a.to_lowercase()
+                    .cmp(&b.to_lowercase())
+                    .then_with(|| a.cmp(b))
+            });
             edits.push(Edit::new(start, end, lines.join("\n")));
             selected.push((start, end));
         }
@@ -191,7 +218,10 @@ impl Editor {
                 edits.push(Edit::delete(start + kept, end));
             }
         }
-        let places: Vec<Place> = old.iter().map(|&(anchor, head)| Place::span(anchor, head)).collect();
+        let places: Vec<Place> = old
+            .iter()
+            .map(|&(anchor, head)| Place::span(anchor, head))
+            .collect();
         self.edit(edits, &places, Group::Alone)
     }
 
@@ -219,7 +249,10 @@ impl Editor {
             if let Some(&line) = lines.first() {
                 edits.push(Edit::insert(self.buf.line_end(line), format!("{marker} ")));
             }
-        } else if content.iter().all(|(_, text)| text.trim_start().starts_with(marker)) {
+        } else if content
+            .iter()
+            .all(|(_, text)| text.trim_start().starts_with(marker))
+        {
             for (line, text) in &content {
                 let indent = indentation_of(text).chars().count();
                 let start = self.buf.line_start(*line) + indent;
@@ -229,17 +262,30 @@ impl Editor {
             }
         } else {
             // All markers line up at the shallowest indentation.
-            let shallowest = content.iter().map(|(_, text)| visual_width(indentation_of(text), tab)).min().unwrap_or(0);
+            let shallowest = content
+                .iter()
+                .map(|(_, text)| visual_width(indentation_of(text), tab))
+                .min()
+                .unwrap_or(0);
             for (line, text) in &content {
                 let column = crate::layout::col_at_visual(text, shallowest, tab) as usize;
-                edits.push(Edit::insert(self.buf.line_start(*line) + column, format!("{marker} ")));
+                edits.push(Edit::insert(
+                    self.buf.line_start(*line) + column,
+                    format!("{marker} "),
+                ));
             }
         }
         // A selection keeps covering its lines, markers included; a caret
         // stays behind the text it was behind.
         let places: Vec<Place> = old
             .iter()
-            .map(|&(anchor, head)| if anchor == head { Place::after(head) } else { Place::growing(anchor, head) })
+            .map(|&(anchor, head)| {
+                if anchor == head {
+                    Place::after(head)
+                } else {
+                    Place::growing(anchor, head)
+                }
+            })
             .collect();
         self.edit(edits, &places, Group::Alone)
     }
@@ -266,7 +312,9 @@ impl Editor {
                 }
             }
             let text = self.buf.string(start, end);
-            let inner = text.strip_prefix(open).and_then(|rest| rest.strip_suffix(close));
+            let inner = text
+                .strip_prefix(open)
+                .and_then(|rest| rest.strip_suffix(close));
             if let Some(inner) = inner.filter(|_| text.chars().count() >= open_len + close_len) {
                 let lead = usize::from(inner.starts_with(' '));
                 let trail = usize::from(inner.ends_with(' ') && inner.len() > 1);
@@ -277,7 +325,11 @@ impl Editor {
                 edits.push(Edit::insert(end, format!(" {close}")));
             }
             let (anchor, head) = (self.buf.offset(sel.anchor), self.buf.offset(sel.head));
-            places.push(if was_empty { Place::after(head) } else { Place::span(anchor, head) });
+            places.push(if was_empty {
+                Place::after(head)
+            } else {
+                Place::span(anchor, head)
+            });
         }
         self.edit(edits, &places, Group::Alone)
     }

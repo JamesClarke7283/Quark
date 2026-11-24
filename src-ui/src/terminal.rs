@@ -26,7 +26,11 @@ pub enum TermKind {
     /// An interactive shell in the Terminal panel.
     Shell,
     /// The output of a build or run task, in the Run log.
-    Task { run_id: u32, label: String, command: String },
+    Task {
+        run_id: u32,
+        label: String,
+        command: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,7 +69,10 @@ pub fn use_terms() -> Terms {
 }
 
 fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
-    (NonZeroU16::new(rows.max(2)).unwrap_or(NonZeroU16::MIN), NonZeroU16::new(cols.max(2)).unwrap_or(NonZeroU16::MIN))
+    (
+        NonZeroU16::new(rows.max(2)).unwrap_or(NonZeroU16::MIN),
+        NonZeroU16::new(cols.max(2)).unwrap_or(NonZeroU16::MIN),
+    )
 }
 
 impl Terms {
@@ -81,7 +88,11 @@ impl Terms {
         provide_context(terms);
 
         ipc::on::<TermData>(events::TERM_DATA, move |data| {
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.base64.as_bytes()) else { return };
+            let Ok(bytes) =
+                base64::engine::general_purpose::STANDARD.decode(data.base64.as_bytes())
+            else {
+                return;
+            };
             terms.with_screen(data.id, |screen| {
                 // New output brings the view back to the bottom.
                 screen.parser.screen_mut().set_scrollback(0);
@@ -100,22 +111,29 @@ impl Terms {
             let meta = TermMeta {
                 id: run.term_id,
                 title: run.task.label.clone(),
-                kind: TermKind::Task { run_id: run.run_id, label: run.task.label.clone(), command: run.task.detail.clone() },
+                kind: TermKind::Task {
+                    run_id: run.run_id,
+                    label: run.task.label.clone(),
+                    command: run.task.detail.clone(),
+                },
                 exited: None,
                 duration_ms: None,
             };
             terms.list.update(|list| {
                 list.retain(|existing| existing.id != meta.id);
                 // Keep the last few runs.
-                let tasks: Vec<TermId> =
-                    list.iter().filter(|meta| matches!(meta.kind, TermKind::Task { .. })).map(|meta| meta.id).collect();
-                if tasks.len() >= 8 {
-                    if let Some(oldest) = tasks.first().copied() {
-                        list.retain(|existing| existing.id != oldest);
-                        terms.screens.update_value(|screens| {
-                            screens.remove(&oldest);
-                        });
-                    }
+                let tasks: Vec<TermId> = list
+                    .iter()
+                    .filter(|meta| matches!(meta.kind, TermKind::Task { .. }))
+                    .map(|meta| meta.id)
+                    .collect();
+                if tasks.len() >= 8
+                    && let Some(oldest) = tasks.first().copied()
+                {
+                    list.retain(|existing| existing.id != oldest);
+                    terms.screens.update_value(|screens| {
+                        screens.remove(&oldest);
+                    });
                 }
                 list.push(meta);
             });
@@ -132,23 +150,33 @@ impl Terms {
 
         app.register_all([
             Command::new("terminal.new", "Terminal", "New terminal", move || {
-                terms.app.reveal_panel(quark_protocol::settings::PanelId::Terminal);
+                terms
+                    .app
+                    .reveal_panel(quark_protocol::settings::PanelId::Terminal);
                 terms.spawn_shell();
             })
             .icon("add")
             .keys("Ctrl+Shift+`"),
-            Command::new("terminal.kill", "Terminal", "Close the terminal", move || {
-                if let Some(id) = terms.active.get_untracked() {
-                    terms.kill(id);
-                }
-            })
+            Command::new(
+                "terminal.kill",
+                "Terminal",
+                "Close the terminal",
+                move || {
+                    if let Some(id) = terms.active.get_untracked() {
+                        terms.kill(id);
+                    }
+                },
+            )
             .icon("delete"),
         ]);
         terms
     }
 
     fn with_screen<R>(&self, id: TermId, f: impl FnOnce(&mut Screen) -> R) -> R {
-        let scrollback = self.app.settings.with_untracked(|settings| settings.terminal.scrollback as usize);
+        let scrollback = self
+            .app
+            .settings
+            .with_untracked(|settings| settings.terminal.scrollback as usize);
         let mut result = None;
         let mut f = Some(f);
         let owner = self.owner.get_value();
@@ -176,12 +204,22 @@ impl Terms {
     pub fn spawn_shell(&self) {
         let terms = *self;
         spawn(async move {
-            let options = TermOptions { cols: 100, rows: 24, ..TermOptions::default() };
+            let options = TermOptions {
+                cols: 100,
+                rows: 24,
+                ..TermOptions::default()
+            };
             match api::term_spawn(&options).await {
                 Ok(info) => {
                     let title = quark_ui_kit::util::file_name(&info.program).to_owned();
                     terms.list.update(|list| {
-                        list.push(TermMeta { id: info.id, title, kind: TermKind::Shell, exited: None, duration_ms: None });
+                        list.push(TermMeta {
+                            id: info.id,
+                            title,
+                            kind: TermKind::Shell,
+                            exited: None,
+                            duration_ms: None,
+                        });
                     });
                     terms.active.set(Some(info.id));
                 }
@@ -200,15 +238,23 @@ impl Terms {
             screens.remove(&id);
         });
         if terms.active.get_untracked() == Some(id) {
-            let next = terms
-                .list
-                .with_untracked(|list| list.iter().rev().find(|meta| meta.kind == TermKind::Shell).map(|meta| meta.id));
+            let next = terms.list.with_untracked(|list| {
+                list.iter()
+                    .rev()
+                    .find(|meta| meta.kind == TermKind::Shell)
+                    .map(|meta| meta.id)
+            });
             terms.active.set(next);
         }
     }
 
     fn shells(&self) -> Vec<TermMeta> {
-        self.list.with(|list| list.iter().filter(|meta| meta.kind == TermKind::Shell).cloned().collect())
+        self.list.with(|list| {
+            list.iter()
+                .filter(|meta| meta.kind == TermKind::Shell)
+                .cloned()
+                .collect()
+        })
     }
 }
 
@@ -286,7 +332,12 @@ impl Style {
                 vt100::Color::Rgb(r, g, b) => _ = write!(styles, "{property}:rgb({r} {g} {b});"),
             }
         }
-        for (on, class) in [(self.bold, "t-b "), (self.dim, "t-d "), (self.italic, "t-i "), (self.underline, "t-u ")] {
+        for (on, class) in [
+            (self.bold, "t-b "),
+            (self.dim, "t-d "),
+            (self.italic, "t-i "),
+            (self.underline, "t-u "),
+        ] {
             if on {
                 classes.push_str(class);
             }
@@ -313,11 +364,17 @@ fn screen_html(screen: &vt100::Screen) -> String {
         // Cells after the last one with content or colour are not drawn.
         let last = (0..cols)
             .rev()
-            .find(|col| screen.cell(row, *col).is_some_and(|cell| cell.has_contents() || !Style::of(cell).is_plain()))
+            .find(|col| {
+                screen
+                    .cell(row, *col)
+                    .is_some_and(|cell| cell.has_contents() || !Style::of(cell).is_plain())
+            })
             .map_or(0, |col| col + 1);
         let mut current: Option<Style> = None;
         for col in 0..last {
-            let Some(cell) = screen.cell(row, col) else { continue };
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
             if cell.is_wide_continuation() {
                 continue;
             }
@@ -340,7 +397,11 @@ fn screen_html(screen: &vt100::Screen) -> String {
                 _ if text.len() == 1 => out.push_str(text),
                 _ => {
                     // Anything the font may not draw one cell wide is boxed.
-                    let width = if cell.is_wide() { 2 } else { text.width().clamp(1, 2) };
+                    let width = if cell.is_wide() {
+                        2
+                    } else {
+                        text.width().clamp(1, 2)
+                    };
                     out.push_str("<span class=\"w\" style=\"width:");
                     _ = write!(out, "{width}ch\">");
                     quark_syntax::escape_html(text, &mut out);
@@ -407,7 +468,9 @@ fn key_bytes(event: &web_sys::KeyboardEvent, application_cursor: bool) -> Option
         "F12" => tilde(24),
         _ => {
             let mut chars = key.chars();
-            let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
             if ctrl && !alt {
                 // Ctrl+letter and friends are control characters.
                 let control = match c.to_ascii_lowercase() {
@@ -496,16 +559,14 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
     });
 
     // Showing the panel puts the keyboard in the terminal.
-    if interactive {
-        if let Some(crate::shell::PanelVisible(visible)) = use_context() {
-            Effect::new(move |_| {
-                if visible.get() {
-                    if let Some(element) = input.get() {
-                        _ = element.focus();
-                    }
-                }
-            });
-        }
+    if interactive && let Some(crate::shell::PanelVisible(visible)) = use_context() {
+        Effect::new(move |_| {
+            if visible.get()
+                && let Some(element) = input.get()
+            {
+                _ = element.focus();
+            }
+        });
     }
 
     let send = move |text: String| {
@@ -521,10 +582,19 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
     let paste = move |text: String| {
         let bracketed = terms.with_screen(id, |screen| screen.parser.screen().bracketed_paste());
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        send(if bracketed { format!("\x1b[200~{text}\x1b[201~") } else { text });
+        send(if bracketed {
+            format!("\x1b[200~{text}\x1b[201~")
+        } else {
+            text
+        });
     };
     let copy_selection = move || {
-        let selected = window().get_selection().ok().flatten().map(|selection| String::from(selection.to_string())).unwrap_or_default();
+        let selected = window()
+            .get_selection()
+            .ok()
+            .flatten()
+            .map(|selection| String::from(selection.to_string()))
+            .unwrap_or_default();
         if !selected.is_empty() {
             spawn(async move {
                 _ = api::clipboard_write(&selected).await;
@@ -568,11 +638,10 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
             on:click=move |_| {
                 // Clicking focuses the terminal unless text is being selected.
                 let selecting = window().get_selection().ok().flatten().is_some_and(|selection| !selection.is_collapsed());
-                if interactive && !selecting {
-                    if let Some(element) = input.get_untracked() {
+                if interactive && !selecting
+                    && let Some(element) = input.get_untracked() {
                         _ = element.focus();
                     }
-                }
             }
             on:wheel=move |event| {
                 let lines = (event.delta_y() / 40.0).round() as isize;
@@ -688,7 +757,10 @@ pub fn TerminalPanel() -> impl IntoView {
     let terms = use_terms();
     let has_folder_or_home = move || app.info.with(|info| info.desktop);
     // Open a first shell when the panel is first shown.
-    if terms.list.with_untracked(|list| !list.iter().any(|meta| meta.kind == TermKind::Shell)) {
+    if terms
+        .list
+        .with_untracked(|list| !list.iter().any(|meta| meta.kind == TermKind::Shell))
+    {
         terms.spawn_shell();
     }
     view! {
@@ -757,11 +829,22 @@ pub fn RunLogPanel() -> impl IntoView {
     let app = use_app();
     let terms = use_terms();
     let tasks = Memo::new(move |_| {
-        terms.list.with(|list| list.iter().filter(|meta| matches!(meta.kind, TermKind::Task { .. })).cloned().collect::<Vec<_>>())
+        terms.list.with(|list| {
+            list.iter()
+                .filter(|meta| matches!(meta.kind, TermKind::Task { .. }))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     });
     let shown = Memo::new(move |_| {
         let wanted = terms.shown_task.get();
-        tasks.with(|tasks| tasks.iter().find(|meta| Some(meta.id) == wanted).or(tasks.last()).cloned())
+        tasks.with(|tasks| {
+            tasks
+                .iter()
+                .find(|meta| Some(meta.id) == wanted)
+                .or(tasks.last())
+                .cloned()
+        })
     });
     view! {
         {move || match shown.get() {
@@ -874,7 +957,10 @@ mod tests {
     #[test]
     fn plain_text_and_empty_rows() {
         let out = html(b"hi <there>\r\n");
-        assert!(out.starts_with("<div class=\"term-row\">hi &lt;there&gt;</div>"), "{out}");
+        assert!(
+            out.starts_with("<div class=\"term-row\">hi &lt;there&gt;</div>"),
+            "{out}"
+        );
         assert_eq!(out.matches("term-row").count(), 3);
     }
 
@@ -882,8 +968,14 @@ mod tests {
     fn colours_and_attributes_become_spans() {
         let out = html(b"\x1b[1;32mok\x1b[0m \x1b[38;5;196mred\x1b[0m \x1b[48;2;1;2;3mbg\x1b[0m \x1b[7minv\x1b[0m");
         assert!(out.contains("<span class=\"fg-2 t-b\">ok</span>"), "{out}");
-        assert!(out.contains("<span style=\"color:rgb(255 0 0);\">red</span>"), "{out}");
-        assert!(out.contains("<span style=\"background:rgb(1 2 3);\">bg</span>"), "{out}");
+        assert!(
+            out.contains("<span style=\"color:rgb(255 0 0);\">red</span>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<span style=\"background:rgb(1 2 3);\">bg</span>"),
+            "{out}"
+        );
         assert!(out.contains("<span class=\"t-inv\">inv</span>"), "{out}");
     }
 

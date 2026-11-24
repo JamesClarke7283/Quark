@@ -15,9 +15,13 @@ use crate::markdown;
 /// Follow a link clicked in rendered Markdown: web addresses open in the
 /// system browser, relative paths open in the editor.
 pub fn follow_link(app: App, base_dir: &str, event: &web_sys::MouseEvent) {
-    let Some(anchor) = event_closest(event, "a[href]") else { return };
+    let Some(anchor) = event_closest(event, "a[href]") else {
+        return;
+    };
     event.prevent_default();
-    let Some(target) = anchor.get_attribute("href") else { return };
+    let Some(target) = anchor.get_attribute("href") else {
+        return;
+    };
     if target.starts_with('#') {
         return;
     }
@@ -35,25 +39,42 @@ pub fn follow_link(app: App, base_dir: &str, event: &web_sys::MouseEvent) {
 
 /// Fill in images whose source is a local path.
 pub fn load_local_images(container: &web_sys::Element, base_dir: &str) {
-    let Ok(images) = container.query_selector_all("img[data-src]") else { return };
+    let Ok(images) = container.query_selector_all("img[data-src]") else {
+        return;
+    };
     for index in 0..images.length() {
-        let Some(image) = images.item(index).and_then(|node| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(node).ok())
+        let Some(image) = images
+            .item(index)
+            .and_then(|node| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(node).ok())
         else {
             continue;
         };
-        let Some(source) = image.get_attribute("data-src") else { continue };
+        let Some(source) = image.get_attribute("data-src") else {
+            continue;
+        };
         _ = image.remove_attribute("data-src");
-        let path = if source.starts_with('/') { source } else { join_path(base_dir, &source) };
+        let path = if source.starts_with('/') {
+            source
+        } else {
+            join_path(base_dir, &source)
+        };
         spawn(async move {
             if let Ok(file) = api::fs_read_bytes(&path).await {
-                _ = image.set_attribute("src", &format!("data:{};base64,{}", file.meta.mime, file.base64));
+                _ = image.set_attribute(
+                    "src",
+                    &format!("data:{};base64,{}", file.meta.mime, file.base64),
+                );
             }
         });
     }
 }
 
 #[component]
-pub fn MarkdownPreview(path: String, handle: DocHandle, #[prop(into)] split: Signal<bool>) -> impl IntoView {
+pub fn MarkdownPreview(
+    path: String,
+    handle: DocHandle,
+    #[prop(into)] split: Signal<bool>,
+) -> impl IntoView {
     let app = use_app();
     let container = NodeRef::<html::Div>::new();
     let base_dir = StoredValue::new(parent_dir(&path).unwrap_or_default().to_owned());

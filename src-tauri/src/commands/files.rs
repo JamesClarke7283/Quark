@@ -47,7 +47,13 @@ pub fn fs_read_text(path: String) -> Result<FileText> {
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-pub fn fs_write_text(path: String, text: String, eol: Eol, encoding: String, bom: bool) -> Result<FileMeta> {
+pub fn fs_write_text(
+    path: String,
+    text: String,
+    eol: Eol,
+    encoding: String,
+    bom: bool,
+) -> Result<FileMeta> {
     fs::write_text(Path::new(&path), &text, eol, &encoding, bom)
 }
 
@@ -79,7 +85,8 @@ pub fn fs_delete(state: App<'_>, path: String) -> Result<()> {
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn fs_copy_into(from: String, to_dir: String) -> Result<String> {
-    fs::copy_into(Path::new(&from), Path::new(&to_dir)).map(|created| created.to_string_lossy().into_owned())
+    fs::copy_into(Path::new(&from), Path::new(&to_dir))
+        .map(|created| created.to_string_lossy().into_owned())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
@@ -108,7 +115,11 @@ pub fn search_cancel(state: App<'_>) {
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-pub fn search_replace(state: App<'_>, query: SearchQuery, replacement: String) -> Result<ReplaceSummary> {
+pub fn search_replace(
+    state: App<'_>,
+    query: SearchQuery,
+    replacement: String,
+) -> Result<ReplaceSummary> {
     let root = state.root()?;
     let cancel = new_search(&state);
     quark_core::search::replace(&root, &query, &replacement, &cancel)

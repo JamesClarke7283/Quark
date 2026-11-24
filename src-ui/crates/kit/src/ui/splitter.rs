@@ -27,12 +27,19 @@ pub fn Splitter(
     let dragging = RwSignal::new(false);
     let last = StoredValue::new(0.0_f64);
     let coordinate = move |event: &web_sys::PointerEvent| {
-        if vertical { f64::from(event.client_x()) } else { f64::from(event.client_y()) }
+        if vertical {
+            f64::from(event.client_x())
+        } else {
+            f64::from(event.client_y())
+        }
     };
     let finish = move |event: web_sys::PointerEvent| {
         if dragging.get_untracked() {
             dragging.set(false);
-            if let Some(element) = event.current_target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) {
+            if let Some(element) = event
+                .current_target()
+                .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+            {
                 _ = element.release_pointer_capture(event.pointer_id());
             }
             if let Some(on_end) = on_end {

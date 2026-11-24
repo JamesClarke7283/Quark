@@ -48,19 +48,31 @@ impl Store {
     /// The platform's default locations (`…/quark`), overridable with the
     /// `QUARK_CONFIG_DIR` and `QUARK_DATA_DIR` environment variables.
     pub fn new() -> Result<Store> {
-        let from_env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+        let from_env = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
         let config_dir = from_env("QUARK_CONFIG_DIR")
             .or_else(|| dirs::config_dir().map(|dir| dir.join("quark")))
-            .ok_or_else(|| Error::other("Could not find a place to keep the settings on this system."))?;
+            .ok_or_else(|| {
+                Error::other("Could not find a place to keep the settings on this system.")
+            })?;
         let data_dir = from_env("QUARK_DATA_DIR")
             .or_else(|| dirs::data_dir().map(|dir| dir.join("quark")))
             .unwrap_or_else(|| config_dir.clone());
-        Ok(Store { config_dir, data_dir })
+        Ok(Store {
+            config_dir,
+            data_dir,
+        })
     }
 
     /// A store in explicit directories.
     pub fn at(config_dir: PathBuf, data_dir: PathBuf) -> Store {
-        Store { config_dir, data_dir }
+        Store {
+            config_dir,
+            data_dir,
+        }
     }
 
     pub fn config_dir(&self) -> &Path {
@@ -83,7 +95,10 @@ impl Store {
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return LoadedSettings { settings: Settings::default(), warning: None };
+                return LoadedSettings {
+                    settings: Settings::default(),
+                    warning: None,
+                };
             }
             Err(error) => {
                 return LoadedSettings {
@@ -98,12 +113,18 @@ impl Store {
         match serde_json::from_str::<Settings>(&text) {
             Ok(mut settings) => {
                 settings.layout.sanitize();
-                LoadedSettings { settings, warning: None }
+                LoadedSettings {
+                    settings,
+                    warning: None,
+                }
             }
             Err(error) => {
                 let backup = self.config_dir.join("settings.json.bak");
                 let kept = fs::copy(&path, &backup).is_ok();
-                let mut warning = format!("The settings file has a mistake at line {}: {error}.", error.line());
+                let mut warning = format!(
+                    "The settings file has a mistake at line {}: {error}.",
+                    error.line()
+                );
                 if kept {
                     warning.push_str(&format!(
                         " Default settings are in use; your file was kept as {}.",
@@ -112,7 +133,10 @@ impl Store {
                 } else {
                     warning.push_str(" Default settings are in use.");
                 }
-                LoadedSettings { settings: Settings::default(), warning: Some(warning) }
+                LoadedSettings {
+                    settings: Settings::default(),
+                    warning: Some(warning),
+                }
             }
         }
     }
@@ -135,7 +159,14 @@ impl Store {
         let path = path_string(&root);
         let mut list: Vec<RecentWorkspace> = read_json(&self.recent_path()).unwrap_or_default();
         list.retain(|recent| recent.path != path && Path::new(&recent.path).is_dir());
-        list.insert(0, RecentWorkspace { name: display_name(&root), path, last_opened_ms: now_ms() });
+        list.insert(
+            0,
+            RecentWorkspace {
+                name: display_name(&root),
+                path,
+                last_opened_ms: now_ms(),
+            },
+        );
         list.truncate(MAX_RECENT);
         write_json(&self.recent_path(), &list)
     }
@@ -166,7 +197,9 @@ impl Store {
     /// the same on every run and every version of Quark.
     fn session_path(&self, root: &Path) -> PathBuf {
         let key = path_string(&canonical(root));
-        self.data_dir.join("sessions").join(format!("{:016x}.json", fnv1a64(key.as_bytes())))
+        self.data_dir
+            .join("sessions")
+            .join(format!("{:016x}.json", fnv1a64(key.as_bytes())))
     }
 }
 
@@ -228,7 +261,10 @@ mod tests {
         assert_eq!(loaded.settings.editor.font_size, 16.0);
         assert_eq!(loaded.settings.editor.tab_size, 4);
         for panel in PanelId::ALL {
-            assert!(loaded.settings.layout.side_of(panel).is_some(), "{panel:?} has a dock again");
+            assert!(
+                loaded.settings.layout.side_of(panel).is_some(),
+                "{panel:?} has a dock again"
+            );
         }
     }
 
@@ -236,11 +272,18 @@ mod tests {
     fn a_broken_settings_file_is_kept_and_reported() {
         let (_dir, store) = store();
         fs::create_dir_all(store.config_dir()).unwrap();
-        fs::write(store.settings_path(), "{ \"editor\": { \"tab_size\": 2, }\n").unwrap();
+        fs::write(
+            store.settings_path(),
+            "{ \"editor\": { \"tab_size\": 2, }\n",
+        )
+        .unwrap();
         let loaded = store.load_settings();
         assert_eq!(loaded.settings, Settings::default());
         let warning = loaded.warning.unwrap();
-        assert!(warning.contains("line 1") && warning.contains("settings.json.bak"), "{warning}");
+        assert!(
+            warning.contains("line 1") && warning.contains("settings.json.bak"),
+            "{warning}"
+        );
         assert_eq!(
             fs::read_to_string(store.config_dir().join("settings.json.bak")).unwrap(),
             "{ \"editor\": { \"tab_size\": 2, }\n"
@@ -264,14 +307,30 @@ mod tests {
         let recent = store.recent();
         assert_eq!(recent.len(), MAX_RECENT);
         assert_eq!(recent[0].name, "project-5");
-        assert_eq!(recent.iter().filter(|recent| recent.name == "project-5").count(), 1);
+        assert_eq!(
+            recent
+                .iter()
+                .filter(|recent| recent.name == "project-5")
+                .count(),
+            1
+        );
 
         fs::remove_dir_all(&folders[5]).unwrap();
-        assert!(store.recent().iter().all(|recent| recent.name != "project-5"));
+        assert!(
+            store
+                .recent()
+                .iter()
+                .all(|recent| recent.name != "project-5")
+        );
 
         let last = folders.last().unwrap();
         store.remove_recent(last).unwrap();
-        assert!(store.recent().iter().all(|recent| recent.path != path_string(&canonical(last))));
+        assert!(
+            store
+                .recent()
+                .iter()
+                .all(|recent| recent.path != path_string(&canonical(last)))
+        );
     }
 
     #[test]

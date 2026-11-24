@@ -11,7 +11,10 @@ use ruff_python_parser::parse_unchecked_source;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::model::{self, Detail};
-use crate::{Source, util::{Doc, ellipsize}};
+use crate::{
+    Source,
+    util::{Doc, ellipsize},
+};
 
 /// Where a statement list sits, which decides what it contributes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +38,13 @@ pub(crate) fn document_symbols(source: &Source<'_>) -> Vec<DocSymbol> {
         is_stub: source_type.is_stub(),
     };
     let mut out = Vec::new();
-    outline.collect(&parsed.syntax().body, Level::Module, true, &mut HashSet::new(), &mut out);
+    outline.collect(
+        &parsed.syntax().body,
+        Level::Module,
+        true,
+        &mut HashSet::new(),
+        &mut out,
+    );
     out
 }
 
@@ -57,7 +66,9 @@ impl Outline<'_> {
             name: name.to_string(),
             detail: detail.filter(|d| !d.is_empty()),
             kind,
-            range: self.doc.range(range.start().to_usize(), range.end().to_usize()),
+            range: self
+                .doc
+                .range(range.start().to_usize(), range.end().to_usize()),
             selection: self
                 .doc
                 .range(selection.start().to_usize(), selection.end().to_usize()),
@@ -90,9 +101,9 @@ impl Outline<'_> {
                 Stmt::FunctionDef(function) => {
                     let summary = model::function_symbol(function, &self.doc, self.is_stub);
                     let detail = match &summary.detail {
-                        Detail::Function(info) => info
-                            .signature()
-                            .map(|s| ellipsize(&s.label(false).0, 80)),
+                        Detail::Function(info) => {
+                            info.signature().map(|s| ellipsize(&s.label(false).0, 80))
+                        }
                         _ => None,
                     };
                     let mut children = Vec::new();
@@ -356,7 +367,8 @@ count = 1
 
     #[test]
     fn broken_documents_still_outline() {
-        let symbols = outline("class A:\n    def ok(self): pass\n    def (self):\n        pass\ndef f(:\n");
+        let symbols =
+            outline("class A:\n    def ok(self): pass\n    def (self):\n        pass\ndef f(:\n");
         assert_eq!(symbols[0].name, "A");
         assert!(symbols[0].children.iter().any(|c| c.name == "ok"));
         for symbol in &symbols {

@@ -10,12 +10,7 @@ use std::{
 };
 
 use quark_ai::{BrowserAction, ToolHost};
-use quark_protocol::{
-    Error, Result, Severity,
-    events,
-    fs::FsChanged,
-    settings::PanelId,
-};
+use quark_protocol::{Error, Result, Severity, events, fs::FsChanged, settings::PanelId};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -60,7 +55,10 @@ impl ToolHost for Host {
     }
 
     async fn open_document_text(&self, path: &Path) -> Option<String> {
-        self.state().ok()?.lang.document_text(&path.to_string_lossy())
+        self.state()
+            .ok()?
+            .lang
+            .document_text(&path.to_string_lossy())
     }
 
     async fn diagnostics(&self, path: Option<&Path>) -> Result<String> {
@@ -100,16 +98,22 @@ impl ToolHost for Host {
         }
         if lines.is_empty() {
             return Ok(match path {
-                Some(_) => "No problems are reported for this file. (Only files open in the editor \
+                Some(_) => {
+                    "No problems are reported for this file. (Only files open in the editor \
                             and files a language server has checked are covered.)"
-                    .to_owned(),
+                        .to_owned()
+                }
                 None => "No problems are reported.".to_owned(),
             });
         }
         // Errors first; the order within a severity stays.
         lines.sort_by_key(|(severity, _)| *severity);
         let total = lines.len();
-        let mut report: Vec<String> = lines.into_iter().take(MAX_PROBLEMS).map(|(_, line)| line).collect();
+        let mut report: Vec<String> = lines
+            .into_iter()
+            .take(MAX_PROBLEMS)
+            .map(|(_, line)| line)
+            .collect();
         if total > MAX_PROBLEMS {
             report.push(format!("… and {} more.", total - MAX_PROBLEMS));
         }
@@ -137,7 +141,15 @@ impl ToolHost for Host {
                 browser.navigate(app, &url)?;
                 browser.settle(settle).await;
                 let now = browser.state();
-                Ok(format!("Opened {} ({}).", now.url, if now.title.is_empty() { "no title" } else { &now.title }))
+                Ok(format!(
+                    "Opened {} ({}).",
+                    now.url,
+                    if now.title.is_empty() {
+                        "no title"
+                    } else {
+                        &now.title
+                    }
+                ))
             }
             BrowserAction::Snapshot => browser.snapshot(app).await,
             BrowserAction::Click { target } => {
@@ -145,7 +157,11 @@ impl ToolHost for Host {
                 browser.settle(Duration::from_secs(3)).await;
                 Ok(done)
             }
-            BrowserAction::Type { target, text, submit } => {
+            BrowserAction::Type {
+                target,
+                text,
+                submit,
+            } => {
                 let done = browser.type_text(app, &target, &text, submit).await?;
                 if submit {
                     browser.settle(Duration::from_secs(3)).await;
@@ -181,10 +197,17 @@ impl ToolHost for Host {
         let Ok(state) = self.state() else {
             return;
         };
-        let paths: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
         // The same event the file watcher sends: editors reload, the tree
         // refreshes, language servers hear about it.
-        events::emit(state.events.as_ref(), events::FS_CHANGED, &FsChanged { paths });
+        events::emit(
+            state.events.as_ref(),
+            events::FS_CHANGED,
+            &FsChanged { paths },
+        );
     }
 
     async fn open_external(&self, url: &str) -> Result<()> {

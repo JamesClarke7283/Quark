@@ -24,11 +24,19 @@ pub fn ColorPicker(
     let text = RwSignal::new(to_hex(initial));
     let dragging = RwSignal::new(false);
 
-    let current = move || to_hex(hsv_to_rgb(hue.get_untracked(), saturation.get_untracked(), brightness.get_untracked()));
+    let current = move || {
+        to_hex(hsv_to_rgb(
+            hue.get_untracked(),
+            saturation.get_untracked(),
+            brightness.get_untracked(),
+        ))
+    };
 
     // Follow changes made elsewhere (a swatch was clicked).
     Effect::new(move |_| {
-        let Some(rgb) = parse_hex(&value.get()) else { return };
+        let Some(rgb) = parse_hex(&value.get()) else {
+            return;
+        };
         if to_hex(rgb) != current() {
             let (h, s, v) = rgb_to_hsv(rgb);
             // Greys carry no hue: keep the slider where the user left it.
@@ -53,21 +61,30 @@ pub fn ColorPicker(
     };
 
     let pick = move |event: &web_sys::PointerEvent| {
-        let Some(plane) = event.current_target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) else {
+        let Some(plane) = event
+            .current_target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        else {
             return;
         };
         let rect = plane.get_bounding_client_rect();
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
-        saturation.set(((f64::from(event.client_x()) - rect.left()) / rect.width()).clamp(0.0, 1.0));
-        brightness.set((1.0 - (f64::from(event.client_y()) - rect.top()) / rect.height()).clamp(0.0, 1.0));
+        saturation
+            .set(((f64::from(event.client_x()) - rect.left()) / rect.width()).clamp(0.0, 1.0));
+        brightness.set(
+            (1.0 - (f64::from(event.client_y()) - rect.top()) / rect.height()).clamp(0.0, 1.0),
+        );
         emit();
     };
     let release = move |event: web_sys::PointerEvent| {
         if dragging.get_untracked() {
             dragging.set(false);
-            if let Some(plane) = event.current_target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) {
+            if let Some(plane) = event
+                .current_target()
+                .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+            {
                 _ = plane.release_pointer_capture(event.pointer_id());
             }
             commit();

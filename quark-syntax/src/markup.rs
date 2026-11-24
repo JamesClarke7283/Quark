@@ -85,7 +85,9 @@ pub(crate) fn html(lx: &mut Lexer<'_>) {
         }
         // Text up to the next tag.
         let start = lx.pos;
-        let next = lx.src[start..].find('<').map_or(lx.len(), |index| start + index);
+        let next = lx.src[start..]
+            .find('<')
+            .map_or(lx.len(), |index| start + index);
         entities(lx, start, next);
         lx.pos = next;
         if lx.at_end() {
@@ -109,12 +111,13 @@ fn entities(lx: &mut Lexer<'_>, start: usize, end: usize) {
     while index < end {
         if lx.byte(index) == b'&' {
             let stop = (index + 1..end.min(index + 12)).find(|i| lx.byte(*i) == b';');
-            if let Some(stop) = stop {
-                if (index + 1..stop).all(|i| lx.byte(i).is_ascii_alphanumeric() || lx.byte(i) == b'#') {
-                    lx.emit(index, stop + 1, TokenKind::StringEscape);
-                    index = stop + 1;
-                    continue;
-                }
+            if let Some(stop) = stop
+                && (index + 1..stop)
+                    .all(|i| lx.byte(i).is_ascii_alphanumeric() || lx.byte(i) == b'#')
+            {
+                lx.emit(index, stop + 1, TokenKind::StringEscape);
+                index = stop + 1;
+                continue;
             }
         }
         index += 1;
@@ -148,7 +151,11 @@ fn tag_open(lx: &mut Lexer<'_>) {
     } else {
         (tag_kind::OTHER, Language::PlainText)
     };
-    lx.push(Frame::MarkupTag { kind, lang, quote: 0 });
+    lx.push(Frame::MarkupTag {
+        kind,
+        lang,
+        quote: 0,
+    });
 }
 
 /// The attributes of a tag, up to `>`. Returns whether the tag closed.
@@ -157,13 +164,21 @@ fn tag_rest(lx: &mut Lexer<'_>, kind: u8, mut lang: Language, quote: u8) -> bool
         if !lx.quoted(lx.pos, quote, TokenKind::String, 0) {
             return false;
         }
-        lx.set_top(Frame::MarkupTag { kind, lang, quote: 0 });
+        lx.set_top(Frame::MarkupTag {
+            kind,
+            lang,
+            quote: 0,
+        });
     }
     let mut last_name: &str = "";
     loop {
         lx.skip_blanks();
         if lx.at_end() {
-            lx.set_top(Frame::MarkupTag { kind, lang, quote: 0 });
+            lx.set_top(Frame::MarkupTag {
+                kind,
+                lang,
+                quote: 0,
+            });
             return false;
         }
         let c = lx.peek();
@@ -197,14 +212,20 @@ fn tag_rest(lx: &mut Lexer<'_>, kind: u8, mut lang: Language, quote: u8) -> bool
                     }
                 }
                 if !closed {
-                    lx.set_top(Frame::MarkupTag { kind, lang, quote: c });
+                    lx.set_top(Frame::MarkupTag {
+                        kind,
+                        lang,
+                        quote: c,
+                    });
                     return false;
                 }
             }
             _ if is_ident_start(c) || matches!(c, b'@' | b':' | b'#' | b'*' | b'(' | b'[') => {
                 let start = lx.pos;
                 lx.pos += 1;
-                lx.eat_while(|b| is_ident_continue(b) || matches!(b, b'-' | b':' | b'.' | b'@' | b')' | b']'));
+                lx.eat_while(|b| {
+                    is_ident_continue(b) || matches!(b, b'-' | b':' | b'.' | b'@' | b')' | b']')
+                });
                 last_name = lx.text(start, lx.pos);
                 lx.emit_from(start, TokenKind::AttributeName);
             }
@@ -345,7 +366,11 @@ pub(crate) fn css(lx: &mut Lexer<'_>) {
                         (Some(_), None) => true,
                         _ => false,
                     };
-                    Some(if next == b':' && !selector { TokenKind::Property } else { TokenKind::Tag })
+                    Some(if next == b':' && !selector {
+                        TokenKind::Property
+                    } else {
+                        TokenKind::Tag
+                    })
                 };
                 if let Some(kind) = kind {
                     lx.emit_from(start, kind);
@@ -419,7 +444,9 @@ pub(crate) fn markdown(lx: &mut Lexer<'_>) {
         lx.push(Frame::MdBody { para: false });
         if lx.src.trim_end() == "---" || lx.src.trim_end() == "+++" {
             lx.emit_rest(TokenKind::Meta);
-            lx.push(Frame::MdFrontMatter { toml: lx.src.starts_with('+') });
+            lx.push(Frame::MdFrontMatter {
+                toml: lx.src.starts_with('+'),
+            });
             return;
         }
     }
@@ -434,14 +461,23 @@ pub(crate) fn markdown(lx: &mut Lexer<'_>) {
             } else {
                 let base = lx.base + 2;
                 let end = lx.len();
-                lx.embed(if toml { Language::Toml } else { Language::Yaml }, 0, end, base);
+                lx.embed(
+                    if toml { Language::Toml } else { Language::Yaml },
+                    0,
+                    end,
+                    base,
+                );
                 lx.pos = end;
             }
             return;
         }
         Some(Frame::MdFence { ch, len, lang, .. }) => {
             if let Some((_, closing_ch, closing_len)) = fence(lx.src) {
-                let rest = lx.src.trim_start_matches(' ').trim_start_matches(char::from(ch)).trim();
+                let rest = lx
+                    .src
+                    .trim_start_matches(' ')
+                    .trim_start_matches(char::from(ch))
+                    .trim();
                 if closing_ch == ch && closing_len >= len && rest.is_empty() {
                     lx.truncate(lx.base + 1);
                     lx.emit_rest(TokenKind::Meta);
@@ -468,7 +504,12 @@ pub(crate) fn markdown(lx: &mut Lexer<'_>) {
         // An opening backtick fence cannot contain backticks in its info.
         if ch == b'~' || !info.contains('`') {
             lx.emit_rest(TokenKind::Meta);
-            lx.push(Frame::MdFence { ch, len, lang: crate::language_from_fence(info), quoted: false });
+            lx.push(Frame::MdFence {
+                ch,
+                len,
+                lang: crate::language_from_fence(info),
+                quoted: false,
+            });
             lx.set_frame(lx.base, Frame::MdBody { para: false });
             return;
         }
@@ -488,8 +529,15 @@ pub(crate) fn markdown(lx: &mut Lexer<'_>) {
         }
     }
     // Setext underlines and rules.
-    let only = |ch: u8| trimmed.trim_end().bytes().all(|b| b == ch || b == b' ') && trimmed.bytes().filter(|b| *b == ch).count() >= 3;
-    if was_paragraph && indent <= 3 && (trimmed.trim_end().bytes().all(|b| b == b'=') || trimmed.trim_end().bytes().all(|b| b == b'-')) {
+    let only = |ch: u8| {
+        trimmed.trim_end().bytes().all(|b| b == ch || b == b' ')
+            && trimmed.bytes().filter(|b| *b == ch).count() >= 3
+    };
+    if was_paragraph
+        && indent <= 3
+        && (trimmed.trim_end().bytes().all(|b| b == b'=')
+            || trimmed.trim_end().bytes().all(|b| b == b'-'))
+    {
         lx.emit_rest(TokenKind::Heading);
         lx.set_frame(lx.base, Frame::MdBody { para: false });
         return;
@@ -556,16 +604,31 @@ fn inline(lx: &mut Lexer<'_>) {
             }
             b'*' | b'_' => {
                 let start = lx.pos;
-                let run = lx.bytes[start..].iter().take_while(|b| **b == c).count().min(3);
+                let run = lx.bytes[start..]
+                    .iter()
+                    .take_while(|b| **b == c)
+                    .count()
+                    .min(3);
                 // Underscores inside words are not emphasis.
-                let inside_word = c == b'_' && start > 0 && lx.byte(start - 1).is_ascii_alphanumeric();
-                let opener_ok = !is_blank(lx.byte(start + run)) && start + run < lx.len() && !inside_word;
+                let inside_word =
+                    c == b'_' && start > 0 && lx.byte(start - 1).is_ascii_alphanumeric();
+                let opener_ok =
+                    !is_blank(lx.byte(start + run)) && start + run < lx.len() && !inside_word;
                 let marker = &lx.src[start..start + run];
-                let closing = opener_ok.then(|| lx.src[start + run..].find(marker)).flatten();
+                let closing = opener_ok
+                    .then(|| lx.src[start + run..].find(marker))
+                    .flatten();
                 match closing {
                     Some(end) if end > 0 => {
                         lx.pos = start + run + end + run;
-                        lx.emit_from(start, if run >= 2 { TokenKind::Strong } else { TokenKind::Emphasis });
+                        lx.emit_from(
+                            start,
+                            if run >= 2 {
+                                TokenKind::Strong
+                            } else {
+                                TokenKind::Emphasis
+                            },
+                        );
                     }
                     _ => lx.pos += run,
                 }
@@ -596,7 +659,9 @@ fn inline(lx: &mut Lexer<'_>) {
                             None => lx.pos += 1,
                         }
                     }
-                    Some(close) if lx.byte(close + 1) == b':' && lx.src[..start].trim().is_empty() => {
+                    Some(close)
+                        if lx.byte(close + 1) == b':' && lx.src[..start].trim().is_empty() =>
+                    {
                         // A link reference definition.
                         lx.emit_rest(TokenKind::Link);
                     }
@@ -616,11 +681,16 @@ fn inline(lx: &mut Lexer<'_>) {
                 } else {
                     let close = lx.src[start..].find('>').map(|index| start + index);
                     match close {
-                        Some(close) if lx.text(start + 1, close).contains("://") || lx.text(start + 1, close).contains('@') => {
+                        Some(close)
+                            if lx.text(start + 1, close).contains("://")
+                                || lx.text(start + 1, close).contains('@') =>
+                        {
                             lx.pos = close + 1;
                             lx.emit_from(start, TokenKind::Link);
                         }
-                        Some(close) if is_ident_start(lx.byte(start + 1)) || lx.byte(start + 1) == b'/' => {
+                        Some(close)
+                            if is_ident_start(lx.byte(start + 1)) || lx.byte(start + 1) == b'/' =>
+                        {
                             lx.pos = close + 1;
                             lx.emit_from(start, TokenKind::Tag);
                         }
@@ -630,7 +700,9 @@ fn inline(lx: &mut Lexer<'_>) {
             }
             b'h' if lx.looking_at("http://") || lx.looking_at("https://") => {
                 let start = lx.pos;
-                lx.eat_while(|b| !is_blank(b) && !matches!(b, b')' | b'>' | b'"' | b'\'') && b < 0x80);
+                lx.eat_while(|b| {
+                    !is_blank(b) && !matches!(b, b')' | b'>' | b'"' | b'\'') && b < 0x80
+                });
                 lx.emit_from(start, TokenKind::Link);
             }
             _ => lx.bump_char(),

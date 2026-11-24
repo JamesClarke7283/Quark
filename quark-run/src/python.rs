@@ -38,7 +38,9 @@ const PROJECT_MARKERS: &[&str] = &[
 
 /// Whether `dir` holds a Python project of its own.
 pub(crate) fn is_project_dir(dir: &Path) -> bool {
-    PROJECT_MARKERS.iter().any(|marker| dir.join(marker).is_file())
+    PROJECT_MARKERS
+        .iter()
+        .any(|marker| dir.join(marker).is_file())
 }
 
 /// The directory commands for `file` run in: the nearest project directory
@@ -65,7 +67,11 @@ pub(crate) fn project_dir_for(env: Env<'_>, file: &Path) -> PathBuf {
 /// The interpreter inside a virtual environment, if `venv` is one.
 fn venv_python(venv: &Path) -> Option<PathBuf> {
     let candidates: &[&str] = if cfg!(windows) {
-        &["Scripts/python.exe", "Scripts/python3.exe", "bin/python.exe"]
+        &[
+            "Scripts/python.exe",
+            "Scripts/python3.exe",
+            "bin/python.exe",
+        ]
     } else {
         &["bin/python", "bin/python3"]
     };
@@ -365,7 +371,8 @@ fn project_declares_pytest(dir: &Path) -> bool {
         .flatten()
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            name.ends_with(".txt") && (name.contains("requirements") || name.contains("constraints"))
+            name.ends_with(".txt")
+                && (name.contains("requirements") || name.contains("constraints"))
         })
         .filter_map(|entry| util::read_text(&entry.path(), SMALL))
         .any(|text| text.lines().any(is_pytest_requirement))
@@ -402,7 +409,8 @@ fn venv_has_pytest(python: &Path) -> Option<bool> {
 /// declares it, or when the environment has it installed.
 pub(crate) fn test_runner(env: Env<'_>, dir: &Path, python: &Command) -> PyRunner {
     let root = env.root();
-    if project_declares_pytest(dir) || (!util::same_path(dir, root) && project_declares_pytest(root))
+    if project_declares_pytest(dir)
+        || (!util::same_path(dir, root) && project_declares_pytest(root))
     {
         return PyRunner::Pytest;
     }
@@ -500,7 +508,13 @@ fn parse_entry_point(target: &str) -> Option<(String, Option<String>)> {
 
 /// The task that runs a console script without it being installed: what the
 /// generated launcher does, spelled out.
-fn script_task(env: Env<'_>, dir: &Path, python: &Command, name: &str, target: &str) -> Option<TaskSpec> {
+fn script_task(
+    env: Env<'_>,
+    dir: &Path,
+    python: &Command,
+    name: &str,
+    target: &str,
+) -> Option<TaskSpec> {
     let (module, attr) = parse_entry_point(target)?;
     let (program, mut args) = python.clone();
     match &attr {
@@ -562,7 +576,8 @@ fn runnable_packages(base: &Path) -> Vec<String> {
 
 /// Whether the project in `dir` appears to have tests at all.
 fn has_tests(dir: &Path) -> bool {
-    if dir.join("tests").is_dir() || dir.join("test").is_dir() || dir.join("conftest.py").is_file() {
+    if dir.join("tests").is_dir() || dir.join("test").is_dir() || dir.join("conftest.py").is_file()
+    {
         return true;
     }
     std::fs::read_dir(dir)

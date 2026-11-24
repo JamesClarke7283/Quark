@@ -38,7 +38,18 @@ pub(crate) fn is_blank(b: u8) -> bool {
 pub(crate) fn is_operator_byte(b: u8) -> bool {
     matches!(
         b,
-        b'+' | b'-' | b'*' | b'/' | b'%' | b'^' | b'!' | b'&' | b'|' | b'=' | b'<' | b'>' | b'~'
+        b'+' | b'-'
+            | b'*'
+            | b'/'
+            | b'%'
+            | b'^'
+            | b'!'
+            | b'&'
+            | b'|'
+            | b'='
+            | b'<'
+            | b'>'
+            | b'~'
             | b'?'
     )
 }
@@ -46,7 +57,10 @@ pub(crate) fn is_operator_byte(b: u8) -> bool {
 /// True for brackets and separators.
 #[inline]
 pub(crate) fn is_punctuation_byte(b: u8) -> bool {
-    matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b';' | b':' | b'.')
+    matches!(
+        b,
+        b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b';' | b':' | b'.'
+    )
 }
 
 /// Whether `word` is in `table`, which must be sorted (each table has a test).
@@ -77,13 +91,20 @@ pub(crate) fn case_kind(word: &str) -> Option<TokenKind> {
         return Some(TokenKind::Type);
     }
     let capitals = bytes.iter().filter(|b| b.is_ascii_uppercase()).count();
-    Some(if capitals >= 2 { TokenKind::Constant } else { TokenKind::Type })
+    Some(if capitals >= 2 {
+        TokenKind::Constant
+    } else {
+        TokenKind::Type
+    })
 }
 
 /// 32-bit FNV-1a, used to remember a delimiter (here-document, C++ raw
 /// string) in a fixed-size state.
+#[cfg(test)]
 pub(crate) fn fnv1a(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0x811c_9dc5_u32, |hash, b| (hash ^ u32::from(*b)).wrapping_mul(0x0100_0193))
+    bytes.iter().fold(0x811c_9dc5_u32, |hash, b| {
+        (hash ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// Position of the ASCII `needle` in `haystack` at or after `from`, ignoring
@@ -133,7 +154,16 @@ impl<'a> Lexer<'a> {
         base: usize,
         out: &'a mut Vec<Token>,
     ) -> Self {
-        Self { src, bytes: src.as_bytes(), pos: 0, lang, base, offset, state, out }
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+            lang,
+            base,
+            offset,
+            state,
+            out,
+        }
     }
 
     // ---- reading ---------------------------------------------------------
@@ -177,7 +207,9 @@ impl<'a> Lexer<'a> {
     /// True when the text at `index` starts with `prefix`.
     #[inline]
     pub fn starts_with_at(&self, index: usize, prefix: &str) -> bool {
-        self.bytes.get(index..).is_some_and(|rest| rest.starts_with(prefix.as_bytes()))
+        self.bytes
+            .get(index..)
+            .is_some_and(|rest| rest.starts_with(prefix.as_bytes()))
     }
 
     /// The text between two positions; empty if they are not valid.
@@ -203,7 +235,11 @@ impl<'a> Lexer<'a> {
     pub fn bump_char(&mut self) {
         if self.pos < self.bytes.len() {
             self.pos += 1;
-            while self.bytes.get(self.pos).is_some_and(|b| (0x80..0xC0).contains(b)) {
+            while self
+                .bytes
+                .get(self.pos)
+                .is_some_and(|b| (0x80..0xC0).contains(b))
+            {
                 self.pos += 1;
             }
         }
@@ -249,7 +285,12 @@ impl<'a> Lexer<'a> {
     #[inline]
     pub fn emit(&mut self, start: usize, end: usize, kind: TokenKind) {
         if start >= end || !self.src.is_char_boundary(start) || !self.src.is_char_boundary(end) {
-            debug_assert!(start >= end, "token {start}..{end} is not on char boundaries in {:?} {:?}", self.lang, self.src);
+            debug_assert!(
+                start >= end,
+                "token {start}..{end} is not on char boundaries in {:?} {:?}",
+                self.lang,
+                self.src
+            );
             return;
         }
         let mut from = start as u32 + self.offset;
@@ -258,7 +299,11 @@ impl<'a> Lexer<'a> {
             if last.end > from {
                 // Lexers only move forwards, so this cannot happen; clamp
                 // rather than hand out overlapping tokens if it ever does.
-                debug_assert!(false, "token {start}..{end} overlaps the previous one in {:?} {:?}", self.lang, self.src);
+                debug_assert!(
+                    false,
+                    "token {start}..{end} overlaps the previous one in {:?} {:?}",
+                    self.lang, self.src
+                );
                 if last.end >= to {
                     return;
                 }
@@ -269,7 +314,11 @@ impl<'a> Lexer<'a> {
                 return;
             }
         }
-        self.out.push(Token { start: from, end: to, kind });
+        self.out.push(Token {
+            start: from,
+            end: to,
+            kind,
+        });
     }
 
     /// Record that everything from `start` to the cursor is a `kind`.
@@ -347,7 +396,14 @@ impl<'a> Lexer<'a> {
     /// stack.
     pub fn embed(&mut self, lang: Language, start: usize, end: usize, base: usize) {
         if let Some(part) = self.src.get(start..end) {
-            crate::lex(lang, part, self.offset + start as u32, self.state, base, self.out);
+            crate::lex(
+                lang,
+                part,
+                self.offset + start as u32,
+                self.state,
+                base,
+                self.out,
+            );
         }
     }
 
@@ -600,7 +656,11 @@ impl<'a> Lexer<'a> {
 /// The kind of a comment that is or is not documentation.
 #[inline]
 pub(crate) fn comment_kind(doc: bool) -> TokenKind {
-    if doc { TokenKind::DocComment } else { TokenKind::Comment }
+    if doc {
+        TokenKind::DocComment
+    } else {
+        TokenKind::Comment
+    }
 }
 
 /// Bytes allowed between the braces of `\u{…}` and `\N{…}`.

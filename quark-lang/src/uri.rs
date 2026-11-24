@@ -195,17 +195,14 @@ pub(crate) fn uri_to_path_with(uri: &str, style: PathStyle) -> Option<String> {
             } else if let Some(first) = segments.first() {
                 let mut chars = first.chars();
                 let drive = chars.next().filter(char::is_ascii_alphabetic);
-                match (drive, chars.next(), chars.next()) {
-                    // The URL standard also reads the legacy `C|` as a drive.
-                    (Some(drive), Some(':' | '|'), None) => {
-                        path.push(drive.to_ascii_uppercase());
-                        path.push(':');
-                        segments.remove(0);
-                        if segments.is_empty() {
-                            path.push(sep);
-                        }
+                // The URL standard also reads the legacy `C|` as a drive.
+                if let (Some(drive), Some(':' | '|'), None) = (drive, chars.next(), chars.next()) {
+                    path.push(drive.to_ascii_uppercase());
+                    path.push(':');
+                    segments.remove(0);
+                    if segments.is_empty() {
+                        path.push(sep);
                     }
-                    _ => {}
                 }
             } else {
                 path.push(sep);

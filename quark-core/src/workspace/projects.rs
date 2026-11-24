@@ -482,7 +482,10 @@ mod tests {
     }
 
     /// `(kind, name, root relative to the workspace, manifest file name)`.
-    fn summary(root: &Path, projects: &[ProjectInfo]) -> Vec<(ProjectKind, String, String, String)> {
+    fn summary(
+        root: &Path,
+        projects: &[ProjectInfo],
+    ) -> Vec<(ProjectKind, String, String, String)> {
         projects
             .iter()
             .map(|project| {
@@ -499,7 +502,12 @@ mod tests {
             .collect()
     }
 
-    fn entry(kind: ProjectKind, name: &str, rel: &str, manifest: &str) -> (ProjectKind, String, String, String) {
+    fn entry(
+        kind: ProjectKind,
+        name: &str,
+        rel: &str,
+        manifest: &str,
+    ) -> (ProjectKind, String, String, String) {
         (kind, name.to_owned(), rel.to_owned(), manifest.to_owned())
     }
 
@@ -514,7 +522,11 @@ mod tests {
     fn a_single_rust_package() {
         let dir = tempfile::tempdir().unwrap();
         let root = root_of(&dir);
-        write(&root, "Cargo.toml", "[package]\nname = \"rocket\"\nversion = \"0.1.0\"\n");
+        write(
+            &root,
+            "Cargo.toml",
+            "[package]\nname = \"rocket\"\nversion = \"0.1.0\"\n",
+        );
         write(&root, "src/main.rs", "fn main() {}");
         let projects = detect_projects(&root);
         assert_eq!(
@@ -535,8 +547,16 @@ mod tests {
             "Cargo.toml",
             "[workspace]\nmembers = [\"crates/*\", \"tools/kept\"]\nexclude = [\"tools\", \"examples/standalone\"]\n",
         );
-        write(&root, "crates/core/Cargo.toml", "[package]\nname = \"core\"\n");
-        write(&root, "crates/cli/Cargo.toml", "[package]\nname = \"cli\"\n");
+        write(
+            &root,
+            "crates/core/Cargo.toml",
+            "[package]\nname = \"core\"\n",
+        );
+        write(
+            &root,
+            "crates/cli/Cargo.toml",
+            "[package]\nname = \"cli\"\n",
+        );
         // Excluded from the workspace: a project of its own.
         write(&root, "tools/gen/Cargo.toml", "[package]\nname = \"gen\"\n");
         write(
@@ -545,16 +565,28 @@ mod tests {
             "[package]\nname = \"standalone\"\n",
         );
         // Listed explicitly although its parent is excluded.
-        write(&root, "tools/kept/Cargo.toml", "[package]\nname = \"kept\"\n");
+        write(
+            &root,
+            "tools/kept/Cargo.toml",
+            "[package]\nname = \"kept\"\n",
+        );
         // A nested workspace is a root in its own right, and hides its own.
         write(
             &root,
             "nested/Cargo.toml",
             "[workspace]\nmembers = [\"a\"]\n[package]\nname = \"nested-root\"\n",
         );
-        write(&root, "nested/a/Cargo.toml", "[package]\nname = \"nested-a\"\n");
+        write(
+            &root,
+            "nested/a/Cargo.toml",
+            "[package]\nname = \"nested-a\"\n",
+        );
         // Build output is never looked into.
-        write(&root, "target/package/x/Cargo.toml", "[package]\nname = \"x\"\n");
+        write(
+            &root,
+            "target/package/x/Cargo.toml",
+            "[package]\nname = \"x\"\n",
+        );
 
         assert_eq!(
             summary(&root, &detect_projects(&root)),
@@ -576,8 +608,16 @@ mod tests {
     fn a_member_opened_on_its_own_is_a_project() {
         let dir = tempfile::tempdir().unwrap();
         let outer = root_of(&dir);
-        write(&outer, "Cargo.toml", "[workspace]\nmembers = [\"member\"]\n");
-        write(&outer, "member/Cargo.toml", "[package]\nname = \"member\"\n");
+        write(
+            &outer,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"member\"]\n",
+        );
+        write(
+            &outer,
+            "member/Cargo.toml",
+            "[package]\nname = \"member\"\n",
+        );
         // The enclosing workspace is above the folder that was opened, so it
         // was not detected and cannot claim the package.
         let root = outer.join("member");
@@ -620,13 +660,29 @@ mod tests {
         let root = root_of(&dir);
         write(&root, "pyproject.toml", "[project]\nname = \"snake\"\n");
         write(&root, "requirements.txt", "requests\n");
-        write(&root, "services/api/pyproject.toml", "[tool.poetry]\nname = \"api\"\n");
-        write(&root, "services/worker/setup.py", "from setuptools import setup\n");
-        write(&root, "services/worker/setup.cfg", "[metadata]\nname = ignored\n");
+        write(
+            &root,
+            "services/api/pyproject.toml",
+            "[tool.poetry]\nname = \"api\"\n",
+        );
+        write(
+            &root,
+            "services/worker/setup.py",
+            "from setuptools import setup\n",
+        );
+        write(
+            &root,
+            "services/worker/setup.cfg",
+            "[metadata]\nname = ignored\n",
+        );
         write(&root, "tools/requirements.txt", "black\n");
         write(&root, "legacy/Pipfile", "[packages]\n");
         // Only tool settings, no name.
-        write(&root, "docs/pyproject.toml", "[tool.ruff]\nline-length = 100\n");
+        write(
+            &root,
+            "docs/pyproject.toml",
+            "[tool.ruff]\nline-length = 100\n",
+        );
         // Scripts below the root do not make a project …
         write(&root, "scripts/run.py", "print('hi')\n");
         // … and neither do environments, whatever they are called.
@@ -664,7 +720,12 @@ mod tests {
         write(&root, "requirements.txt", "");
         assert_eq!(
             summary(&root, &detect_projects(&root)),
-            [entry(ProjectKind::Python, "workspace", "", "requirements.txt")]
+            [entry(
+                ProjectKind::Python,
+                "workspace",
+                "",
+                "requirements.txt"
+            )]
         );
     }
 
@@ -684,7 +745,12 @@ mod tests {
             .collect()
     }
 
-    fn node(rel: &str, name: &str, runtime: JsRuntime, manager: &str) -> (String, String, JsRuntime, String) {
+    fn node(
+        rel: &str,
+        name: &str,
+        runtime: JsRuntime,
+        manager: &str,
+    ) -> (String, String, JsRuntime, String) {
         (rel.to_owned(), name.to_owned(), runtime, manager.to_owned())
     }
 
@@ -693,7 +759,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = root_of(&dir);
         write(&root, "plain/package.json", r#"{"name": "plain"}"#);
-        write(&root, "plain/node_modules/dep/package.json", r#"{"name": "dep"}"#);
+        write(
+            &root,
+            "plain/node_modules/dep/package.json",
+            r#"{"name": "dep"}"#,
+        );
         write(&root, "npm/package.json", r#"{"name": "@scope/npm-app"}"#);
         write(&root, "npm/package-lock.json", "{}");
         write(&root, "pnpm/package.json", "{}");
@@ -769,7 +839,11 @@ mod tests {
     fn packages_of_a_monorepo_use_the_tooling_of_its_root() {
         let dir = tempfile::tempdir().unwrap();
         let root = root_of(&dir);
-        write(&root, "package.json", r#"{"name": "mono", "workspaces": ["packages/*"]}"#);
+        write(
+            &root,
+            "package.json",
+            r#"{"name": "mono", "workspaces": ["packages/*"]}"#,
+        );
         write(&root, "bun.lock", "{}");
         write(&root, "packages/a/package.json", r#"{"name": "a"}"#);
         // A package may still say otherwise.
@@ -793,7 +867,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = root_of(&dir);
         write(&root, "package.json", r#"{"name": "app"}"#);
-        write(&root, "src-tauri/Cargo.toml", "[package]\nname = \"app-shell\"\n");
+        write(
+            &root,
+            "src-tauri/Cargo.toml",
+            "[package]\nname = \"app-shell\"\n",
+        );
         write(&root, "Cargo.toml", "[package]\nname = \"native\"\n");
         write(&root, "pyproject.toml", "[project]\nname = \"bindings\"\n");
         assert_eq!(
@@ -812,10 +890,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = root_of(&dir);
         write(&root, ".gitignore", "generated/\n");
-        write(&root, "a/b/c/Cargo.toml", "[package]\nname = \"level-three\"\n");
-        write(&root, "a/b/c/d/Cargo.toml", "[package]\nname = \"level-four\"\n");
-        write(&root, "generated/Cargo.toml", "[package]\nname = \"generated\"\n");
-        for skipped in ["node_modules", "target", ".venv", "venv", "dist", "build", ".git", "vendor"] {
+        write(
+            &root,
+            "a/b/c/Cargo.toml",
+            "[package]\nname = \"level-three\"\n",
+        );
+        write(
+            &root,
+            "a/b/c/d/Cargo.toml",
+            "[package]\nname = \"level-four\"\n",
+        );
+        write(
+            &root,
+            "generated/Cargo.toml",
+            "[package]\nname = \"generated\"\n",
+        );
+        for skipped in [
+            "node_modules",
+            "target",
+            ".venv",
+            "venv",
+            "dist",
+            "build",
+            ".git",
+            "vendor",
+        ] {
             write(
                 &root,
                 &format!("{skipped}/pkg/package.json"),
@@ -824,7 +923,12 @@ mod tests {
         }
         assert_eq!(
             summary(&root, &detect_projects(&root)),
-            [entry(ProjectKind::Rust, "level-three", "a/b/c", "Cargo.toml")]
+            [entry(
+                ProjectKind::Rust,
+                "level-three",
+                "a/b/c",
+                "Cargo.toml"
+            )]
         );
     }
 

@@ -27,42 +27,6 @@ pub(crate) mod str_flags {
     pub const DOUBLED: u8 = 1 << 2;
     /// `${…}` and `$name` are highlighted as interpolations.
     pub const INTERPOLATED: u8 = 1 << 3;
-    /// The literal is a key (JSON, YAML): it is emitted as a property.
-    pub const KEY: u8 = 1 << 4;
-}
-
-/// Flags of [`Frame::PyStr`].
-pub(crate) mod py_flags {
-    /// The quote character is `"` (otherwise `'`).
-    pub const DOUBLE: u8 = 1;
-    /// A triple-quoted literal.
-    pub const TRIPLE: u8 = 1 << 1;
-    /// A raw literal: backslashes are not escapes.
-    pub const RAW: u8 = 1 << 2;
-    /// An f-string or t-string: `{…}` holds expressions.
-    pub const FORMAT: u8 = 1 << 3;
-}
-
-/// Where the lexer is inside a Python string literal ([`Frame::PyStr`]).
-pub(crate) mod py_mode {
-    /// In the text of the literal.
-    pub const BODY: u8 = 0;
-    /// In the expression of a replacement field.
-    pub const EXPR: u8 = 1;
-    /// In the format specification of a replacement field.
-    pub const SPEC: u8 = 2;
-    /// In the expression of a field nested in a format specification.
-    pub const NESTED_EXPR: u8 = 3;
-    /// In the format specification of such a nested field.
-    pub const NESTED_SPEC: u8 = 4;
-}
-
-/// Flags of [`Frame::ShHeredoc`].
-pub(crate) mod heredoc_flags {
-    /// `<<-`: leading tabs are stripped, also before the delimiter.
-    pub const STRIP_TABS: u8 = 1;
-    /// The delimiter was quoted: the body is taken literally.
-    pub const RAW: u8 = 1 << 1;
 }
 
 /// What kind of element an open tag belongs to ([`Frame::MarkupTag`]).
@@ -77,7 +41,7 @@ pub(crate) mod tag_kind {
 
 /// One construct that is still open at the end of a line.
 ///
-/// Every variant fits in eight bytes; a test pins that down.
+/// Every variant fits in eight bytes at most; a test pins that down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Frame {
     /// An unused slot of the stack.
@@ -100,36 +64,15 @@ pub(crate) enum Frame {
     RustAttr { depth: u16, string: u8 },
 
     // ---- Python ---------------------------------------------------------
-    /// A string literal; see [`py_flags`] and [`py_mode`]. `depth` counts the
-    /// brackets open inside the current replacement field, the field's own
-    /// brace included.
-    PyStr { flags: u8, mode: u8, depth: u16 },
 
     // ---- JavaScript and TypeScript --------------------------------------
     /// A template literal. `braces` is 0 in its text and counts the braces
     /// open inside a `${…}` substitution otherwise.
     JsTemplate { braces: u16 },
-    /// JSX. `elems` counts the elements whose children enclose the current
-    /// position, `tag` is set between `<name` and `>`, and `braces` is 0 in
-    /// markup and counts the braces open inside an `{…}` expression
-    /// otherwise.
-    Jsx { elems: u16, braces: u16, tag: bool },
 
     // ---- C family -------------------------------------------------------
-    /// A C++ raw string `R"delim(…)delim"`, known by the length and hash of
-    /// its delimiter.
-    CppRawStr { hash: u32, len: u8 },
 
     // ---- Shell ----------------------------------------------------------
-    /// A double-quoted string.
-    ShDouble,
-    /// A command substitution `$(…)` with `parens` further parentheses open.
-    ShSubst { parens: u16 },
-    /// A backquoted command substitution.
-    ShBacktick,
-    /// A here-document, known by the hash of its delimiter; see
-    /// [`heredoc_flags`].
-    ShHeredoc { hash: u32, flags: u8 },
 
     // ---- Markdown -------------------------------------------------------
     /// Past the first line of the document. `para` is set when the previous
@@ -138,7 +81,12 @@ pub(crate) enum Frame {
     MdBody { para: bool },
     /// A fenced code block opened by `len` characters `ch`; the frames above
     /// belong to `lang`. `quoted` is set when the fence sits in a block quote.
-    MdFence { ch: u8, len: u8, lang: Language, quoted: bool },
+    MdFence {
+        ch: u8,
+        len: u8,
+        lang: Language,
+        quoted: bool,
+    },
     /// Front matter: YAML between `---` lines or TOML between `+++` lines.
     MdFrontMatter { toml: bool },
 
@@ -162,16 +110,11 @@ pub(crate) enum Frame {
     Css { depth: u16, value: bool },
 
     // ---- TOML -----------------------------------------------------------
-    /// `depth` arrays and inline tables are open; bit `i` of `kinds` is set
-    /// when the `i`-th of them (counted from the outermost) is a table.
-    TomlNest { depth: u8, kinds: u16 },
 
     // ---- YAML -----------------------------------------------------------
     /// A block scalar (`|` or `>`) that lasts while lines are indented by
     /// more than `indent` columns.
     YamlBlock { indent: u16 },
-    /// `depth` flow collections (`[…]`, `{…}`) are open.
-    YamlFlow { depth: u16 },
 
     // ---- Dockerfile -----------------------------------------------------
     /// A shell-form instruction continued on this line; the frames above
@@ -186,11 +129,7 @@ pub(crate) enum Frame {
     MakeRecipe,
     /// An assignment or prerequisite list continued on this line.
     MakeCont,
-
     // ---- Diff -----------------------------------------------------------
-    /// Inside a hunk with `old` lines of the old file and `new` lines of the
-    /// new file still to come.
-    DiffHunk { old: u16, new: u16 },
 }
 
 /// Lexer state at the start of a line: inside a (nested) block comment, a
@@ -216,16 +155,10 @@ impl LineState {
             Frame::BlockComment { .. }
             | Frame::Str { .. }
             | Frame::RawStr { .. }
-            | Frame::CppRawStr { .. }
-            | Frame::ShDouble
-            | Frame::ShHeredoc { .. }
             | Frame::MarkupComment
             | Frame::MarkupCdata
             | Frame::YamlBlock { .. } => true,
             Frame::RustAttr { string, .. } => string != 0,
-            Frame::PyStr { mode, .. } => {
-                !matches!(mode, py_mode::EXPR | py_mode::NESTED_EXPR)
-            }
             Frame::JsTemplate { braces } => braces == 0,
             Frame::MarkupTag { quote, .. } => quote != 0,
             _ => false,
@@ -244,13 +177,21 @@ impl LineState {
 
     /// The frame at `index`, counted from the bottom of the stack.
     pub(crate) fn get(&self, index: usize) -> Option<Frame> {
-        if index < self.len() { self.frames.get(index).copied() } else { None }
+        if index < self.len() {
+            self.frames.get(index).copied()
+        } else {
+            None
+        }
     }
 
     /// The innermost frame, unless the stack holds no frame above `base`.
     pub(crate) fn top(&self, base: usize) -> Option<Frame> {
         let len = self.len();
-        if len > base { self.frames.get(len - 1).copied() } else { None }
+        if len > base {
+            self.frames.get(len - 1).copied()
+        } else {
+            None
+        }
     }
 
     /// Open a construct. Returns `false`, leaving the stack untouched, when
@@ -312,8 +253,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_frame_is_eight_bytes_and_a_state_has_no_heap_part() {
-        assert_eq!(std::mem::size_of::<Frame>(), 8);
+    fn a_frame_is_at_most_eight_bytes_and_a_state_has_no_heap_part() {
+        assert!(std::mem::size_of::<Frame>() <= 8);
         assert!(std::mem::size_of::<LineState>() <= 8 * MAX_DEPTH + 8);
     }
 
@@ -323,16 +264,21 @@ mod tests {
         assert!(state.is_initial());
         assert_eq!(state.top(0), None);
         for depth in 0..MAX_DEPTH {
-            assert!(state.push(Frame::JsTemplate { braces: depth as u16 }));
+            assert!(state.push(Frame::JsTemplate {
+                braces: depth as u16
+            }));
         }
-        assert!(!state.push(Frame::ShDouble), "a full stack refuses a frame");
+        assert!(
+            !state.push(Frame::MarkupComment),
+            "a full stack refuses a frame"
+        );
         assert_eq!(state.len(), MAX_DEPTH);
         assert_eq!(state.top(0), Some(Frame::JsTemplate { braces: 7 }));
         assert_eq!(state.top(MAX_DEPTH), None, "nothing above the base");
         state.pop(MAX_DEPTH);
         assert_eq!(state.len(), MAX_DEPTH, "a pop never reaches below the base");
-        state.set_top(0, Frame::ShBacktick);
-        assert_eq!(state.top(0), Some(Frame::ShBacktick));
+        state.set_top(0, Frame::MarkupCdata);
+        assert_eq!(state.top(0), Some(Frame::MarkupCdata));
         assert_eq!(state.get(0), Some(Frame::JsTemplate { braces: 0 }));
         assert_eq!(state.get(MAX_DEPTH), None);
         state.truncate(0);
@@ -347,14 +293,25 @@ mod tests {
             state
         };
         assert!(!LineState::default().in_string_or_comment());
-        assert!(with(Frame::BlockComment { depth: 1, doc: false }).in_string_or_comment());
+        assert!(
+            with(Frame::BlockComment {
+                depth: 1,
+                doc: false
+            })
+            .in_string_or_comment()
+        );
         assert!(with(Frame::RawStr { hashes: 2 }).in_string_or_comment());
         assert!(with(Frame::JsTemplate { braces: 0 }).in_string_or_comment());
         assert!(!with(Frame::JsTemplate { braces: 1 }).in_string_or_comment());
         assert!(!with(Frame::MdBody { para: true }).in_string_or_comment());
         assert!(
-            !with(Frame::MdFence { ch: b'`', len: 3, lang: Language::Rust, quoted: false })
-                .in_string_or_comment()
+            !with(Frame::MdFence {
+                ch: b'`',
+                len: 3,
+                lang: Language::Rust,
+                quoted: false
+            })
+            .in_string_or_comment()
         );
         let mut nested = with(Frame::MdFence {
             ch: b'`',
@@ -362,7 +319,10 @@ mod tests {
             lang: Language::Rust,
             quoted: false,
         });
-        nested.push(Frame::BlockComment { depth: 2, doc: true });
+        nested.push(Frame::BlockComment {
+            depth: 2,
+            doc: true,
+        });
         assert!(nested.in_string_or_comment(), "the innermost frame decides");
     }
 }

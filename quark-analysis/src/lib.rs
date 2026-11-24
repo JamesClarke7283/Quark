@@ -125,7 +125,11 @@ pub fn hover(source: &Source<'_>, pos: Pos, index: &ProjectIndex) -> Option<Hove
 }
 
 /// The signature of the call around `pos`.
-pub fn signature_help(source: &Source<'_>, pos: Pos, index: &ProjectIndex) -> Option<SignatureHelp> {
+pub fn signature_help(
+    source: &Source<'_>,
+    pos: Pos,
+    index: &ProjectIndex,
+) -> Option<SignatureHelp> {
     match source.language {
         Language::Python => python::navigate::signature_help(source, pos, &index.inner),
         _ => None,
@@ -158,7 +162,12 @@ pub fn prepare_rename(source: &Source<'_>, pos: Pos) -> Option<RenameTarget> {
 }
 
 /// The edit that renames the name at `pos`.
-pub fn rename(source: &Source<'_>, pos: Pos, new_name: &str, index: &ProjectIndex) -> Option<WorkspaceEdit> {
+pub fn rename(
+    source: &Source<'_>,
+    pos: Pos,
+    new_name: &str,
+    index: &ProjectIndex,
+) -> Option<WorkspaceEdit> {
     match source.language {
         Language::Python => python::navigate::rename(source, pos, new_name, &index.inner),
         _ => None,
@@ -186,7 +195,12 @@ pub fn format(source: &Source<'_>) -> Result<Option<String>> {
 }
 
 /// Quick fixes for the findings in `range`.
-pub fn code_actions(source: &Source<'_>, range: Range, options: &Options, _index: &ProjectIndex) -> Vec<CodeAction> {
+pub fn code_actions(
+    source: &Source<'_>,
+    range: Range,
+    options: &Options,
+    _index: &ProjectIndex,
+) -> Vec<CodeAction> {
     match source.language {
         Language::Python => python::lint::code_actions(source, range, options),
         _ => Vec::new(),
@@ -207,7 +221,12 @@ mod tests {
     use super::*;
 
     fn source<'a>(path: &'a str, text: &'a str) -> Source<'a> {
-        Source { path: Path::new(path), text, language: Language::from_path(path), root: None }
+        Source {
+            path: Path::new(path),
+            text,
+            language: Language::from_path(path),
+            root: None,
+        }
     }
 
     #[test]
@@ -224,22 +243,44 @@ class Quark:
         return 0.5
 ";
         let src = source("/w/a.py", text);
-        let found = diagnostics(&src, &Options { ruff_select: vec!["E".into(), "F".into()] });
-        let codes: Vec<&str> = found.iter().filter_map(|diagnostic| diagnostic.code.as_deref()).collect();
+        let found = diagnostics(
+            &src,
+            &Options {
+                ruff_select: vec!["E".into(), "F".into()],
+            },
+        );
+        let codes: Vec<&str> = found
+            .iter()
+            .filter_map(|diagnostic| diagnostic.code.as_deref())
+            .collect();
         assert!(codes.contains(&"F401"), "unused import: {codes:?}");
         assert!(codes.contains(&"F821"), "undefined name: {codes:?}");
         let symbols = document_symbols(&src);
-        assert_eq!(symbols.iter().map(|symbol| symbol.name.as_str()).collect::<Vec<_>>(), ["greet", "Quark"]);
-        let formatted = format(&source("/w/b.py", "x=1
+        assert_eq!(
+            symbols
+                .iter()
+                .map(|symbol| symbol.name.as_str())
+                .collect::<Vec<_>>(),
+            ["greet", "Quark"]
+        );
+        let formatted = format(&source(
+            "/w/b.py",
+            "x=1
 def f( a ):
   return a
-")).unwrap().unwrap();
-        assert_eq!(formatted, "x = 1
+",
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            formatted,
+            "x = 1
 
 
 def f(a):
     return a
-");
+"
+        );
         assert!(supports(Language::Python) && supports(Language::Tsx) && !supports(Language::Rust));
     }
 
@@ -256,15 +297,24 @@ q.sp
         let src = source("/w/c.py", text);
         let index = ProjectIndex::new();
         let list = completions(&src, Pos::new(6, 4), &index);
-        assert!(list.items.iter().any(|item| item.label == "spin"), "{:?}", list.items.iter().map(|i| &i.label).collect::<Vec<_>>());
+        assert!(
+            list.items.iter().any(|item| item.label == "spin"),
+            "{:?}",
+            list.items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
         let found = definition(&src, Pos::new(5, 5), &index);
-        assert_eq!(found.first().map(|location| location.range.start.line), Some(0));
+        assert_eq!(
+            found.first().map(|location| location.range.start.line),
+            Some(0)
+        );
         assert!(hover(&src, Pos::new(5, 5), &index).is_some());
     }
 
     #[test]
     fn data_files_are_checked() {
-        assert!(!diagnostics(&source("/w/a.json", "{ \"a\": 1, }"), &Options::default()).is_empty());
+        assert!(
+            !diagnostics(&source("/w/a.json", "{ \"a\": 1, }"), &Options::default()).is_empty()
+        );
         assert!(diagnostics(&source("/w/a.json", "{ \"a\": 1 }"), &Options::default()).is_empty());
         assert!(!diagnostics(&source("/w/a.toml", "a = \n"), &Options::default()).is_empty());
         assert!(diagnostics(&source("/w/unknown.xyz", "???"), &Options::default()).is_empty());

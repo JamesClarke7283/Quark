@@ -37,7 +37,11 @@ pub fn to_hex([r, g, b]: [u8; 3]) -> String {
 /// Hue in degrees `0..360`, saturation and value in `0..=1`, to sRGB.
 /// Out-of-range inputs are wrapped (hue) or clamped.
 pub fn hsv_to_rgb(hue: f64, saturation: f64, value: f64) -> [u8; 3] {
-    let hue = if hue.is_finite() { hue.rem_euclid(360.0) } else { 0.0 };
+    let hue = if hue.is_finite() {
+        hue.rem_euclid(360.0)
+    } else {
+        0.0
+    };
     let saturation = clamp_unit(saturation);
     let value = clamp_unit(value);
     let chroma = value * saturation;
@@ -59,7 +63,11 @@ pub fn hsv_to_rgb(hue: f64, saturation: f64, value: f64) -> [u8; 3] {
 /// sRGB to hue in degrees `0..360`, saturation and value in `0..=1`.
 /// Greys report hue 0.
 pub fn rgb_to_hsv([r, g, b]: [u8; 3]) -> (f64, f64, f64) {
-    let (r, g, b) = (f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0);
+    let (r, g, b) = (
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+    );
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let delta = max - min;
@@ -77,7 +85,11 @@ pub fn rgb_to_hsv([r, g, b]: [u8; 3]) -> (f64, f64, f64) {
 }
 
 fn clamp_unit(value: f64) -> f64 {
-    if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 }
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
@@ -90,7 +102,17 @@ mod tests {
         assert_eq!(parse_hex("6750f0"), Some([0x67, 0x50, 0xF0]));
         assert_eq!(parse_hex("  #fa0 "), Some([0xFF, 0xAA, 0x00]));
         assert_eq!(parse_hex("FA0"), Some([0xFF, 0xAA, 0x00]));
-        for bad in ["", "#", "#12", "#12345", "#1234567", "#gggggg", "rgb(1,2,3)", "#12 456", "ééé"] {
+        for bad in [
+            "",
+            "#",
+            "#12",
+            "#12345",
+            "#1234567",
+            "#gggggg",
+            "rgb(1,2,3)",
+            "#12 456",
+            "ééé",
+        ] {
             assert_eq!(parse_hex(bad), None, "{bad:?}");
         }
     }
@@ -122,7 +144,11 @@ mod tests {
                 for b in (0..=255).step_by(15) {
                     let rgb = [r as u8, g as u8, b as u8];
                     let (h, s, v) = rgb_to_hsv(rgb);
-                    assert!((0.0..360.0).contains(&h) && (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&v));
+                    assert!(
+                        (0.0..360.0).contains(&h)
+                            && (0.0..=1.0).contains(&s)
+                            && (0.0..=1.0).contains(&v)
+                    );
                     assert_eq!(hsv_to_rgb(h, s, v), rgb);
                 }
             }

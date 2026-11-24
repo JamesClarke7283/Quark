@@ -32,9 +32,16 @@ enum MarkdownMode {
 #[component]
 fn Breadcrumbs(path: String, children: Children) -> impl IntoView {
     let app = use_app();
-    let root = app.workspace.with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone())).unwrap_or_default();
+    let root = app
+        .workspace
+        .with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone()))
+        .unwrap_or_default();
     let relative = relative_path(&root, &path).to_owned();
-    let parts: Vec<String> = relative.split(['/', '\\']).filter(|part| !part.is_empty()).map(str::to_owned).collect();
+    let parts: Vec<String> = relative
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
     let count = parts.len();
     view! {
         <div class="flex h-7 flex-none items-center gap-0.5 pl-3 pr-2 font-sans text-xs text-on-surface-variant">

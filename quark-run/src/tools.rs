@@ -81,12 +81,15 @@ impl Tools {
 /// restart, long enough that detection does not start Python on every call.
 const MODULE_CACHE_TTL: Duration = Duration::from_secs(30);
 
+/// An importable module as asked about: interpreter, its arguments, name.
+type ModuleQuestion = (String, Vec<String>, String);
+
 #[derive(Default)]
 struct SystemProbe {
     /// Node's version per resolved executable: it does not change while the
     /// executable stays the same.
     node: Mutex<HashMap<PathBuf, Option<Version>>>,
-    modules: Mutex<HashMap<(String, Vec<String>, String), (Instant, bool)>>,
+    modules: Mutex<HashMap<ModuleQuestion, (Instant, bool)>>,
 }
 
 impl Probe for SystemProbe {
@@ -214,10 +217,9 @@ impl FakeProbe {
     pub(crate) fn with(programs: &[&str]) -> Self {
         let mut probe = Self::default();
         for program in programs {
-            probe.programs.insert(
-                (*program).to_owned(),
-                Path::new("/usr/bin").join(program),
-            );
+            probe
+                .programs
+                .insert((*program).to_owned(), Path::new("/usr/bin").join(program));
         }
         probe
     }
@@ -229,11 +231,6 @@ impl FakeProbe {
 
     pub(crate) fn module(mut self, module: &str) -> Self {
         self.modules.push(module.to_owned());
-        self
-    }
-
-    pub(crate) fn program_at(mut self, program: &str, path: &Path) -> Self {
-        self.programs.insert(program.to_owned(), path.to_path_buf());
         self
     }
 
@@ -305,7 +302,11 @@ mod tests {
         assert!(error.message.contains("`cargo`"), "{}", error.message);
         assert!(error.message.contains("rustup"), "{}", error.message);
         let error = missing_tool("./scripts/build.sh");
-        assert!(error.message.contains("does not exist"), "{}", error.message);
+        assert!(
+            error.message.contains("does not exist"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

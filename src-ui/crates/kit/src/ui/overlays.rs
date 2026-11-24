@@ -29,11 +29,15 @@ fn install_ripples() {
         if event.button() != 0 {
             return;
         }
-        let Some(element) = event_closest(&event, ".ripple") else { return };
+        let Some(element) = event_closest(&event, ".ripple") else {
+            return;
+        };
         if element.has_attribute("disabled") {
             return;
         }
-        let Some(html) = element.dyn_ref::<web_sys::HtmlElement>() else { return };
+        let Some(html) = element.dyn_ref::<web_sys::HtmlElement>() else {
+            return;
+        };
         let rect = element.get_bounding_client_rect();
         let x = f64::from(event.client_x()) - rect.left();
         let y = f64::from(event.client_y()) - rect.top();

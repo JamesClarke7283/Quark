@@ -363,7 +363,10 @@ enum Delim {
 #[derive(Debug)]
 enum Scope {
     /// An inline module; `item` is its entry in `Scanner::items`.
-    Module { name: String, item: usize },
+    Module {
+        name: String,
+        item: usize,
+    },
     Other(Delim),
 }
 
@@ -562,7 +565,9 @@ impl<'a> Scanner<'a> {
                     end: close.max(i + 2),
                 });
                 i = (close + 1).min(self.tokens.len());
-            } else if self.is_punct(i, '#') && self.is_punct(i + 1, '!') && self.is_punct(i + 2, '[')
+            } else if self.is_punct(i, '#')
+                && self.is_punct(i + 1, '!')
+                && self.is_punct(i + 2, '[')
             {
                 // An inner attribute (`#![…]`) belongs to the enclosing
                 // item, not to the next one.
@@ -795,7 +800,12 @@ mod tests {
             .collect()
     }
 
-    fn row(label: &str, kind: RunnableKind, path: &str, suite: bool) -> (String, RunnableKind, String, bool) {
+    fn row(
+        label: &str,
+        kind: RunnableKind,
+        path: &str,
+        suite: bool,
+    ) -> (String, RunnableKind, String, bool) {
         (label.to_owned(), kind, path.to_owned(), suite)
     }
 
@@ -903,7 +913,10 @@ fn lifetimes<'a>(x: &'a str) -> &'a str { 'outer: loop { break 'outer; } x }
 #[test]
 fn real() {}
 "##;
-        assert_eq!(summary(text), vec![row("real", RunnableKind::Test, "real", false)]);
+        assert_eq!(
+            summary(text),
+            vec![row("real", RunnableKind::Test, "real", false)]
+        );
     }
 
     #[test]
@@ -919,7 +932,10 @@ fn outer() { fn main() {} }
         assert_eq!(summary(text), vec![]);
         // Attributes and qualifiers in front of it are fine.
         let text = "#[tokio::main]\npub async fn main() -> Result<()> { Ok(()) }\n";
-        assert_eq!(summary(text), vec![row("main", RunnableKind::Run, "", false)]);
+        assert_eq!(
+            summary(text),
+            vec![row("main", RunnableKind::Run, "", false)]
+        );
         // A test called `main` is a test.
         assert_eq!(
             summary("#[test] fn main() {}"),
@@ -1122,10 +1138,7 @@ mod r#mod { #[test] fn inside() {} }
                 row("inside", Test, "r#mod::inside", false),
             ]
         );
-        assert_eq!(
-            rust_runnable_sites(text)[0].range,
-            Range::on_line(3, 3, 10)
-        );
+        assert_eq!(rust_runnable_sites(text)[0].range, Range::on_line(3, 3, 10));
     }
 
     #[test]
@@ -1146,7 +1159,12 @@ mod tests {
             summary(text),
             vec![
                 row("tests", RunnableKind::Test, "tests", true),
-                row("still_found", RunnableKind::Test, "tests::still_found", false),
+                row(
+                    "still_found",
+                    RunnableKind::Test,
+                    "tests::still_found",
+                    false
+                ),
             ]
         );
         // Stray closers are ignored.
@@ -1159,7 +1177,10 @@ mod tests {
     #[test]
     fn inner_attributes_and_stray_hashes_are_skipped() {
         let text = "#!/usr/bin/env run-cargo-script\n#![feature(test)]\n#![cfg_attr(a, b)]\n#[test]\nfn t() {}\n# # #[";
-        assert_eq!(summary(text), vec![row("t", RunnableKind::Test, "t", false)]);
+        assert_eq!(
+            summary(text),
+            vec![row("t", RunnableKind::Test, "t", false)]
+        );
         // An inner attribute between an outer one and the item does not
         // detach the outer one.
         assert_eq!(summary("#[test] #[unknown").len(), 0);
@@ -1167,7 +1188,23 @@ mod tests {
 
     #[test]
     fn never_panics_on_truncated_or_mangled_input() {
-        let samples = [SAMPLE, "r#\"unterminated", "'", "b'", "r#", "/* open", "\"open", "#[", "#![", "mod", "fn", "mod x", "#[test] fn", "'\\u{1F600}' '\\", "0..10 1.5e-3 0x_ff 1.max(2)"];
+        let samples = [
+            SAMPLE,
+            "r#\"unterminated",
+            "'",
+            "b'",
+            "r#",
+            "/* open",
+            "\"open",
+            "#[",
+            "#![",
+            "mod",
+            "fn",
+            "mod x",
+            "#[test] fn",
+            "'\\u{1F600}' '\\",
+            "0..10 1.5e-3 0x_ff 1.max(2)",
+        ];
         for sample in samples {
             for (end, _) in sample.char_indices() {
                 let _ = scan(&sample[..end]);

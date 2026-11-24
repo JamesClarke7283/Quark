@@ -269,7 +269,11 @@ pub(crate) enum ImportContext {
 }
 
 /// Classify the cursor position when it is inside an import statement.
-pub(crate) fn import_context(tokens: &[Token], text: &str, offset: TextSize) -> Option<ImportContext> {
+pub(crate) fn import_context(
+    tokens: &[Token],
+    text: &str,
+    offset: TextSize,
+) -> Option<ImportContext> {
     let before = tokens_before(tokens, offset);
     // The tokens of the logical line so far.
     let start = before
@@ -503,8 +507,13 @@ mod tests {
     fn call(marked: &str) -> Option<(String, usize, Option<String>)> {
         let (text, offset) = cursor(marked);
         let parsed = parse_unchecked_source(&text, PySourceType::Python);
-        call_site(parsed.tokens(), &text, offset)
-            .map(|site| (text[site.callee.clone()].to_string(), site.index, site.keyword))
+        call_site(parsed.tokens(), &text, offset).map(|site| {
+            (
+                text[site.callee.clone()].to_string(),
+                site.index,
+                site.keyword,
+            )
+        })
     }
 
     fn import(marked: &str) -> Option<ImportContext> {
@@ -538,13 +547,25 @@ mod tests {
         assert_eq!(call("f(|"), Some(("f".into(), 0, None)));
         assert_eq!(call("f(a, |"), Some(("f".into(), 1, None)));
         assert_eq!(call("f(a, b|, c)"), Some(("f".into(), 1, None)));
-        assert_eq!(call("obj.method(1, g(2, 3), |)"), Some(("obj.method".into(), 2, None)));
+        assert_eq!(
+            call("obj.method(1, g(2, 3), |)"),
+            Some(("obj.method".into(), 2, None))
+        );
         assert_eq!(call("obj.method(1, g(2, |3))"), Some(("g".into(), 1, None)));
         assert_eq!(call("f(a, [1, 2, |"), Some(("f".into(), 1, None)));
-        assert_eq!(call("f(a, key=|"), Some(("f".into(), 1, Some("key".into()))));
-        assert_eq!(call("f(a, key=1, other=x|)"), Some(("f".into(), 2, Some("other".into()))));
+        assert_eq!(
+            call("f(a, key=|"),
+            Some(("f".into(), 1, Some("key".into())))
+        );
+        assert_eq!(
+            call("f(a, key=1, other=x|)"),
+            Some(("f".into(), 2, Some("other".into())))
+        );
         assert_eq!(call("f('a, b', |)"), Some(("f".into(), 1, None)));
-        assert_eq!(call("f(\n    a,\n    # c, d\n    |\n)"), Some(("f".into(), 1, None)));
+        assert_eq!(
+            call("f(\n    a,\n    # c, d\n    |\n)"),
+            Some(("f".into(), 1, None))
+        );
         assert_eq!(call("x = (a, |"), None);
         assert_eq!(call("def f(a, |"), None);
         assert_eq!(call("class C(Base, |"), None);
@@ -600,13 +621,19 @@ mod tests {
             })
         );
         assert_eq!(import("from os import path |"), Some(ImportContext::Alias));
-        assert_eq!(import("from os import path as |"), Some(ImportContext::Alias));
+        assert_eq!(
+            import("from os import path as |"),
+            Some(ImportContext::Alias)
+        );
         assert_eq!(import("x = 1; import |"), module(0, ""));
-        assert_eq!(import("if x:\n    from . import |"), Some(ImportContext::Names {
-            level: 1,
-            module: String::new(),
-            listed: vec![]
-        }));
+        assert_eq!(
+            import("if x:\n    from . import |"),
+            Some(ImportContext::Names {
+                level: 1,
+                module: String::new(),
+                listed: vec![]
+            })
+        );
         assert_eq!(import("x = imp|"), None);
         assert_eq!(import("important.|"), None);
     }

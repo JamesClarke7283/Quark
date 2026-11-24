@@ -43,7 +43,11 @@ pub async fn workspace_close(state: App<'_>) -> Result<()> {
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn workspace_info(state: App<'_>) -> Option<WorkspaceInfo> {
-    state.workspace.read().as_ref().map(|workspace| workspace.info())
+    state
+        .workspace
+        .read()
+        .as_ref()
+        .map(|workspace| workspace.info())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]

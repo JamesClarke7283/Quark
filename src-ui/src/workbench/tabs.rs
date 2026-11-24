@@ -16,7 +16,12 @@ use wasm_bindgen::JsCast;
 
 /// Close a tab, asking first when it has unsaved changes.
 pub fn request_close(app: App, id: TabId) {
-    let Some(tab) = app.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.id == id).cloned()) else { return };
+    let Some(tab) = app
+        .tabs
+        .with_untracked(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
+    else {
+        return;
+    };
     if !tab.dirty {
         app.close_tab(id);
         return;
@@ -29,10 +34,14 @@ pub fn request_close(app: App, id: TabId) {
         message: "Your changes will be lost if you close without saving.".to_owned(),
         input: None,
         buttons: vec![
-            DialogButton::new("Close without saving", ButtonKind::Text, move |_| app.close_tab(id)),
+            DialogButton::new("Close without saving", ButtonKind::Text, move |_| {
+                app.close_tab(id)
+            }),
             DialogButton::cancel(),
             DialogButton::new("Save and close", ButtonKind::Filled, move |_| {
-                let Some(path) = path.clone() else { return app.close_tab(id) };
+                let Some(path) = path.clone() else {
+                    return app.close_tab(id);
+                };
                 let done = Callback::new(move |saved: bool| {
                     if saved {
                         app.close_tab(id);
@@ -64,7 +73,9 @@ fn tab_menu(app: App, tab: &Tab) -> Vec<MenuItem> {
         .icon(if pinned { "keep_off" } else { "keep" }),
     ];
     if let Some(path) = tab.path().map(str::to_owned) {
-        let root = app.workspace.with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone()));
+        let root = app
+            .workspace
+            .with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone()));
         let copy = |text: String| {
             move || {
                 let text = text.clone();
@@ -76,7 +87,10 @@ fn tab_menu(app: App, tab: &Tab) -> Vec<MenuItem> {
         items.push(MenuItem::Separator);
         items.push(MenuItem::action("Copy path", copy(path.clone())).icon("content_copy"));
         if let Some(root) = root {
-            items.push(MenuItem::action("Copy relative path", copy(relative_path(&root, &path).to_owned())));
+            items.push(MenuItem::action(
+                "Copy relative path",
+                copy(relative_path(&root, &path).to_owned()),
+            ));
         }
         let reveal = path.clone();
         items.push(
@@ -100,7 +114,9 @@ pub fn TabStrip() -> impl IntoView {
 
     // Keep the active tab in view.
     Effect::new(move |_| {
-        let Some(id) = app.active_tab.get() else { return };
+        let Some(id) = app.active_tab.get() else {
+            return;
+        };
         _ = request_animation_frame(move || {
             let selector = format!("[data-tab='{id}']");
             if let Ok(Some(element)) = document().query_selector(&selector) {
@@ -118,14 +134,13 @@ pub fn TabStrip() -> impl IntoView {
             role="tablist"
             on:wheel=move |event| {
                 // A vertical wheel scrolls the strip sideways.
-                if event.delta_x() == 0.0 {
-                    if let Some(strip) = event
+                if event.delta_x() == 0.0
+                    && let Some(strip) = event
                         .current_target()
                         .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
                     {
                         strip.set_scroll_left(strip.scroll_left() + event.delta_y() as i32);
                     }
-                }
             }
             on:dblclick=move |event| {
                 // Double click on the empty part of the strip: new file.
@@ -146,9 +161,15 @@ fn TabButton(tab: Tab) -> impl IntoView {
     let app = use_app();
     let id = tab.id;
     let selected = Memo::new(move |_| app.active_tab.get() == Some(id));
-    let dirty = Memo::new(move |_| app.tabs.with(|tabs| tabs.iter().any(|tab| tab.id == id && tab.dirty)));
+    let dirty = Memo::new(move |_| {
+        app.tabs
+            .with(|tabs| tabs.iter().any(|tab| tab.id == id && tab.dirty))
+    });
     let title = tab.title();
-    let tip = tab.path().map(str::to_owned).unwrap_or_else(|| title.clone());
+    let tip = tab
+        .path()
+        .map(str::to_owned)
+        .unwrap_or_else(|| title.clone());
     let badge = match &tab.kind {
         TabKind::Welcome => view! { <span class="icon text-[1.0625rem] text-primary" aria-hidden="true">"home"</span> }.into_any(),
         TabKind::File { path } => view! { <FileBadge path=path.clone() /> }.into_any(),

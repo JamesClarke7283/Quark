@@ -4,7 +4,9 @@
 //! The order files are shown in: case-insensitive, with runs of digits
 //! compared by value so that `file2` comes before `file10`.
 
-use std::{cmp::Ordering, ffi::OsStr};
+use std::cmp::Ordering;
+#[cfg(test)]
+use std::ffi::OsStr;
 
 /// Compare two file names for display.
 ///
@@ -16,6 +18,7 @@ pub(crate) fn cmp_names(a: &str, b: &str) -> Ordering {
 }
 
 /// [`cmp_names`] for names straight from the file system.
+#[cfg(test)]
 pub(crate) fn cmp_os_names(a: &OsStr, b: &OsStr) -> Ordering {
     match (a.to_str(), b.to_str()) {
         (Some(a), Some(b)) => cmp_names(a, b),
@@ -112,7 +115,10 @@ mod tests {
         );
         // Longer than any integer type.
         assert_eq!(
-            cmp_names("a99999999999999999999999999998", "a99999999999999999999999999999"),
+            cmp_names(
+                "a99999999999999999999999999998",
+                "a99999999999999999999999999999"
+            ),
             Ordering::Less
         );
     }

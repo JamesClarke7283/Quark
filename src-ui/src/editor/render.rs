@@ -45,7 +45,13 @@ fn is_plain(c: char) -> bool {
 }
 
 /// Append one line of text as HTML with its tokens as spans.
-pub fn line_html(text: &str, tokens: &[Token], tab_size: u32, show_whitespace: bool, out: &mut String) {
+pub fn line_html(
+    text: &str,
+    tokens: &[Token],
+    tab_size: u32,
+    show_whitespace: bool,
+    out: &mut String,
+) {
     let tab_size = tab_size.max(1);
     let mut column = 0u32;
     let mut next_token = 0usize;
@@ -56,17 +62,20 @@ pub fn line_html(text: &str, tokens: &[Token], tab_size: u32, show_whitespace: b
             out.push_str("</span>");
             open = None;
         }
-        while tokens.get(next_token).is_some_and(|token| token.end <= index) {
+        while tokens
+            .get(next_token)
+            .is_some_and(|token| token.end <= index)
+        {
             next_token += 1;
         }
-        if open.is_none() {
-            if let Some(token) = tokens.get(next_token).filter(|token| token.start <= index) {
-                out.push_str("<span class=\"");
-                out.push_str(token.kind.css_class());
-                out.push_str("\">");
-                open = Some(token.end);
-                next_token += 1;
-            }
+        if open.is_none()
+            && let Some(token) = tokens.get(next_token).filter(|token| token.start <= index)
+        {
+            out.push_str("<span class=\"");
+            out.push_str(token.kind.css_class());
+            out.push_str("\">");
+            open = Some(token.end);
+            next_token += 1;
         }
         match c {
             '\t' => {
@@ -113,7 +122,10 @@ pub fn line_html(text: &str, tokens: &[Token], tab_size: u32, show_whitespace: b
                     // A combining mark joins the previous cell.
                     out.push(c);
                 } else {
-                    _ = write!(out, "<span class=\"w\" style=\"width:{width}ch\">{c}</span>");
+                    _ = write!(
+                        out,
+                        "<span class=\"w\" style=\"width:{width}ch\">{c}</span>"
+                    );
                     column += width;
                 }
             }
@@ -135,7 +147,18 @@ pub fn selections_html(
     out: &mut String,
 ) {
     for selection in selections.iter().filter(|selection| !selection.is_empty()) {
-        range_boxes("ed-sel", "", selection.range(), true, first, last, metrics, tab_size, line_text, out);
+        range_boxes(
+            "ed-sel",
+            "",
+            selection.range(),
+            true,
+            first,
+            last,
+            metrics,
+            tab_size,
+            line_text,
+            out,
+        );
     }
 }
 
@@ -161,7 +184,11 @@ pub fn range_boxes(
             break;
         }
         let text = line_text(line);
-        let start_column = if line == start.line as usize { visual_col(&text, start.col, tab_size) } else { 0 };
+        let start_column = if line == start.line as usize {
+            visual_col(&text, start.col, tab_size)
+        } else {
+            0
+        };
         let mut end_column = if line == end.line as usize {
             visual_col(&text, end.col, tab_size)
         } else {
@@ -186,6 +213,9 @@ pub fn range_boxes(
 }
 
 /// The carets.
+// The layers are all drawn from the same handful of values; bundling them
+// for this one function would only move the list.
+#[allow(clippy::too_many_arguments)]
 pub fn cursors_html(
     selections: &[Selection],
     first: usize,
@@ -229,7 +259,10 @@ mod tests {
     #[test]
     fn tokens_become_spans_and_text_is_escaped() {
         let out = html("if a < b { }", false);
-        assert!(out.starts_with("<span class=\"tok-control-keyword\">if</span> a "), "{out}");
+        assert!(
+            out.starts_with("<span class=\"tok-control-keyword\">if</span> a "),
+            "{out}"
+        );
         assert!(out.contains("&lt;"));
         assert_eq!(out.matches("<span").count(), out.matches("</span>").count());
     }
@@ -238,29 +271,51 @@ mod tests {
     fn tabs_advance_to_tab_stops() {
         let out = html("\ta\tb", false);
         assert_eq!(out, "    a   b");
-        assert!(html("\tx y", true).starts_with("<span class=\"ed-ws\">→</span>   x<span class=\"ed-ws\">·</span>y"));
+        assert!(
+            html("\tx y", true)
+                .starts_with("<span class=\"ed-ws\">→</span>   x<span class=\"ed-ws\">·</span>y")
+        );
     }
 
     #[test]
     fn wide_and_combining_characters_keep_the_grid() {
         let out = html("日e\u{301}", false);
-        assert!(out.contains("<span class=\"w\" style=\"width:2ch\">日</span>"), "{out}");
+        assert!(
+            out.contains("<span class=\"w\" style=\"width:2ch\">日</span>"),
+            "{out}"
+        );
         assert!(out.ends_with("e\u{301}"), "{out}");
     }
 
     #[test]
     fn selection_boxes_follow_lines() {
         let lines = ["let a = 1;", "", "end"];
-        let metrics = Metrics { line: 20.0, cell: 8.0, gutter: 40.0, pad: 8.0 };
+        let metrics = Metrics {
+            line: 20.0,
+            cell: 8.0,
+            gutter: 40.0,
+            pad: 8.0,
+        };
         let mut out = String::new();
         let selection = Selection::new(Pos::new(0, 4), Pos::new(2, 2));
-        selections_html(&[selection], 0, 3, &metrics, 4, &|line| lines[line].to_owned(), &mut out);
+        selections_html(
+            &[selection],
+            0,
+            3,
+            &metrics,
+            4,
+            &|line| lines[line].to_owned(),
+            &mut out,
+        );
         assert_eq!(out.matches("ed-sel").count(), 3);
         // First line: from column 4 to the end plus the line break.
         assert!(out.contains("left:32.00px;width:56.00px"), "{out}");
         // The empty line shows its line break.
         assert!(out.contains("top:20.0px;left:0.00px;width:8.00px"), "{out}");
         // Last line: up to the head.
-        assert!(out.contains("top:40.0px;left:0.00px;width:16.00px"), "{out}");
+        assert!(
+            out.contains("top:40.0px;left:0.00px;width:16.00px"),
+            "{out}"
+        );
     }
 }

@@ -45,7 +45,11 @@ pub enum TabKind {
     /// Working-tree or index changes of a file.
     Diff { path: String, target: DiffTarget },
     /// What a commit did to a file.
-    CommitDiff { commit: String, short_id: String, rel_path: String },
+    CommitDiff {
+        commit: String,
+        short_id: String,
+        rel_path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +85,9 @@ impl Tab {
                 };
                 format!("{} ({which})", file_name(path))
             }
-            TabKind::CommitDiff { short_id, rel_path, .. } => format!("{} ({short_id})", file_name(rel_path)),
+            TabKind::CommitDiff {
+                short_id, rel_path, ..
+            } => format!("{} ({short_id})", file_name(rel_path)),
         }
     }
 }
@@ -151,16 +157,27 @@ impl Diagnostics {
 
     /// The problems of one file, all producers merged, in document order.
     pub fn of(&self, path: &str) -> Vec<Diagnostic> {
-        let mut all: Vec<Diagnostic> =
-            self.files.get(path).into_iter().flatten().flat_map(|report| report.diagnostics.iter().cloned()).collect();
-        all.sort_by(|a, b| (a.range.start, a.severity as u8).cmp(&(b.range.start, b.severity as u8)));
+        let mut all: Vec<Diagnostic> = self
+            .files
+            .get(path)
+            .into_iter()
+            .flatten()
+            .flat_map(|report| report.diagnostics.iter().cloned())
+            .collect();
+        all.sort_by(|a, b| {
+            (a.range.start, a.severity as u8).cmp(&(b.range.start, b.severity as u8))
+        });
         all.dedup_by(|a, b| a.range == b.range && a.message == b.message);
         all
     }
 
     /// Files that have problems, with them, sorted by path.
     pub fn files(&self) -> Vec<(String, Vec<Diagnostic>)> {
-        self.files.keys().map(|path| (path.clone(), self.of(path))).filter(|(_, list)| !list.is_empty()).collect()
+        self.files
+            .keys()
+            .map(|path| (path.clone(), self.of(path)))
+            .filter(|(_, list)| !list.is_empty())
+            .collect()
     }
 
     /// `(errors, warnings)` in one file.
@@ -238,11 +255,13 @@ impl DebugState {
 
     /// Whether a debug session is alive.
     pub fn is_active(&self) -> bool {
-        self.active_session().is_some_and(|session| session.state != SessionState::Ended)
+        self.active_session()
+            .is_some_and(|session| session.state != SessionState::Ended)
     }
 
     pub fn is_stopped(&self) -> bool {
-        self.active_session().is_some_and(|session| session.state == SessionState::Stopped)
+        self.active_session()
+            .is_some_and(|session| session.state == SessionState::Stopped)
     }
 }
 
@@ -323,7 +342,12 @@ pub struct Command {
 }
 
 impl Command {
-    pub fn new(id: &'static str, category: &'static str, title: &'static str, run: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new(
+        id: &'static str,
+        category: &'static str,
+        title: &'static str,
+        run: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         Self {
             id,
             title,
@@ -560,7 +584,9 @@ impl App {
         self.update_layout(|layout| {
             let side = layout.side_of(panel);
             match side {
-                Some(side) if layout.dock(side).visible && layout.dock(side).active == Some(panel) => {
+                Some(side)
+                    if layout.dock(side).visible && layout.dock(side).active == Some(panel) =>
+                {
                     layout.dock_mut(side).visible = false;
                 }
                 _ => layout.reveal(panel),
@@ -595,12 +621,14 @@ impl App {
 
     pub fn active(&self) -> Option<Tab> {
         let id = self.active_tab.get()?;
-        self.tabs.with(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
+        self.tabs
+            .with(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
     }
 
     pub fn active_untracked(&self) -> Option<Tab> {
         let id = self.active_tab.get_untracked()?;
-        self.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
+        self.tabs
+            .with_untracked(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
     }
 
     /// The path of the file in the active tab.
@@ -621,7 +649,9 @@ impl App {
     /// Open (or switch to) a tab. A `preview` tab reuses the existing
     /// preview tab; opening the same thing again keeps it permanently.
     pub fn open_tab(&self, kind: TabKind, preview: bool) -> TabId {
-        let existing = self.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
+        let existing = self
+            .tabs
+            .with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
         if let Some(id) = existing {
             if !preview {
                 self.tabs.update(|tabs| {
@@ -636,8 +666,16 @@ impl App {
         let id = self.next_id();
         let active = self.active_tab.get_untracked();
         self.tabs.update(|tabs| {
-            let tab = Tab { id, kind, preview, pinned: false, dirty: false };
-            let reusable = tabs.iter().position(|tab| tab.preview && !tab.dirty && !tab.pinned);
+            let tab = Tab {
+                id,
+                kind,
+                preview,
+                pinned: false,
+                dirty: false,
+            };
+            let reusable = tabs
+                .iter()
+                .position(|tab| tab.preview && !tab.dirty && !tab.pinned);
             match reusable {
                 Some(index) if preview => tabs[index] = tab,
                 _ => {
@@ -658,12 +696,23 @@ impl App {
         self.open_file_with(path, range, false, true);
     }
 
-    pub fn open_file_with(&self, path: impl Into<String>, range: Option<Range>, preview: bool, focus: bool) {
+    pub fn open_file_with(
+        &self,
+        path: impl Into<String>,
+        range: Option<Range>,
+        preview: bool,
+        focus: bool,
+    ) {
         let path = path.into();
         self.open_tab(TabKind::File { path: path.clone() }, preview);
         if range.is_some() || focus {
             let nonce = self.next_id();
-            self.reveal.set(Some(Reveal { path, range: range.unwrap_or_default(), focus, nonce }));
+            self.reveal.set(Some(Reveal {
+                path,
+                range: range.unwrap_or_default(),
+                focus,
+                nonce,
+            }));
         }
     }
 
@@ -671,17 +720,24 @@ impl App {
     pub fn close_tab(&self, id: TabId) {
         let mut next_active = self.active_tab.get_untracked();
         self.tabs.update(|tabs| {
-            let Some(index) = tabs.iter().position(|tab| tab.id == id) else { return };
+            let Some(index) = tabs.iter().position(|tab| tab.id == id) else {
+                return;
+            };
             tabs.remove(index);
             if next_active == Some(id) {
-                next_active = tabs.get(index).or_else(|| tabs.get(index.wrapping_sub(1))).map(|tab| tab.id);
+                next_active = tabs
+                    .get(index)
+                    .or_else(|| tabs.get(index.wrapping_sub(1)))
+                    .map(|tab| tab.id);
             }
         });
         self.active_tab.set(next_active);
     }
 
     pub fn set_dirty(&self, id: TabId, dirty: bool) {
-        let changed = self.tabs.with_untracked(|tabs| tabs.iter().any(|tab| tab.id == id && tab.dirty != dirty));
+        let changed = self
+            .tabs
+            .with_untracked(|tabs| tabs.iter().any(|tab| tab.id == id && tab.dirty != dirty));
         if changed {
             self.tabs.update(|tabs| {
                 if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
@@ -701,7 +757,9 @@ impl App {
             if tabs.is_empty() {
                 return None;
             }
-            let index = active.and_then(|id| tabs.iter().position(|tab| tab.id == id)).unwrap_or(0) as isize;
+            let index = active
+                .and_then(|id| tabs.iter().position(|tab| tab.id == id))
+                .unwrap_or(0) as isize;
             let count = tabs.len() as isize;
             Some(tabs[(index + step).rem_euclid(count) as usize].id)
         });
@@ -734,7 +792,12 @@ impl App {
 
     /// Run a command by id. Returns whether it exists.
     pub fn exec(&self, id: &str) -> bool {
-        let run = self.commands.with_untracked(|commands| commands.iter().find(|command| command.id == id).map(|c| c.run));
+        let run = self.commands.with_untracked(|commands| {
+            commands
+                .iter()
+                .find(|command| command.id == id)
+                .map(|c| c.run)
+        });
         match run {
             Some(run) => {
                 run.run(());
@@ -750,14 +813,18 @@ impl App {
     /// The key chords bound to a command: the user's keymap entry if there
     /// is one, otherwise the defaults.
     pub fn chords_of(&self, command: &Command) -> Vec<Chord> {
-        let custom = self.settings.with(|settings| settings.keymap.get(command.id).cloned());
+        let custom = self
+            .settings
+            .with(|settings| settings.keymap.get(command.id).cloned());
         let notation = custom.as_deref().unwrap_or(command.keys);
         notation.split('|').filter_map(Chord::parse).collect()
     }
 
     /// How the first key chord of a command is written, for menus and tooltips.
     pub fn key_label(&self, id: &str) -> Option<String> {
-        let command = self.commands.with(|commands| commands.iter().find(|command| command.id == id).cloned())?;
+        let command = self
+            .commands
+            .with(|commands| commands.iter().find(|command| command.id == id).cloned())?;
         self.chords_of(&command).first().map(Chord::display)
     }
 
@@ -791,7 +858,9 @@ impl App {
     }
 
     fn chords_of_untracked(&self, command: &Command) -> Vec<Chord> {
-        let custom = self.settings.with_untracked(|settings| settings.keymap.get(command.id).cloned());
+        let custom = self
+            .settings
+            .with_untracked(|settings| settings.keymap.get(command.id).cloned());
         let notation = custom.as_deref().unwrap_or(command.keys);
         notation.split('|').filter_map(Chord::parse).collect()
     }
@@ -831,7 +900,11 @@ impl App {
             return;
         }
         log::error!("{context}: {error}");
-        let message = if context.is_empty() { error.message.clone() } else { format!("{context}: {}", error.message) };
+        let message = if context.is_empty() {
+            error.message.clone()
+        } else {
+            format!("{context}: {}", error.message)
+        };
         self.toast(Toast::error(message));
     }
 
@@ -938,15 +1011,32 @@ mod tests {
     }
 
     fn report(path: &str, producer: &str, diagnostics: Vec<Diagnostic>) -> FileDiagnostics {
-        FileDiagnostics { path: path.to_owned(), producer: producer.to_owned(), version: None, diagnostics }
+        FileDiagnostics {
+            path: path.to_owned(),
+            producer: producer.to_owned(),
+            version: None,
+            diagnostics,
+        }
     }
 
     #[test]
     fn diagnostics_merge_producers_and_count() {
         let mut store = Diagnostics::default();
-        store.update(report("/w/a.rs", "rust-analyzer", vec![diagnostic(4, Severity::Error, "mismatched types")]));
-        store.update(report("/w/a.rs", "native", vec![diagnostic(1, Severity::Warning, "unused")]));
-        store.update(report("/w/src/b.py", "native", vec![diagnostic(0, Severity::Warning, "unused import")]));
+        store.update(report(
+            "/w/a.rs",
+            "rust-analyzer",
+            vec![diagnostic(4, Severity::Error, "mismatched types")],
+        ));
+        store.update(report(
+            "/w/a.rs",
+            "native",
+            vec![diagnostic(1, Severity::Warning, "unused")],
+        ));
+        store.update(report(
+            "/w/src/b.py",
+            "native",
+            vec![diagnostic(0, Severity::Warning, "unused import")],
+        ));
         assert_eq!(store.counts(), (1, 2));
         assert_eq!(store.counts_of("/w/a.rs"), (1, 1));
         let merged = store.of("/w/a.rs");
@@ -966,17 +1056,39 @@ mod tests {
     #[test]
     fn identical_reports_from_two_producers_show_once() {
         let mut store = Diagnostics::default();
-        store.update(report("/w/a.py", "native", vec![diagnostic(2, Severity::Error, "undefined name")]));
-        store.update(report("/w/a.py", "pyright", vec![diagnostic(2, Severity::Error, "undefined name")]));
+        store.update(report(
+            "/w/a.py",
+            "native",
+            vec![diagnostic(2, Severity::Error, "undefined name")],
+        ));
+        store.update(report(
+            "/w/a.py",
+            "pyright",
+            vec![diagnostic(2, Severity::Error, "undefined name")],
+        ));
         assert_eq!(store.of("/w/a.py").len(), 1);
     }
 
     #[test]
     fn tab_titles() {
-        let file = Tab { id: 1, kind: TabKind::File { path: "/w/src/main.rs".into() }, preview: false, pinned: false, dirty: false };
+        let file = Tab {
+            id: 1,
+            kind: TabKind::File {
+                path: "/w/src/main.rs".into(),
+            },
+            preview: false,
+            pinned: false,
+            dirty: false,
+        };
         assert_eq!(file.title(), "main.rs");
         assert_eq!(file.path(), Some("/w/src/main.rs"));
-        let diff = Tab { kind: TabKind::Diff { path: "/w/a.rs".into(), target: DiffTarget::Staged }, ..file.clone() };
+        let diff = Tab {
+            kind: TabKind::Diff {
+                path: "/w/a.rs".into(),
+                target: DiffTarget::Staged,
+            },
+            ..file.clone()
+        };
         assert_eq!(diff.title(), "a.rs (staged)");
     }
 }

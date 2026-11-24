@@ -32,7 +32,8 @@ pub fn generate(root: &Path) -> Result<()> {
     ensure!(!names.is_empty(), "{LIST} lists no icons");
 
     let css_url = stylesheet_url(&names);
-    let css = download(&css_url).context("Could not fetch the icon stylesheet from Google Fonts")?;
+    let css =
+        download(&css_url).context("Could not fetch the icon stylesheet from Google Fonts")?;
     let css = String::from_utf8(css).context("The icon stylesheet is not UTF-8")?;
     let font_url = font_url(&css).with_context(|| {
         format!(
@@ -42,7 +43,10 @@ pub fn generate(root: &Path) -> Result<()> {
         )
     })?;
     let font = download(font_url).context("Could not download the icon font")?;
-    ensure!(font.starts_with(b"wOF2"), "The downloaded icon font is not a WOFF2 file");
+    ensure!(
+        font.starts_with(b"wOF2"),
+        "The downloaded icon font is not a WOFF2 file"
+    );
 
     let output = root.join(OUTPUT);
     if let Some(parent) = output.parent() {
@@ -61,7 +65,10 @@ fn parse_names(list: &str) -> Result<BTreeSet<String>> {
         if name.is_empty() {
             continue;
         }
-        if !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+        if !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
             bail!("{LIST}:{}: `{name}` is not a valid icon name", index + 1);
         }
         names.insert(name.to_owned());
@@ -87,7 +94,14 @@ fn font_url(css: &str) -> Option<&str> {
 
 fn download(url: &str) -> Result<Vec<u8>> {
     let output = Command::new("curl")
-        .args(["--silent", "--show-error", "--fail", "--location", "--max-time", "120"])
+        .args([
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--location",
+            "--max-time",
+            "120",
+        ])
         .args(["-A", SIGNATURE.trim()])
         .arg(url)
         .output()
@@ -117,13 +131,19 @@ mod tests {
         let names = parse_names("zoom_in\nadd\n").unwrap();
         let url = stylesheet_url(&names);
         assert!(url.contains("icon_names=add,zoom_in&"), "{url}");
-        assert!(url.contains("Material+Symbols+Rounded:opsz,wght,FILL,GRAD@"), "{url}");
+        assert!(
+            url.contains("Material+Symbols+Rounded:opsz,wght,FILL,GRAD@"),
+            "{url}"
+        );
     }
 
     #[test]
     fn the_font_url_is_extracted_from_the_stylesheet() {
         let css = "@font-face {\n  src: url(https://fonts.gstatic.com/l/font?kit=abc&v=1) format('woff2');\n}";
-        assert_eq!(font_url(css), Some("https://fonts.gstatic.com/l/font?kit=abc&v=1"));
+        assert_eq!(
+            font_url(css),
+            Some("https://fonts.gstatic.com/l/font?kit=abc&v=1")
+        );
         assert_eq!(font_url("/* error */"), None);
         assert_eq!(font_url("src: url(data:font/woff2;base64,AAAA)"), None);
     }

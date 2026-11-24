@@ -28,7 +28,7 @@ use super::{
 use crate::{
     Source,
     index::Inner,
-    util::{ellipsize, hover_markdown, ident_at, is_identifier, location, primary_before, single_file_edit},
+    util::{hover_markdown, ident_at, is_identifier, location, primary_before, single_file_edit},
 };
 
 /// How many attribute accesses are evaluated when looking for the uses of a
@@ -50,7 +50,10 @@ enum Target<'a> {
     /// A name bound inside a function of this document.
     Local(Binding<'a>),
     /// A keyword argument: a parameter of the function being called.
-    Parameter { function: FuncRef, param: Param },
+    Parameter {
+        function: FuncRef,
+        param: Param,
+    },
 }
 
 struct Found<'a> {
@@ -95,7 +98,11 @@ impl<'a> StatementVisitor<'a> for ImportFinder<'a> {
 
 /// The dotted prefix of `name` (which starts at `start`) up to and including
 /// the segment containing `offset`, with that segment's range.
-fn dotted_segment(name: &str, start: usize, offset: usize) -> Option<(String, std::ops::Range<usize>)> {
+fn dotted_segment(
+    name: &str,
+    start: usize,
+    offset: usize,
+) -> Option<(String, std::ops::Range<usize>)> {
     let mut at = start;
     let mut path = String::new();
     for segment in name.split('.') {
@@ -121,12 +128,16 @@ fn import_target<'a>(cx: &Cx<'a>, offset: usize) -> Option<Found<'a>> {
     };
     finder.visit_body(&cx.file.parsed.syntax().body);
     let current = &cx.file.module;
-    let touches = |range: TextRange| range.start().to_usize() <= offset && offset <= range.end().to_usize();
+    let touches =
+        |range: TextRange| range.start().to_usize() <= offset && offset <= range.end().to_usize();
     match finder.found? {
         Stmt::Import(import) => {
             let alias = import.names.iter().find(|a| touches(a.name.range))?;
-            let (path, range) =
-                dotted_segment(alias.name.as_str(), alias.name.range.start().to_usize(), offset)?;
+            let (path, range) = dotted_segment(
+                alias.name.as_str(),
+                alias.name.range.start().to_usize(),
+                offset,
+            )?;
             let module = cx.engine.import_module(current, 0, &path)?;
             Some(Found {
                 target: Target::Module(module),
@@ -151,7 +162,13 @@ fn import_target<'a>(cx: &Cx<'a>, offset: usize) -> Option<Found<'a>> {
                 .iter()
                 .find(|a| a.asname.is_some() && touches(a.name.range))?;
             let module_name = import.module.as_ref().map(|m| m.as_str()).unwrap_or("");
-            let target = imported_name(cx.engine, current, import.level, module_name, alias.name.as_str())?;
+            let target = imported_name(
+                cx.engine,
+                current,
+                import.level,
+                module_name,
+                alias.name.as_str(),
+            )?;
             Some(Found {
                 target,
                 range: alias.name.range.start().to_usize()..alias.name.range.end().to_usize(),
@@ -412,7 +429,11 @@ fn describe_symbol(
                 };
                 return (code, symbol.doc.clone());
             }
-            let keyword = if function.is_async { "async def" } else { "def" };
+            let keyword = if function.is_async {
+                "async def"
+            } else {
+                "def"
+            };
             let mut lines: Vec<String> = function
                 .signatures
                 .iter()
@@ -420,9 +441,14 @@ fn describe_symbol(
                 .map(|s| format!("{keyword} {name}{}", s.label(false).0))
                 .collect();
             if function.signatures.len() > 6 {
-                lines.push(format!("# … {} more overloads", function.signatures.len() - 6));
+                lines.push(format!(
+                    "# … {} more overloads",
+                    function.signatures.len() - 6
+                ));
             }
-            if owner.is_some() && let Some(first) = lines.first_mut() {
+            if owner.is_some()
+                && let Some(first) = lines.first_mut()
+            {
                 *first = format!("(method) {first}");
             }
             (lines.join("\n"), symbol.doc.clone())
@@ -433,11 +459,10 @@ fn describe_symbol(
             } else {
                 format!("class {name}({})", class.bases.join(", "))
             };
-            let doc = symbol.doc.clone().or_else(|| {
-                class
-                    .member("__init__")
-                    .and_then(|init| init.doc.clone())
-            });
+            let doc = symbol
+                .doc
+                .clone()
+                .or_else(|| class.member("__init__").and_then(|init| init.doc.clone()));
             (code, doc)
         }
         Detail::Variable(variable) => {
@@ -599,7 +624,11 @@ pub(crate) fn definition(source: &Source<'_>, pos: Pos, index: &Inner) -> Vec<Lo
 }
 
 /// The signature of the call `pos` is inside of.
-pub(crate) fn signature_help(source: &Source<'_>, pos: Pos, index: &Inner) -> Option<SignatureHelp> {
+pub(crate) fn signature_help(
+    source: &Source<'_>,
+    pos: Pos,
+    index: &Inner,
+) -> Option<SignatureHelp> {
     with_cx(source, index, |cx| {
         let text = source.text;
         let offset = cx.file.offset(pos);
@@ -616,7 +645,11 @@ pub(crate) fn signature_help(source: &Source<'_>, pos: Pos, index: &Inner) -> Op
                     let (name, doc) = match &callee {
                         Ty::Class(class) => (
                             class.name().to_string(),
-                            function.symbol.doc.clone().or_else(|| class.symbol.doc.clone()),
+                            function
+                                .symbol
+                                .doc
+                                .clone()
+                                .or_else(|| class.symbol.doc.clone()),
                         ),
                         _ => (function.symbol.name.clone(), function.symbol.doc.clone()),
                     };
@@ -938,9 +971,4 @@ pub(crate) fn rename(
             .collect();
         Some(single_file_edit(source.path, edits))
     })
-}
-
-/// A one-line description of a parameter list, for outlines.
-pub(crate) fn signature_detail(signature: &Signature) -> String {
-    ellipsize(&signature.label(false).0, 80)
 }

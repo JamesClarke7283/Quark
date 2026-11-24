@@ -17,7 +17,10 @@ use crate::editor::docs::use_docs;
 fn matches_filter(symbol: &DocSymbol, needle: &str) -> bool {
     needle.is_empty()
         || symbol.name.to_lowercase().contains(needle)
-        || symbol.children.iter().any(|child| matches_filter(child, needle))
+        || symbol
+            .children
+            .iter()
+            .any(|child| matches_filter(child, needle))
 }
 
 /// The innermost symbol that contains `line`, as its path of names.
@@ -136,7 +139,11 @@ pub fn OutlinePanel() -> impl IntoView {
         });
     });
 
-    let detail = Signal::derive(move || app.active_path().map(|path| file_name(&path).to_owned()).unwrap_or_default());
+    let detail = Signal::derive(move || {
+        app.active_path()
+            .map(|path| file_name(&path).to_owned())
+            .unwrap_or_default()
+    });
     view! {
         <PanelHeader title="Outline" detail=detail>
             <IconButton

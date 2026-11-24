@@ -91,7 +91,11 @@ pub fn use_docs() -> Docs {
 fn edit_options(app: App, text: &str) -> EditOptions {
     app.settings.with_untracked(|settings| {
         let editor = &settings.editor;
-        let detected = if editor.detect_indentation { detect_indentation(text) } else { None };
+        let detected = if editor.detect_indentation {
+            detect_indentation(text)
+        } else {
+            None
+        };
         let (insert_spaces, tab_size) = detected.unwrap_or((editor.insert_spaces, editor.tab_size));
         EditOptions {
             tab_size: tab_size.clamp(1, 16),
@@ -116,15 +120,24 @@ impl Docs {
         app.install_hooks(|hooks| {
             hooks.active_document = Callback::new(move |()| docs.active_document());
             hooks.save_all = Callback::new(move |()| docs.save_all());
-            hooks.save = Callback::new(move |(path, done): (String, Callback<bool>)| docs.save(path, Some(done)));
+            hooks.save = Callback::new(move |(path, done): (String, Callback<bool>)| {
+                docs.save(path, Some(done))
+            });
         });
 
         // Documents whose tabs are gone are closed.
         Effect::new(move |_| {
-            let open: Vec<String> =
-                app.tabs.with(|tabs| tabs.iter().filter_map(|tab| tab.path().map(str::to_owned)).collect());
-            let stale: Vec<String> =
-                docs.map.with_value(|map| map.keys().filter(|path| !open.contains(path)).cloned().collect());
+            let open: Vec<String> = app.tabs.with(|tabs| {
+                tabs.iter()
+                    .filter_map(|tab| tab.path().map(str::to_owned))
+                    .collect()
+            });
+            let stale: Vec<String> = docs.map.with_value(|map| {
+                map.keys()
+                    .filter(|path| !open.contains(path))
+                    .cloned()
+                    .collect()
+            });
             for path in stale {
                 docs.close(&path);
             }
@@ -134,18 +147,22 @@ impl Docs {
         Effect::new(move |_| {
             let changed = app.fs_changed.get();
             for path in changed {
-                if let Some(handle) = docs.get(&path) {
-                    if handle.load.get_untracked() == Load::Text {
-                        docs.reload_from_disk(&path, handle);
-                    }
+                if let Some(handle) = docs.get(&path)
+                    && handle.load.get_untracked() == Load::Text
+                {
+                    docs.reload_from_disk(&path, handle);
                 }
             }
         });
 
         // Editing options follow the settings.
         Effect::new(move |_| {
-            let (close, indent) =
-                app.settings.with(|settings| (settings.editor.auto_close_brackets, settings.editor.auto_indent));
+            let (close, indent) = app.settings.with(|settings| {
+                (
+                    settings.editor.auto_close_brackets,
+                    settings.editor.auto_indent,
+                )
+            });
             docs.map.with_value(|map| {
                 for handle in map.values() {
                     handle.update(|doc| {
@@ -184,8 +201,14 @@ impl Docs {
                 Ok(file) => {
                     let language = Language::from_path(&path);
                     let options = edit_options(app, &file.text);
-                    let editor = Editor::new(&file.text, quark_syntax::config(language), options.clone());
-                    let open = DocOpen { path: path.clone(), language, version: editor.version(), text: editor.text() };
+                    let editor =
+                        Editor::new(&file.text, quark_syntax::config(language), options.clone());
+                    let open = DocOpen {
+                        path: path.clone(),
+                        language,
+                        version: editor.version(),
+                        text: editor.text(),
+                    };
                     handle.model.set_value(Some(Doc {
                         path: path.clone(),
                         editor,
@@ -217,13 +240,13 @@ impl Docs {
 
     fn close(&self, path: &str) {
         let removed = self.map.try_update_value(|map| map.remove(path)).flatten();
-        if let Some(handle) = removed {
-            if handle.load.get_untracked() == Load::Text {
-                let path = path.to_owned();
-                spawn(async move {
-                    _ = api::lang_did_close(&path).await;
-                });
-            }
+        if let Some(handle) = removed
+            && handle.load.get_untracked() == Load::Text
+        {
+            let path = path.to_owned();
+            spawn(async move {
+                _ = api::lang_did_close(&path).await;
+            });
         }
     }
 
@@ -242,11 +265,19 @@ impl Docs {
                 let new_lines = change.text.matches('\n').count() + 1;
                 doc.highlighter.edit(first, old_lines, new_lines);
             }
-            (doc.path.clone(), doc.editor.version(), doc.editor.is_dirty())
+            (
+                doc.path.clone(),
+                doc.editor.version(),
+                doc.editor.is_dirty(),
+            )
         });
-        let Some((path, version, dirty)) = sync else { return };
+        let Some((path, version, dirty)) = sync else {
+            return;
+        };
         let tab = app.tabs.with_untracked(|tabs| {
-            tabs.iter().find(|tab| matches!(&tab.kind, TabKind::File { path: open } if *open == path)).map(|tab| tab.id)
+            tabs.iter()
+                .find(|tab| matches!(&tab.kind, TabKind::File { path: open } if *open == path))
+                .map(|tab| tab.id)
         });
         if let Some(tab) = tab {
             app.set_dirty(tab, dirty);
@@ -268,8 +299,12 @@ impl Docs {
                 return;
             }
             refresh_changes(app, handle, path.clone());
-            let (mode, delay) =
-                app.settings.with_untracked(|settings| (settings.editor.auto_save, settings.editor.auto_save_delay_ms));
+            let (mode, delay) = app.settings.with_untracked(|settings| {
+                (
+                    settings.editor.auto_save,
+                    settings.editor.auto_save_delay_ms,
+                )
+            });
             if mode == quark_protocol::settings::AutoSave::AfterDelay {
                 sleep(delay.saturating_sub(350)).await;
                 if handle.text_rev.get_untracked() == stamp {
@@ -291,22 +326,31 @@ impl Docs {
         };
         spawn(async move {
             let (format, trim, final_newline) = app.settings.with_untracked(|settings| {
-                (settings.editor.format_on_save, settings.files.trim_trailing_whitespace, settings.files.insert_final_newline)
+                (
+                    settings.editor.format_on_save,
+                    settings.files.trim_trailing_whitespace,
+                    settings.files.insert_final_newline,
+                )
             });
             if format {
                 let options = handle.with(|doc| (doc.options.tab_size, doc.options.insert_spaces));
-                if let Some((tab_size, insert_spaces)) = options {
-                    if let Ok(edits) = api::lang_format(&path, u32::from(tab_size), insert_spaces).await {
-                        if !edits.is_empty() {
-                            let changes = handle.update(|doc| doc.editor.apply_edits(&edits)).unwrap_or_default();
-                            docs.changed(handle, changes);
-                        }
-                    }
+                if let Some((tab_size, insert_spaces)) = options
+                    && let Ok(edits) =
+                        api::lang_format(&path, u32::from(tab_size), insert_spaces).await
+                    && !edits.is_empty()
+                {
+                    let changes = handle
+                        .update(|doc| doc.editor.apply_edits(&edits))
+                        .unwrap_or_default();
+                    docs.changed(handle, changes);
                 }
             }
             if trim {
                 let changes = handle
-                    .update(|doc| doc.editor.exec(quark_editor::Command::TrimTrailingWhitespace))
+                    .update(|doc| {
+                        doc.editor
+                            .exec(quark_editor::Command::TrimTrailingWhitespace)
+                    })
                     .unwrap_or_default();
                 docs.changed(handle, changes);
             }
@@ -315,7 +359,13 @@ impl Docs {
                 if final_newline && !text.is_empty() && !text.ends_with('\n') {
                     text.push('\n');
                 }
-                (text, doc.eol, doc.encoding.clone(), doc.bom, doc.editor.version())
+                (
+                    text,
+                    doc.eol,
+                    doc.encoding.clone(),
+                    doc.bom,
+                    doc.editor.version(),
+                )
             });
             let Some((text, eol, encoding, bom, version)) = snapshot else {
                 if let Some(done) = done {
@@ -349,7 +399,10 @@ impl Docs {
                     }
                 }
                 Err(error) => {
-                    app.error(&format!("Could not save {}", quark_ui_kit::util::file_name(&path)), &error);
+                    app.error(
+                        &format!("Could not save {}", quark_ui_kit::util::file_name(&path)),
+                        &error,
+                    );
                     if let Some(done) = done {
                         done.run(false);
                     }
@@ -376,7 +429,9 @@ impl Docs {
         let docs = *self;
         let path = path.to_owned();
         spawn(async move {
-            let Ok(file) = api::fs_read_text(&path).await else { return };
+            let Ok(file) = api::fs_read_text(&path).await else {
+                return;
+            };
             let current = handle.with(|doc| (doc.editor.text(), doc.editor.is_dirty()));
             let Some((text, dirty)) = current else { return };
             if text == file.text {
@@ -385,22 +440,24 @@ impl Docs {
             if dirty {
                 let name = quark_ui_kit::util::file_name(&path).to_owned();
                 app.toast(
-                    Toast::warning(format!("{name} changed on disk while it has unsaved changes here."))
-                        .action("Load from disk", move || {
-                            let path = path.clone();
-                            spawn(async move {
-                                if let Ok(file) = api::fs_read_text(&path).await {
-                                    let changes = handle
-                                        .update(|doc| {
-                                            let changes = doc.editor.set_text(&file.text);
-                                            doc.editor.mark_saved();
-                                            changes
-                                        })
-                                        .unwrap_or_default();
-                                    docs.changed(handle, changes);
-                                }
-                            });
-                        }),
+                    Toast::warning(format!(
+                        "{name} changed on disk while it has unsaved changes here."
+                    ))
+                    .action("Load from disk", move || {
+                        let path = path.clone();
+                        spawn(async move {
+                            if let Ok(file) = api::fs_read_text(&path).await {
+                                let changes = handle
+                                    .update(|doc| {
+                                        let changes = doc.editor.set_text(&file.text);
+                                        doc.editor.mark_saved();
+                                        changes
+                                    })
+                                    .unwrap_or_default();
+                                docs.changed(handle, changes);
+                            }
+                        });
+                    }),
                 );
                 return;
             }
@@ -423,18 +480,27 @@ impl Docs {
         let handle = self.get(&path)?;
         handle.with(|doc| {
             let primary = doc.editor.primary();
-            let selection = (!primary.is_empty()).then(|| (primary.range(), doc.editor.slice(primary.range())));
-            ActiveDocument { path: doc.path.clone(), text: doc.editor.text(), selection }
+            let selection =
+                (!primary.is_empty()).then(|| (primary.range(), doc.editor.slice(primary.range())));
+            ActiveDocument {
+                path: doc.path.clone(),
+                text: doc.editor.text(),
+                selection,
+            }
         })
     }
 }
 
 /// Ask how the buffer differs from the committed file, for the gutter.
 fn refresh_changes(app: App, handle: DocHandle, path: String) {
-    if !app.settings.with_untracked(|settings| settings.git.gutter) || !app.git.with_untracked(|git| git.is_repo) {
+    if !app.settings.with_untracked(|settings| settings.git.gutter)
+        || !app.git.with_untracked(|git| git.is_repo)
+    {
         return;
     }
-    let Some(text) = handle.with(|doc| doc.editor.text()) else { return };
+    let Some(text) = handle.with(|doc| doc.editor.text()) else {
+        return;
+    };
     spawn(async move {
         if let Ok(changes) = api::git_line_changes(&path, &text).await {
             let changed = handle.update(|doc| {

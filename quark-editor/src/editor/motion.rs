@@ -6,10 +6,10 @@
 use quark_protocol::Pos;
 
 use super::Editor;
+use crate::Selection;
 use crate::buffer::to_u32;
 use crate::chars::CharClass;
 use crate::layout::{col_at_visual, visual_col};
-use crate::Selection;
 
 impl Editor {
     /// Moves the head of every cursor to wherever `target` says; `extend`
@@ -189,7 +189,11 @@ impl Editor {
             let (start, end) = ed.buf.line_bounds(line);
             let first = ed.first_non_blank(line);
             // A line of nothing but white space has no "first non-blank".
-            let indent = if first == end { 0 } else { to_u32(first - start) };
+            let indent = if first == end {
+                0
+            } else {
+                to_u32(first - start)
+            };
             let col = if sel.head.col == indent { 0 } else { indent };
             (Pos::new(sel.head.line, col), None)
         });

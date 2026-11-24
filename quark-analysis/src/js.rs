@@ -19,7 +19,8 @@ use oxc_span::SourceType;
 use quark_protocol::{
     Language, Location, Pos, Range, Severity,
     lang::{
-        CompletionItem, CompletionList, Diagnostic, DocSymbol, Hover, RunnableKind, RunnableSite, SymbolKind,
+        CompletionItem, CompletionList, Diagnostic, DocSymbol, Hover, RunnableKind, RunnableSite,
+        SymbolKind,
     },
     text::LineIndex,
 };
@@ -30,18 +31,93 @@ use crate::{
 };
 
 const KEYWORDS: &[&str] = &[
-    "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
-    "else", "export", "extends", "false", "finally", "for", "from", "function", "if", "import", "in", "instanceof",
-    "let", "new", "null", "of", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof",
-    "undefined", "var", "void", "while", "yield",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "null",
+    "of",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "yield",
 ];
 const TS_KEYWORDS: &[&str] = &[
-    "abstract", "any", "as", "boolean", "declare", "enum", "implements", "interface", "keyof", "namespace", "never",
-    "number", "private", "protected", "public", "readonly", "satisfies", "string", "type", "unknown",
+    "abstract",
+    "any",
+    "as",
+    "boolean",
+    "declare",
+    "enum",
+    "implements",
+    "interface",
+    "keyof",
+    "namespace",
+    "never",
+    "number",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "satisfies",
+    "string",
+    "type",
+    "unknown",
 ];
 const GLOBALS: &[&str] = &[
-    "Array", "Boolean", "Date", "Error", "JSON", "Map", "Math", "Number", "Object", "Promise", "RegExp", "Set",
-    "String", "Symbol", "console", "document", "fetch", "globalThis", "process", "setTimeout", "window",
+    "Array",
+    "Boolean",
+    "Date",
+    "Error",
+    "JSON",
+    "Map",
+    "Math",
+    "Number",
+    "Object",
+    "Promise",
+    "RegExp",
+    "Set",
+    "String",
+    "Symbol",
+    "console",
+    "document",
+    "fetch",
+    "globalThis",
+    "process",
+    "setTimeout",
+    "window",
 ];
 
 fn source_type(source: &Source<'_>) -> SourceType {
@@ -65,7 +141,7 @@ fn convert(diagnostic: &OxcDiagnostic, text: &str, index: &LineIndex) -> Diagnos
         .unwrap_or_default();
     let mut message = diagnostic.message.to_string();
     if let Some(help) = &diagnostic.help {
-        message.push_str("\n");
+        message.push('\n');
         message.push_str(help);
     }
     Diagnostic {
@@ -94,10 +170,21 @@ pub(crate) fn diagnostics(source: &Source<'_>) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source.text, source_type(source)).parse();
     let index = LineIndex::new(source.text);
-    let mut out: Vec<Diagnostic> = parsed.diagnostics.iter().map(|error| convert(error, source.text, &index)).collect();
+    let mut out: Vec<Diagnostic> = parsed
+        .diagnostics
+        .iter()
+        .map(|error| convert(error, source.text, &index))
+        .collect();
     if out.is_empty() {
-        let checked = SemanticBuilder::new().with_check_syntax_error(true).build(&parsed.program);
-        out.extend(checked.diagnostics.iter().map(|error| convert(error, source.text, &index)));
+        let checked = SemanticBuilder::new()
+            .with_check_syntax_error(true)
+            .build(&parsed.program);
+        out.extend(
+            checked
+                .diagnostics
+                .iter()
+                .map(|error| convert(error, source.text, &index)),
+        );
     }
     out.sort_by_key(|diagnostic| diagnostic.range.start);
     out.dedup_by(|a, b| a.range == b.range && a.message == b.message);
@@ -116,7 +203,13 @@ struct Declaration<'a> {
 fn leading_ident(text: &str) -> &str {
     let end = text
         .char_indices()
-        .find(|(index, c)| if *index == 0 { !is_ident_start(*c, true) } else { !is_ident_continue(*c, true) })
+        .find(|(index, c)| {
+            if *index == 0 {
+                !is_ident_start(*c, true)
+            } else {
+                !is_ident_continue(*c, true)
+            }
+        })
         .map_or(text.len(), |(index, _)| index);
     &text[..end]
 }
@@ -144,7 +237,9 @@ fn declaration(line: &str) -> Option<Declaration<'_>> {
         ("let ", SymbolKind::Variable),
     ];
     for (keyword, kind) in keywords.into_iter().chain([("var ", SymbolKind::Variable)]) {
-        let Some(after) = rest.strip_prefix(keyword) else { continue };
+        let Some(after) = rest.strip_prefix(keyword) else {
+            continue;
+        };
         let skipped = after.len() - after.trim_start().len();
         let name = leading_ident(after.trim_start());
         if name.is_empty() {
@@ -155,14 +250,24 @@ fn declaration(line: &str) -> Option<Declaration<'_>> {
         let is_function = matches!(kind, SymbolKind::Constant | SymbolKind::Variable)
             && tail
                 .strip_prefix('=')
-                .or_else(|| tail.split_once('=').filter(|(annotation, _)| annotation.starts_with(':')).map(|(_, value)| value))
+                .or_else(|| {
+                    tail.split_once('=')
+                        .filter(|(annotation, _)| annotation.starts_with(':'))
+                        .map(|(_, value)| value)
+                })
                 .map(str::trim_start)
                 .is_some_and(|value| {
-                    value.starts_with("function") || value.starts_with("async") || value.contains("=>")
+                    value.starts_with("function")
+                        || value.starts_with("async")
+                        || value.contains("=>")
                 });
         return Some(Declaration {
             name,
-            kind: if is_function { SymbolKind::Function } else { kind },
+            kind: if is_function {
+                SymbolKind::Function
+            } else {
+                kind
+            },
             at: offset + keyword.len() + skipped,
         });
     }
@@ -174,7 +279,18 @@ fn member(line: &str) -> Option<Declaration<'_>> {
     let indent = line.len() - line.trim_start().len();
     let mut rest = &line[indent..];
     let mut offset = indent;
-    for prefix in ["public ", "private ", "protected ", "static ", "readonly ", "async ", "override ", "get ", "set ", "#"] {
+    for prefix in [
+        "public ",
+        "private ",
+        "protected ",
+        "static ",
+        "readonly ",
+        "async ",
+        "override ",
+        "get ",
+        "set ",
+        "#",
+    ] {
         if let Some(stripped) = rest.strip_prefix(prefix) {
             offset += rest.len() - stripped.len();
             rest = stripped;
@@ -186,16 +302,31 @@ fn member(line: &str) -> Option<Declaration<'_>> {
     }
     let tail = rest[name.len()..].trim_start();
     let kind = if tail.starts_with('(') || tail.starts_with('<') {
-        if !line.trim_end().ends_with('{') && !line.contains("):") && !line.trim_end().ends_with(';') {
+        if !line.trim_end().ends_with('{')
+            && !line.contains("):")
+            && !line.trim_end().ends_with(';')
+        {
             return None;
         }
-        if name == "constructor" { SymbolKind::Constructor } else { SymbolKind::Method }
-    } else if tail.starts_with(':') || tail.starts_with('=') || tail.starts_with(';') || tail.starts_with('?') {
+        if name == "constructor" {
+            SymbolKind::Constructor
+        } else {
+            SymbolKind::Method
+        }
+    } else if tail.starts_with(':')
+        || tail.starts_with('=')
+        || tail.starts_with(';')
+        || tail.starts_with('?')
+    {
         SymbolKind::Property
     } else {
         return None;
     };
-    Some(Declaration { name, kind, at: offset })
+    Some(Declaration {
+        name,
+        kind,
+        at: offset,
+    })
 }
 
 fn brace_delta(line: &str) -> i32 {
@@ -226,32 +357,40 @@ pub(crate) fn document_symbols(source: &Source<'_>) -> Vec<DocSymbol> {
                 detail: None,
                 kind: declared.kind,
                 range: Range::on_line(number, 0, width),
-                selection: Range::on_line(number, start, start + declared.name.chars().count() as u32),
+                selection: Range::on_line(
+                    number,
+                    start,
+                    start + declared.name.chars().count() as u32,
+                ),
                 children: Vec::new(),
             }
         };
         if depth == 0 {
             if let Some(declared) = declaration(line) {
                 out.push(make(&declared));
-                class = matches!(declared.kind, SymbolKind::Class | SymbolKind::Interface | SymbolKind::Enum)
-                    .then_some((out.len() - 1, 1));
+                class = matches!(
+                    declared.kind,
+                    SymbolKind::Class | SymbolKind::Interface | SymbolKind::Enum
+                )
+                .then_some((out.len() - 1, 1));
             }
-        } else if let Some((index, body_depth)) = class {
-            if depth == body_depth {
-                if let Some(declared) = member(line) {
-                    out[index].children.push(make(&declared));
-                }
-            }
+        } else if let Some((index, body_depth)) = class
+            && depth == body_depth
+            && let Some(declared) = member(line)
+        {
+            out[index].children.push(make(&declared));
         }
         depth = (depth + brace_delta(line)).max(0);
         if depth == 0 {
             if let Some((index, _)) = class.take() {
                 // The declaration covers its whole body.
                 out[index].range.end = Pos::new(number, width);
-            } else if let Some(last) = out.last_mut() {
-                if last.range.end.line < number && last.range.start.line < number && brace_delta(line) < 0 {
-                    last.range.end = Pos::new(number, width);
-                }
+            } else if let Some(last) = out.last_mut()
+                && last.range.end.line < number
+                && last.range.start.line < number
+                && brace_delta(line) < 0
+            {
+                last.range.end = Pos::new(number, width);
             }
         }
     }
@@ -281,21 +420,26 @@ pub(crate) fn runnable_sites(source: &Source<'_>) -> Vec<RunnableSite> {
         let is_test = matches!(call, "test" | "it" | "bench");
         let after = &trimmed[call.len()..];
         let is_call = after.starts_with('(') || after.starts_with('.');
-        if (is_suite || is_test) && is_call {
-            if let Some(name) = first_string(after) {
-                let indent = (line.len() - trimmed.len()) as u32;
-                let mut test_path: Vec<String> = suites.iter().map(|(name, _)| name.clone()).collect();
-                test_path.push(name.to_owned());
-                out.push(RunnableSite {
-                    label: name.to_owned(),
-                    kind: if call == "bench" { RunnableKind::Bench } else { RunnableKind::Test },
-                    range: Range::on_line(number as u32, indent, indent + call.chars().count() as u32),
-                    test_path,
-                    is_suite,
-                });
-                if is_suite {
-                    suites.push((name.to_owned(), depth + 1));
-                }
+        if (is_suite || is_test)
+            && is_call
+            && let Some(name) = first_string(after)
+        {
+            let indent = (line.len() - trimmed.len()) as u32;
+            let mut test_path: Vec<String> = suites.iter().map(|(name, _)| name.clone()).collect();
+            test_path.push(name.to_owned());
+            out.push(RunnableSite {
+                label: name.to_owned(),
+                kind: if call == "bench" {
+                    RunnableKind::Bench
+                } else {
+                    RunnableKind::Test
+                },
+                range: Range::on_line(number as u32, indent, indent + call.chars().count() as u32),
+                test_path,
+                is_suite,
+            });
+            if is_suite {
+                suites.push((name.to_owned(), depth + 1));
             }
         }
         depth = (depth + brace_delta(line)).max(0);
@@ -324,11 +468,15 @@ pub(crate) fn completions(source: &Source<'_>, pos: Pos) -> CompletionList {
         ..CompletionItem::default()
     };
     let lower = prefix.to_lowercase();
-    let wanted = |candidate: &str| candidate.to_lowercase().starts_with(&lower) && candidate != prefix;
+    let wanted =
+        |candidate: &str| candidate.to_lowercase().starts_with(&lower) && candidate != prefix;
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut items = Vec::new();
 
-    for symbol in document_symbols(source).iter().flat_map(|symbol| std::iter::once(symbol).chain(&symbol.children)) {
+    for symbol in document_symbols(source)
+        .iter()
+        .flat_map(|symbol| std::iter::once(symbol).chain(&symbol.children))
+    {
         if wanted(&symbol.name) && seen.insert(leak_free(&symbol.name, source.text)) {
             items.push(item(&symbol.name, symbol.kind, 0));
         }
@@ -338,16 +486,29 @@ pub(crate) fn completions(source: &Source<'_>, pos: Pos) -> CompletionList {
         match ident_at(source.text, cursor, true) {
             Some((from, to)) if to > cursor => {
                 let word = &source.text[from..to];
-                if word.len() > 1 && wanted(word) && !(from..=to).contains(&offset) && seen.insert(word) {
+                if word.len() > 1
+                    && wanted(word)
+                    && !(from..=to).contains(&offset)
+                    && seen.insert(word)
+                {
                     items.push(item(word, SymbolKind::Text, 1));
                 }
                 cursor = to.max(cursor + 1);
             }
-            _ => cursor += source.text[cursor..].chars().next().map_or(1, char::len_utf8),
+            _ => {
+                cursor += source.text[cursor..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8)
+            }
         }
     }
     let typescript = matches!(source.language, Language::TypeScript | Language::Tsx);
-    for keyword in KEYWORDS.iter().chain(if typescript { TS_KEYWORDS.iter() } else { [].iter() }) {
+    for keyword in KEYWORDS.iter().chain(if typescript {
+        TS_KEYWORDS.iter()
+    } else {
+        [].iter()
+    }) {
         if !prefix.is_empty() && wanted(keyword) && seen.insert(keyword) {
             items.push(item(keyword, SymbolKind::Keyword, 2));
         }
@@ -358,7 +519,10 @@ pub(crate) fn completions(source: &Source<'_>, pos: Pos) -> CompletionList {
         }
     }
     items.truncate(200);
-    CompletionList { items, incomplete: false }
+    CompletionList {
+        items,
+        incomplete: false,
+    }
 }
 
 /// A `&str` from `text` equal to `name`, so the set above can borrow.
@@ -370,9 +534,14 @@ fn leak_free<'a>(name: &str, text: &'a str) -> &'a str {
 pub(crate) fn definition(source: &Source<'_>, pos: Pos) -> Vec<Location> {
     let index = LineIndex::new(source.text);
     let offset = index.offset_at(source.text, pos);
-    let Some((start, end)) = ident_at(source.text, offset, true) else { return Vec::new() };
+    let Some((start, end)) = ident_at(source.text, offset, true) else {
+        return Vec::new();
+    };
     let name = &source.text[start..end];
-    for symbol in document_symbols(source).iter().flat_map(|symbol| std::iter::once(symbol).chain(&symbol.children)) {
+    for symbol in document_symbols(source)
+        .iter()
+        .flat_map(|symbol| std::iter::once(symbol).chain(&symbol.children))
+    {
         if symbol.name == name {
             return vec![location(source.path, symbol.selection)];
         }
@@ -384,15 +553,25 @@ pub(crate) fn definition(source: &Source<'_>, pos: Pos) -> Vec<Location> {
             let at = from + found;
             let before = line[..at].trim_end();
             let after = &line[at + name.len()..];
-            let whole = !line[..at].chars().next_back().is_some_and(|c| is_ident_continue(c, true))
-                && !after.chars().next().is_some_and(|c| is_ident_continue(c, true));
-            let declares = before.ends_with("let") || before.ends_with("const") || before.ends_with("var");
+            let whole = !line[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| is_ident_continue(c, true))
+                && !after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| is_ident_continue(c, true));
+            let declares =
+                before.ends_with("let") || before.ends_with("const") || before.ends_with("var");
             let parameter = (before.ends_with('(') || before.ends_with(','))
                 && (after.trim_start().starts_with([':', ',', ')', '=']))
-                && (line.contains("=>") || line.contains("function") || line.trim_end().ends_with('{'));
+                && (line.contains("=>")
+                    || line.contains("function")
+                    || line.trim_end().ends_with('{'));
             if whole && (declares || parameter) {
                 let column = line[..at].chars().count() as u32;
-                let range = Range::on_line(number as u32, column, column + name.chars().count() as u32);
+                let range =
+                    Range::on_line(number as u32, column, column + name.chars().count() as u32);
                 return vec![location(source.path, range)];
             }
             from = at + name.len();
@@ -404,10 +583,21 @@ pub(crate) fn definition(source: &Source<'_>, pos: Pos) -> Vec<Location> {
 /// The declaration line of the name at `pos`.
 pub(crate) fn hover(source: &Source<'_>, pos: Pos) -> Option<Hover> {
     let target = definition(source, pos).into_iter().next()?;
-    let line = source.text.split('\n').nth(target.range.start.line as usize)?.trim();
+    let line = source
+        .text
+        .split('\n')
+        .nth(target.range.start.line as usize)?
+        .trim();
     let shown = line.trim_end_matches('{').trim_end();
-    let language = if matches!(source.language, Language::TypeScript | Language::Tsx) { "typescript" } else { "javascript" };
-    Some(Hover { contents: format!("```{language}\n{shown}\n```"), range: None })
+    let language = if matches!(source.language, Language::TypeScript | Language::Tsx) {
+        "typescript"
+    } else {
+        "javascript"
+    };
+    Some(Hover {
+        contents: format!("```{language}\n{shown}\n```"),
+        range: None,
+    })
 }
 
 #[cfg(test)]
@@ -417,7 +607,12 @@ mod tests {
     use super::*;
 
     fn source<'a>(path: &'a str, text: &'a str) -> Source<'a> {
-        Source { path: Path::new(path), text, language: Language::from_path(path), root: None }
+        Source {
+            path: Path::new(path),
+            text,
+            language: Language::from_path(path),
+            root: None,
+        }
     }
 
     #[test]
@@ -427,21 +622,36 @@ mod tests {
         assert_eq!(found[0].severity, Severity::Error);
         assert_eq!(found[0].range.start.line, 0);
         assert!(diagnostics(&source("a.ts", "export const ok: number = 1;\n")).is_empty());
-        assert!(diagnostics(&source("a.tsx", "const el = <div className=\"x\">hi</div>;\n")).is_empty());
+        assert!(
+            diagnostics(&source(
+                "a.tsx",
+                "const el = <div className=\"x\">hi</div>;\n"
+            ))
+            .is_empty()
+        );
     }
 
     #[test]
     fn early_errors_come_from_the_semantic_pass() {
         let found = diagnostics(&source("a.js", "let a = 1;\nlet a = 2;\n"));
         assert!(!found.is_empty());
-        assert!(found[0].message.to_lowercase().contains("already been declared"), "{found:?}");
+        assert!(
+            found[0]
+                .message
+                .to_lowercase()
+                .contains("already been declared"),
+            "{found:?}"
+        );
     }
 
     #[test]
     fn the_outline_lists_declarations_and_members() {
         let text = "import x from 'y';\nexport function load(id: number) {\n  return id;\n}\nconst add = (a, b) => a + b;\nexport class Store extends Base {\n  items: string[] = [];\n  constructor() {\n    super();\n  }\n  async refresh(): Promise<void> {\n  }\n}\ninterface Props { a: number }\ntype Id = string;\nlet count = 0;\n";
         let symbols = document_symbols(&source("a.ts", text));
-        let names: Vec<(&str, SymbolKind)> = symbols.iter().map(|symbol| (symbol.name.as_str(), symbol.kind)).collect();
+        let names: Vec<(&str, SymbolKind)> = symbols
+            .iter()
+            .map(|symbol| (symbol.name.as_str(), symbol.kind))
+            .collect();
         assert_eq!(
             names,
             [
@@ -453,7 +663,11 @@ mod tests {
                 ("count", SymbolKind::Variable),
             ]
         );
-        let members: Vec<&str> = symbols[2].children.iter().map(|symbol| symbol.name.as_str()).collect();
+        let members: Vec<&str> = symbols[2]
+            .children
+            .iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect();
         assert_eq!(members, ["items", "constructor", "refresh"]);
         assert_eq!(symbols[2].range.end.line, 12);
         assert_eq!(symbols[0].selection, Range::on_line(1, 16, 20));
@@ -463,10 +677,19 @@ mod tests {
     fn tests_are_found_with_their_suites() {
         let text = "describe('math', () => {\n  it('adds', () => {});\n  describe(\"more\", () => {\n    test.only(`subtracts`, () => {});\n  });\n});\ntest('alone', () => {});\n";
         let sites = runnable_sites(&source("a.test.ts", text));
-        let paths: Vec<Vec<&str>> = sites.iter().map(|site| site.test_path.iter().map(String::as_str).collect()).collect();
+        let paths: Vec<Vec<&str>> = sites
+            .iter()
+            .map(|site| site.test_path.iter().map(String::as_str).collect())
+            .collect();
         assert_eq!(
             paths,
-            [vec!["math"], vec!["math", "adds"], vec!["math", "more"], vec!["math", "more", "subtracts"], vec!["alone"]]
+            [
+                vec!["math"],
+                vec!["math", "adds"],
+                vec!["math", "more"],
+                vec!["math", "more", "subtracts"],
+                vec!["alone"]
+            ]
         );
         assert!(sites[0].is_suite && !sites[1].is_suite);
     }
@@ -478,7 +701,11 @@ mod tests {
         let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(labels.first(), Some(&"loadUser"));
         assert!(!labels.contains(&"limit"));
-        assert!(completions(&source("a.js", "console."), Pos::new(0, 8)).items.is_empty());
+        assert!(
+            completions(&source("a.js", "console."), Pos::new(0, 8))
+                .items
+                .is_empty()
+        );
     }
 
     #[test]
@@ -489,7 +716,12 @@ mod tests {
         assert_eq!(found[0].range, Range::on_line(0, 16, 20));
         let parameter = definition(&src, Pos::new(1, 10));
         assert_eq!(parameter[0].range, Range::on_line(0, 21, 23));
-        assert!(hover(&src, Pos::new(3, 1)).unwrap().contents.contains("export function load(id: number)"));
+        assert!(
+            hover(&src, Pos::new(3, 1))
+                .unwrap()
+                .contents
+                .contains("export function load(id: number)")
+        );
         assert!(definition(&src, Pos::new(1, 3)).is_empty());
     }
 }

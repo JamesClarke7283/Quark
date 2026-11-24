@@ -54,9 +54,15 @@ fn place(anchor: &web_sys::Element) -> String {
             // Below, unless that would leave the window.
             let center = (rect.left() + rect.width() / 2.0).clamp(70.0, vw - 70.0);
             if rect.bottom() + 36.0 > vh {
-                format!("left:{center:.0}px;bottom:{:.0}px;transform:translateX(-50%)", vh - rect.top() + gap)
+                format!(
+                    "left:{center:.0}px;bottom:{:.0}px;transform:translateX(-50%)",
+                    vh - rect.top() + gap
+                )
             } else {
-                format!("left:{center:.0}px;top:{:.0}px;transform:translateX(-50%)", rect.bottom() + gap)
+                format!(
+                    "left:{center:.0}px;top:{:.0}px;transform:translateX(-50%)",
+                    rect.bottom() + gap
+                )
             }
         }
     }
@@ -72,7 +78,8 @@ pub fn TooltipHost() -> impl IntoView {
     let last_visible = Rc::new(Cell::new(f64::NEG_INFINITY));
 
     let hide = {
-        let (anchor, generation, last_visible) = (anchor.clone(), generation.clone(), last_visible.clone());
+        let (anchor, generation, last_visible) =
+            (anchor.clone(), generation.clone(), last_visible.clone());
         move || {
             anchor.set(None);
             generation.set(generation.get().wrapping_add(1));
@@ -84,8 +91,12 @@ pub fn TooltipHost() -> impl IntoView {
     };
 
     let over = window_event_listener(ev::pointerover, {
-        let (anchor, generation, last_visible, hide) =
-            (anchor.clone(), generation.clone(), last_visible.clone(), hide.clone());
+        let (anchor, generation, last_visible, hide) = (
+            anchor.clone(),
+            generation.clone(),
+            last_visible.clone(),
+            hide.clone(),
+        );
         move |event| {
             if event.pointer_type() == "touch" {
                 return;
@@ -118,8 +129,14 @@ pub fn TooltipHost() -> impl IntoView {
                     if text.is_empty() {
                         return;
                     }
-                    let keys = element.get_attribute("data-tip-keys").filter(|keys| !keys.is_empty());
-                    tip.set(Some(Tip { text, keys, style: place(&element) }));
+                    let keys = element
+                        .get_attribute("data-tip-keys")
+                        .filter(|keys| !keys.is_empty());
+                    tip.set(Some(Tip {
+                        text,
+                        keys,
+                        style: place(&element),
+                    }));
                 }
             };
             if tip.with_untracked(Option::is_some) || now_ms() - last_visible.get() < WARM_MS {

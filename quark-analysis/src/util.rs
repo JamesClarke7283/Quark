@@ -50,6 +50,7 @@ impl<'a> Doc<'a> {
     }
 
     /// Byte offsets covered by `range`.
+    #[cfg(test)]
     pub fn byte_range(&self, range: Range) -> std::ops::Range<usize> {
         self.index.byte_range(self.text, range)
     }
@@ -88,25 +89,10 @@ impl<'a> Doc<'a> {
         Range::new(Pos::ZERO, Pos::new(0, 1))
     }
 
-    /// The text of `line` without its terminator.
-    pub fn line_text(&self, line: u32) -> &'a str {
-        self.index.line_text(self.text, line)
-    }
-
-    /// Byte offset at which `line` starts.
-    pub fn line_start(&self, line: u32) -> usize {
-        self.index.line_start(line)
-    }
-
     /// Byte range of the content of the line containing `offset`.
     pub fn line_range_at(&self, offset: usize) -> std::ops::Range<usize> {
         let line = self.index.line_of(offset.min(self.text.len()));
         self.index.line_range(self.text, line)
-    }
-
-    /// Zero-based line of byte `offset`.
-    pub fn line_of(&self, offset: usize) -> u32 {
-        self.index.line_of(offset)
     }
 }
 
@@ -134,9 +120,7 @@ pub(crate) fn is_ident_continue(c: char, dollar: bool) -> bool {
 pub(crate) fn is_identifier(name: &str, dollar: bool) -> bool {
     let mut chars = name.chars();
     match chars.next() {
-        Some(first) if is_ident_start(first, dollar) => {
-            chars.all(|c| is_ident_continue(c, dollar))
-        }
+        Some(first) if is_ident_start(first, dollar) => chars.all(|c| is_ident_continue(c, dollar)),
         _ => false,
     }
 }
@@ -269,7 +253,11 @@ fn matching_open(bytes: &[u8], close: usize, limit: usize) -> Option<usize> {
 ///
 /// This works on text alone so that it gives the same answer in a document
 /// that does not parse. `dollar` enables `$` in identifiers and `?.` chains.
-pub(crate) fn primary_before(text: &str, end: usize, dollar: bool) -> Option<std::ops::Range<usize>> {
+pub(crate) fn primary_before(
+    text: &str,
+    end: usize,
+    dollar: bool,
+) -> Option<std::ops::Range<usize>> {
     let end = floor_boundary(text, end);
     let bytes = text.as_bytes();
     let limit = end.saturating_sub(SCAN_LIMIT);
@@ -295,7 +283,10 @@ pub(crate) fn primary_before(text: &str, end: usize, dollar: bool) -> Option<std
                 let mut prefix = i;
                 while prefix > 0
                     && i - prefix < 3
-                    && matches!(bytes[prefix - 1].to_ascii_lowercase(), b'r' | b'b' | b'f' | b'u' | b't')
+                    && matches!(
+                        bytes[prefix - 1].to_ascii_lowercase(),
+                        b'r' | b'b' | b'f' | b'u' | b't'
+                    )
                 {
                     prefix -= 1;
                 }
@@ -436,11 +427,6 @@ impl Completions {
         Self::default()
     }
 
-    /// Whether an item with this label was already added.
-    pub fn contains(&self, label: &str) -> bool {
-        self.seen.contains(label)
-    }
-
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -572,7 +558,10 @@ mod tests {
         }
         assert_eq!(primary("x = foo"), Some("foo"));
         assert_eq!(primary("x = foo.bar.baz"), Some("foo.bar.baz"));
-        assert_eq!(primary("return self.items[0].name"), Some("self.items[0].name"));
+        assert_eq!(
+            primary("return self.items[0].name"),
+            Some("self.items[0].name")
+        );
         assert_eq!(primary("y = f(a, (b, c))[i]"), Some("f(a, (b, c))[i]"));
         assert_eq!(primary("print(\"a.b)\".upper()"), Some("\"a.b)\".upper()"));
         assert_eq!(primary("x = rb'raw'"), Some("rb'raw'"));
@@ -581,8 +570,10 @@ mod tests {
         assert_eq!(primary("w = (a + b)"), Some("(a + b)"));
         assert_eq!(primary("a + b"), Some("b"));
         assert_eq!(primary("q = a?.b"), Some("a?.b"));
-        assert_eq!(primary("fetch(url)\n  .then(r => r.json())\n  .then(show)"),
-            Some("fetch(url)\n  .then(r => r.json())\n  .then(show)"));
+        assert_eq!(
+            primary("fetch(url)\n  .then(r => r.json())\n  .then(show)"),
+            Some("fetch(url)\n  .then(r => r.json())\n  .then(show)")
+        );
         assert_eq!(primary("[...items"), Some("items"));
         assert_eq!(primary("s = \"\"\"doc\"\"\""), Some("\"\"\"doc\"\"\""));
         assert_eq!(primary("x = 1.5"), Some("1.5"));

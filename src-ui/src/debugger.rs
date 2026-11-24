@@ -11,8 +11,8 @@ use leptos::prelude::*;
 use quark_protocol::{
     Pos, Range,
     debug::{
-        DebugEvent, DebugEventEnvelope, DebugSessionId, DebugThread, OutputCategory, Scope, SessionState, StackFrame,
-        Variable,
+        DebugEvent, DebugEventEnvelope, DebugSessionId, DebugThread, OutputCategory, Scope,
+        SessionState, StackFrame, Variable,
     },
     events,
     settings::PanelId,
@@ -91,32 +91,35 @@ impl Debugger {
         ipc::on::<DebugEventEnvelope>(events::DEBUG_EVENT, move |envelope| {
             let session = envelope.session;
             match envelope.event {
-            DebugEvent::Started { info } => {
-                debugger.console.set(Vec::new());
-                debugger.log("info", format!("Debugging {} with {}.", info.name, info.adapter));
-            }
-            DebugEvent::Output { category, text } => {
-                let kind = match category {
-                    OutputCategory::Stdout => "out",
-                    OutputCategory::Stderr => "err",
-                    OutputCategory::Console => "info",
-                    OutputCategory::Important => "error",
-                };
-                debugger.log(kind, text);
-            }
-            DebugEvent::Exited { code } => {
-                debugger.log(
-                    "info",
-                    match code {
-                        Some(code) => format!("The program exited with code {code}."),
-                        None => "The program ended.".to_owned(),
-                    },
-                );
-            }
-            DebugEvent::Error { message } => debugger.log("error", message),
-            DebugEvent::Stopped { thread, .. } => debugger.refresh(app, session, thread),
-            DebugEvent::Running { .. } | DebugEvent::Ended => debugger.clear_stop(),
-            DebugEvent::Breakpoints { .. } => {}
+                DebugEvent::Started { info } => {
+                    debugger.console.set(Vec::new());
+                    debugger.log(
+                        "info",
+                        format!("Debugging {} with {}.", info.name, info.adapter),
+                    );
+                }
+                DebugEvent::Output { category, text } => {
+                    let kind = match category {
+                        OutputCategory::Stdout => "out",
+                        OutputCategory::Stderr => "err",
+                        OutputCategory::Console => "info",
+                        OutputCategory::Important => "error",
+                    };
+                    debugger.log(kind, text);
+                }
+                DebugEvent::Exited { code } => {
+                    debugger.log(
+                        "info",
+                        match code {
+                            Some(code) => format!("The program exited with code {code}."),
+                            None => "The program ended.".to_owned(),
+                        },
+                    );
+                }
+                DebugEvent::Error { message } => debugger.log("error", message),
+                DebugEvent::Stopped { thread, .. } => debugger.refresh(app, session, thread),
+                DebugEvent::Running { .. } | DebugEvent::Ended => debugger.clear_stop(),
+                DebugEvent::Breakpoints { .. } => {}
             }
         });
         app.register_all(commands(app, debugger));
@@ -133,7 +136,11 @@ impl Debugger {
         self.console.update(|lines| {
             // Output arrives in pieces; keep pieces of one stream together.
             match lines.last_mut() {
-                Some(last) if last.kind == kind && matches!(kind, "out" | "err") && !last.text.ends_with('\n') => {
+                Some(last)
+                    if last.kind == kind
+                        && matches!(kind, "out" | "err")
+                        && !last.text.ends_with('\n') =>
+                {
                     last.text.push_str(&text);
                 }
                 _ => lines.push(ConsoleLine { id, kind, text }),
@@ -157,11 +164,17 @@ impl Debugger {
     fn refresh(self, app: App, session: DebugSessionId, thread: Option<i64>) {
         spawn(async move {
             let threads = api::debug_threads(session).await.unwrap_or_default();
-            let thread = thread.or_else(|| threads.first().map(|thread| thread.id)).unwrap_or(1);
+            let thread = thread
+                .or_else(|| threads.first().map(|thread| thread.id))
+                .unwrap_or(1);
             self.threads.set(threads);
             let frames = api::debug_stack(session, thread).await.unwrap_or_default();
             // Show the newest frame that has source, as the editor does.
-            let top = frames.iter().find(|frame| frame.path.is_some()).or(frames.first()).map(|frame| frame.id);
+            let top = frames
+                .iter()
+                .find(|frame| frame.path.is_some())
+                .or(frames.first())
+                .map(|frame| frame.id);
             self.frames.set(frames);
             // References are only good until the program runs again.
             self.children.set(HashMap::new());
@@ -185,7 +198,11 @@ impl Debugger {
                 });
             }
             let open: Vec<i64> = self.expanded.with_untracked(|expanded| {
-                scopes.iter().map(|scope| scope.variables_ref).filter(|reference| expanded.contains(reference)).collect()
+                scopes
+                    .iter()
+                    .map(|scope| scope.variables_ref)
+                    .filter(|reference| expanded.contains(reference))
+                    .collect()
             });
             self.scopes.set(scopes);
             for reference in open {
@@ -197,7 +214,9 @@ impl Debugger {
 
     fn load(self, session: DebugSessionId, reference: i64) {
         spawn(async move {
-            let variables = api::debug_variables(session, reference).await.unwrap_or_default();
+            let variables = api::debug_variables(session, reference)
+                .await
+                .unwrap_or_default();
             self.children.update(|children| {
                 children.insert(reference, variables);
             });
@@ -213,15 +232,23 @@ impl Debugger {
                 true
             }
         });
-        if opened == Some(true) && !self.children.with_untracked(|children| children.contains_key(&reference)) {
+        if opened == Some(true)
+            && !self
+                .children
+                .with_untracked(|children| children.contains_key(&reference))
+        {
             self.load(session, reference);
         }
     }
 
     fn evaluate_watches(self, _app: App, session: DebugSessionId) {
         let frame = self.frame.get_untracked();
-        let expressions: Vec<String> =
-            self.watches.with_untracked(|watches| watches.iter().map(|watch| watch.expression.clone()).collect());
+        let expressions: Vec<String> = self.watches.with_untracked(|watches| {
+            watches
+                .iter()
+                .map(|watch| watch.expression.clone())
+                .collect()
+        });
         for expression in expressions {
             spawn(async move {
                 let value = api::debug_evaluate(session, frame, &expression, "watch")
@@ -229,7 +256,10 @@ impl Debugger {
                     .map(|result| result.result)
                     .map_err(|error| error.message);
                 self.watches.update(|watches| {
-                    if let Some(watch) = watches.iter_mut().find(|watch| watch.expression == expression) {
+                    if let Some(watch) = watches
+                        .iter_mut()
+                        .find(|watch| watch.expression == expression)
+                    {
                         watch.value = Some(value);
                     }
                 });
@@ -244,9 +274,11 @@ impl Debugger {
         if text.is_empty() {
             return;
         }
-        let Some((session, stopped)) =
-            app.debug.with_untracked(|debug| debug.active_session().map(|session| (session.id, debug.is_stopped())))
-        else {
+        let Some((session, stopped)) = app.debug.with_untracked(|debug| {
+            debug
+                .active_session()
+                .map(|session| (session.id, debug.is_stopped()))
+        }) else {
             self.log("error", "Nothing is being debugged.");
             return;
         };
@@ -269,7 +301,11 @@ impl Debugger {
 fn target(app: App) -> Option<(DebugSessionId, i64)> {
     app.debug.with_untracked(|debug| {
         let session = debug.active_session()?.id;
-        let thread = debug.stopped.as_ref().and_then(|stopped| stopped.thread).unwrap_or(1);
+        let thread = debug
+            .stopped
+            .as_ref()
+            .and_then(|stopped| stopped.thread)
+            .unwrap_or(1);
         Some((session, thread))
     })
 }
@@ -294,7 +330,9 @@ fn commands(app: App, debugger: Debugger) -> Vec<Command> {
         F: FnOnce(DebugSessionId, i64) -> Fut + 'static,
         Fut: std::future::Future<Output = quark_protocol::Result<()>> + 'static,
     {
-        let Some((session, thread)) = target(app) else { return };
+        let Some((session, thread)) = target(app) else {
+            return;
+        };
         spawn(async move {
             if let Err(error) = call(session, thread).await {
                 app.error(what, &error);
@@ -302,39 +340,55 @@ fn commands(app: App, debugger: Debugger) -> Vec<Command> {
         });
     }
     vec![
-        Command::new("debug.start", "Debug", "Start debugging", move || start(app)).icon("bug_report").keys("F5"),
+        Command::new("debug.start", "Debug", "Start debugging", move || {
+            start(app)
+        })
+        .icon("bug_report")
+        .keys("F5"),
         Command::new("debug.continue", "Debug", "Continue", move || {
-            step(app, "Could not continue", |session, thread| async move { api::debug_resume(session, Some(thread)).await });
+            step(app, "Could not continue", |session, thread| async move {
+                api::debug_resume(session, Some(thread)).await
+            });
         })
         .icon("resume")
         .keys("F5")
         .when(When::Debugging),
         Command::new("debug.pause", "Debug", "Pause", move || {
-            step(app, "Could not pause", |session, thread| async move { api::debug_pause(session, Some(thread)).await });
+            step(app, "Could not pause", |session, thread| async move {
+                api::debug_pause(session, Some(thread)).await
+            });
         })
         .icon("pause")
         .keys("F6")
         .when(When::Debugging),
         Command::new("debug.stepOver", "Debug", "Step over", move || {
-            step(app, "Could not step", |session, thread| async move { api::debug_step_over(session, thread).await });
+            step(app, "Could not step", |session, thread| async move {
+                api::debug_step_over(session, thread).await
+            });
         })
         .icon("step_over")
         .keys("F10")
         .when(When::Debugging),
         Command::new("debug.stepInto", "Debug", "Step into", move || {
-            step(app, "Could not step", |session, thread| async move { api::debug_step_into(session, thread).await });
+            step(app, "Could not step", |session, thread| async move {
+                api::debug_step_into(session, thread).await
+            });
         })
         .icon("step_into")
         .keys("F11")
         .when(When::Debugging),
         Command::new("debug.stepOut", "Debug", "Step out", move || {
-            step(app, "Could not step", |session, thread| async move { api::debug_step_out(session, thread).await });
+            step(app, "Could not step", |session, thread| async move {
+                api::debug_step_out(session, thread).await
+            });
         })
         .icon("step_out")
         .keys("Shift+F11")
         .when(When::Debugging),
         Command::new("debug.restart", "Debug", "Restart debugging", move || {
-            let Some((session, _)) = target(app) else { return };
+            let Some((session, _)) = target(app) else {
+                return;
+            };
             spawn(async move {
                 if let Err(error) = api::debug_restart(session).await {
                     app.error("Could not restart", &error);
@@ -345,7 +399,9 @@ fn commands(app: App, debugger: Debugger) -> Vec<Command> {
         .keys("Mod+Shift+F5")
         .when(When::Debugging),
         Command::new("debug.stop", "Debug", "Stop debugging", move || {
-            let Some((session, _)) = target(app) else { return };
+            let Some((session, _)) = target(app) else {
+                return;
+            };
             spawn(async move {
                 if let Err(error) = api::debug_stop(session).await {
                     app.error("Could not stop debugging", &error);
@@ -355,33 +411,58 @@ fn commands(app: App, debugger: Debugger) -> Vec<Command> {
         .icon("stop")
         .keys("Shift+F5")
         .when(When::Debugging),
-        Command::new("debug.addWatch", "Debug", "Add a watch expression", move || {
-            quark_ui_kit::ui::dialog::prompt(app, "Watch an expression", "Expression", "", "Watch", None, move |expression| {
-                let expression = expression.trim().to_owned();
-                if expression.is_empty() {
-                    return;
-                }
-                debugger.watches.update(|watches| {
-                    if !watches.iter().any(|watch| watch.expression == expression) {
-                        watches.push(Watch { expression, value: None });
+        Command::new(
+            "debug.addWatch",
+            "Debug",
+            "Add a watch expression",
+            move || {
+                quark_ui_kit::ui::dialog::prompt(
+                    app,
+                    "Watch an expression",
+                    "Expression",
+                    "",
+                    "Watch",
+                    None,
+                    move |expression| {
+                        let expression = expression.trim().to_owned();
+                        if expression.is_empty() {
+                            return;
+                        }
+                        debugger.watches.update(|watches| {
+                            if !watches.iter().any(|watch| watch.expression == expression) {
+                                watches.push(Watch {
+                                    expression,
+                                    value: None,
+                                });
+                            }
+                        });
+                        if let Some((session, _)) = target(app)
+                            .filter(|_| app.debug.with_untracked(|debug| debug.is_stopped()))
+                        {
+                            debugger.evaluate_watches(app, session);
+                        }
+                        app.reveal_panel(PanelId::Debug);
+                    },
+                );
+            },
+        )
+        .icon("visibility"),
+        Command::new(
+            "debug.removeAllBreakpoints",
+            "Debug",
+            "Remove all breakpoints",
+            move || {
+                let paths: Vec<String> = app
+                    .breakpoints
+                    .with_untracked(|all| all.keys().cloned().collect());
+                app.breakpoints.set(Default::default());
+                spawn(async move {
+                    for path in paths {
+                        _ = api::debug_set_breakpoints(&path, &[]).await;
                     }
                 });
-                if let Some((session, _)) = target(app).filter(|_| app.debug.with_untracked(|debug| debug.is_stopped())) {
-                    debugger.evaluate_watches(app, session);
-                }
-                app.reveal_panel(PanelId::Debug);
-            });
-        })
-        .icon("visibility"),
-        Command::new("debug.removeAllBreakpoints", "Debug", "Remove all breakpoints", move || {
-            let paths: Vec<String> = app.breakpoints.with_untracked(|all| all.keys().cloned().collect());
-            app.breakpoints.set(Default::default());
-            spawn(async move {
-                for path in paths {
-                    _ = api::debug_set_breakpoints(&path, &[]).await;
-                }
-            });
-        })
+            },
+        )
         .icon("delete_sweep"),
     ]
 }
@@ -392,7 +473,10 @@ fn Toolbar() -> impl IntoView {
     let app = use_app();
     let stopped = Signal::derive(move || app.debug.with(|debug| debug.is_stopped()));
     let running = Signal::derive(move || !stopped.get());
-    let button = move |icon: &'static str, label: &'static str, command: &'static str, disabled: Signal<bool>| {
+    let button = move |icon: &'static str,
+                       label: &'static str,
+                       command: &'static str,
+                       disabled: Signal<bool>| {
         view! {
             <IconButton
                 icon=icon
@@ -422,10 +506,18 @@ fn Toolbar() -> impl IntoView {
 }
 
 /// One variable and, when it is expanded, its children.
-fn variable_view(debugger: Debugger, session: DebugSessionId, variable: Variable, depth: usize) -> AnyView {
+fn variable_view(
+    debugger: Debugger,
+    session: DebugSessionId,
+    variable: Variable,
+    depth: usize,
+) -> AnyView {
     let reference = variable.variables_ref;
     let expandable = reference != 0;
-    let open = expandable && debugger.expanded.with(|expanded| expanded.contains(&reference));
+    let open = expandable
+        && debugger
+            .expanded
+            .with(|expanded| expanded.contains(&reference));
     let children = open.then(|| {
         match debugger.children.with(|children| children.get(&reference).cloned()) {
             Some(variables) => variables.into_iter().map(|child| variable_view(debugger, session, child, depth + 1)).collect_view().into_any(),
@@ -470,8 +562,16 @@ pub fn DebugPanel() -> impl IntoView {
     let app = use_app();
     let debugger = use_debugger();
     let active = Memo::new(move |_| app.debug.with(|debug| debug.active_session().cloned()));
-    let session = Signal::derive(move || active.with(|active| active.as_ref().map(|session| session.id)));
-    let root = Signal::derive(move || app.workspace.with(|workspace| workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default()));
+    let session =
+        Signal::derive(move || active.with(|active| active.as_ref().map(|session| session.id)));
+    let root = Signal::derive(move || {
+        app.workspace.with(|workspace| {
+            workspace
+                .as_ref()
+                .map(|w| w.root.clone())
+                .unwrap_or_default()
+        })
+    });
     let detail = Signal::derive(move || {
         active.with(|active| match active {
             Some(session) => match session.state {
@@ -483,8 +583,16 @@ pub fn DebugPanel() -> impl IntoView {
             None => String::new(),
         })
     });
-    let can_debug = Memo::new(move |_| app.current_run_target().is_some_and(|task| task.debug.is_some()));
-    let breakpoint_count = Signal::derive(move || Some(app.breakpoints.with(|all| all.values().map(Vec::len).sum::<usize>())));
+    let can_debug = Memo::new(move |_| {
+        app.current_run_target()
+            .is_some_and(|task| task.debug.is_some())
+    });
+    let breakpoint_count = Signal::derive(move || {
+        Some(
+            app.breakpoints
+                .with(|all| all.values().map(Vec::len).sum::<usize>()),
+        )
+    });
 
     view! {
         <PanelHeader title="Run and debug" detail=detail />

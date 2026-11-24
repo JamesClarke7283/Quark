@@ -22,7 +22,10 @@ use quark_protocol::{
 };
 use quark_term::Terminals;
 
-use crate::{tools::{self, Tools}, util};
+use crate::{
+    tools::{self, Tools},
+    util,
+};
 
 #[derive(Default)]
 struct Shared {
@@ -45,7 +48,12 @@ pub struct Tasks {
 
 impl Tasks {
     pub fn new(terminals: Terminals, events: Arc<dyn EventSink>) -> Tasks {
-        Tasks { terminals, events, shared: Arc::default(), next_id: AtomicU32::new(1) }
+        Tasks {
+            terminals,
+            events,
+            shared: Arc::default(),
+            next_id: AtomicU32::new(1),
+        }
     }
 
     /// Start `task` in a pseudo-terminal of the given size.
@@ -54,9 +62,18 @@ impl Tasks {
     /// it ends. A program that is not installed is an
     /// [`ErrorKind::MissingTool`](quark_protocol::ErrorKind::MissingTool)
     /// error that says how to get it.
-    pub fn run(&self, task: TaskSpec, cols: u16, rows: u16, default_cwd: Option<&Path>) -> Result<TaskRun> {
+    pub fn run(
+        &self,
+        task: TaskSpec,
+        cols: u16,
+        rows: u16,
+        default_cwd: Option<&Path>,
+    ) -> Result<TaskRun> {
         if task.program.trim().is_empty() {
-            return Err(Error::invalid(format!("The task “{}” has no command.", task.label)));
+            return Err(Error::invalid(format!(
+                "The task “{}” has no command.",
+                task.label
+            )));
         }
         let program = Path::new(&task.program);
         let is_path = program.components().count() > 1;
@@ -85,11 +102,24 @@ impl Tasks {
             events::emit(
                 events.as_ref(),
                 events::TASK_FINISHED,
-                &TaskFinished { run_id, term_id, exit_code, duration_ms: started.elapsed().as_millis() as u64, cancelled },
+                &TaskFinished {
+                    run_id,
+                    term_id,
+                    exit_code,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    cancelled,
+                },
             );
         });
-        let info = self.terminals.spawn_with(options, default_cwd, Some(on_exit))?;
-        let run = TaskRun { run_id, term_id: info.id, task, started_ms: util::now_ms() };
+        let info = self
+            .terminals
+            .spawn_with(options, default_cwd, Some(on_exit))?;
+        let run = TaskRun {
+            run_id,
+            term_id: info.id,
+            task,
+            started_ms: util::now_ms(),
+        };
         // Announce the start before anything else can be said about the run.
         events::emit(self.events.as_ref(), events::TASK_STARTED, &run);
         let mut shared = self.shared.lock();
@@ -146,11 +176,16 @@ mod tests {
         }
     }
 
-    fn wait_for(rx: &mpsc::Receiver<(String, serde_json::Value)>, event: &str) -> serde_json::Value {
+    fn wait_for(
+        rx: &mpsc::Receiver<(String, serde_json::Value)>,
+        event: &str,
+    ) -> serde_json::Value {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let (name, payload) = rx.recv_timeout(left).unwrap_or_else(|_| panic!("no `{event}` event"));
+            let (name, payload) = rx
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("no `{event}` event"));
             if name == event {
                 return payload;
             }
@@ -162,7 +197,14 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let events: Arc<dyn EventSink> = Arc::new(Channel(Mutex::new(tx)));
         let tasks = Tasks::new(Terminals::new(Arc::clone(&events)), events);
-        let run = tasks.run(task("sh", &["-c", "echo quark-output; exit 3"]), 80, 24, None).unwrap();
+        let run = tasks
+            .run(
+                task("sh", &["-c", "echo quark-output; exit 3"]),
+                80,
+                24,
+                None,
+            )
+            .unwrap();
 
         let started = wait_for(&rx, events::TASK_STARTED);
         assert_eq!(started["run_id"], run.run_id);
@@ -189,7 +231,9 @@ mod tests {
     fn a_missing_program_says_how_to_get_it() {
         let events: Arc<dyn EventSink> = Arc::new(events::NullSink);
         let tasks = Tasks::new(Terminals::new(Arc::clone(&events)), events);
-        let error = tasks.run(task("definitely-not-installed-quark", &[]), 80, 24, None).unwrap_err();
+        let error = tasks
+            .run(task("definitely-not-installed-quark", &[]), 80, 24, None)
+            .unwrap_err();
         assert_eq!(error.kind, quark_protocol::ErrorKind::MissingTool);
         let error = tasks.run(task("", &[]), 80, 24, None).unwrap_err();
         assert_eq!(error.kind, quark_protocol::ErrorKind::InvalidInput);

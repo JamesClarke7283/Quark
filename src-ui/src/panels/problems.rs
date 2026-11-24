@@ -26,7 +26,14 @@ pub fn severity_icon(severity: Severity) -> (&'static str, &'static str) {
 pub fn ProblemsPanel() -> impl IntoView {
     let app = use_app();
     let files = Memo::new(move |_| app.diagnostics.with(|store| store.files()));
-    let root = Memo::new(move |_| app.workspace.with(|workspace| workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default()));
+    let root = Memo::new(move |_| {
+        app.workspace.with(|workspace| {
+            workspace
+                .as_ref()
+                .map(|w| w.root.clone())
+                .unwrap_or_default()
+        })
+    });
     view! {
         <div class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2 font-sans">
             {move || {

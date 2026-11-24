@@ -59,8 +59,7 @@ fn is_main_guard(test: &Expr) -> bool {
         return false;
     }
     let is_name = |e: &Expr| matches!(e, Expr::Name(n) if n.id.as_str() == "__name__");
-    let is_main =
-        |e: &Expr| matches!(e, Expr::StringLiteral(s) if s.value.to_str() == "__main__");
+    let is_main = |e: &Expr| matches!(e, Expr::StringLiteral(s) if s.value.to_str() == "__main__");
     let (left, right) = (&compare.operands[0], &compare.operands[1]);
     (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
 }
@@ -73,14 +72,23 @@ struct Finder<'a> {
 }
 
 impl Finder<'_> {
-    fn site(&mut self, label: &str, kind: RunnableKind, range: TextRange, path: &[String], suite: bool) {
+    fn site(
+        &mut self,
+        label: &str,
+        kind: RunnableKind,
+        range: TextRange,
+        path: &[String],
+        suite: bool,
+    ) {
         if label.is_empty() || range.is_empty() {
             return;
         }
         self.out.push(RunnableSite {
             label: label.to_string(),
             kind,
-            range: self.doc.range(range.start().to_usize(), range.end().to_usize()),
+            range: self
+                .doc
+                .range(range.start().to_usize(), range.end().to_usize()),
             test_path: path.to_vec(),
             is_suite: suite,
         });
@@ -92,12 +100,24 @@ impl Finder<'_> {
             return;
         }
         path.push(class.name.to_string());
-        self.site(class.name.as_str(), RunnableKind::Test, class.name.range, path, true);
+        self.site(
+            class.name.as_str(),
+            RunnableKind::Test,
+            class.name.range,
+            path,
+            true,
+        );
         for stmt in &class.body {
             match stmt {
                 Stmt::FunctionDef(method) if method.name.as_str().starts_with("test") => {
                     path.push(method.name.to_string());
-                    self.site(method.name.as_str(), RunnableKind::Test, method.name.range, path, false);
+                    self.site(
+                        method.name.as_str(),
+                        RunnableKind::Test,
+                        method.name.range,
+                        path,
+                        false,
+                    );
                     path.pop();
                 }
                 Stmt::ClassDef(nested) => self.class(nested, path),
@@ -118,7 +138,13 @@ impl Finder<'_> {
                     if self.test_file && function.name.as_str().starts_with("test") =>
                 {
                     let path = [function.name.to_string()];
-                    self.site(function.name.as_str(), RunnableKind::Test, function.name.range, &path, false);
+                    self.site(
+                        function.name.as_str(),
+                        RunnableKind::Test,
+                        function.name.range,
+                        &path,
+                        false,
+                    );
                 }
                 Stmt::ClassDef(class) => self.class(class, &mut Vec::new()),
                 // Tests guarded by a condition are still tests.
@@ -222,11 +248,31 @@ if __name__ == "__main__":
         assert_eq!(
             brief,
             [
-                ("test_addition", RunnableKind::Test, "test_addition".to_string(), false),
-                ("test_async", RunnableKind::Test, "test_async".to_string(), false),
+                (
+                    "test_addition",
+                    RunnableKind::Test,
+                    "test_addition".to_string(),
+                    false
+                ),
+                (
+                    "test_async",
+                    RunnableKind::Test,
+                    "test_async".to_string(),
+                    false
+                ),
                 ("TestMath", RunnableKind::Test, "TestMath".to_string(), true),
-                ("test_mul", RunnableKind::Test, "TestMath::test_mul".to_string(), false),
-                ("TestNested", RunnableKind::Test, "TestMath::TestNested".to_string(), true),
+                (
+                    "test_mul",
+                    RunnableKind::Test,
+                    "TestMath::test_mul".to_string(),
+                    false
+                ),
+                (
+                    "TestNested",
+                    RunnableKind::Test,
+                    "TestMath::TestNested".to_string(),
+                    true
+                ),
                 (
                     "test_deep",
                     RunnableKind::Test,
@@ -234,7 +280,12 @@ if __name__ == "__main__":
                     false
                 ),
                 ("Legacy", RunnableKind::Test, "Legacy".to_string(), true),
-                ("testOld", RunnableKind::Test, "Legacy::testOld".to_string(), false),
+                (
+                    "testOld",
+                    RunnableKind::Test,
+                    "Legacy::testOld".to_string(),
+                    false
+                ),
                 ("main", RunnableKind::Run, String::new(), false),
             ]
         );
@@ -252,9 +303,18 @@ if __name__ == "__main__":
         let found = sites("/proj/tests/conftest.py", "def test_x(): pass\n");
         assert!(found.is_empty());
         // Recognised by file name or by directory.
-        assert_eq!(sites("/proj/pkg/thing_test.py", "def test_x(): pass\n").len(), 1);
-        assert_eq!(sites("/proj/tests/unit/checks.py", "def test_x(): pass\n").len(), 1);
-        assert_eq!(sites("/proj/pkg/checks.py", "def test_x(): pass\n").len(), 0);
+        assert_eq!(
+            sites("/proj/pkg/thing_test.py", "def test_x(): pass\n").len(),
+            1
+        );
+        assert_eq!(
+            sites("/proj/tests/unit/checks.py", "def test_x(): pass\n").len(),
+            1
+        );
+        assert_eq!(
+            sites("/proj/pkg/checks.py", "def test_x(): pass\n").len(),
+            0
+        );
     }
 
     #[test]

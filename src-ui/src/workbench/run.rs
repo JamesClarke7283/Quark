@@ -32,7 +32,11 @@ fn target_menu(app: App) -> Vec<MenuItem> {
                 }
                 app.run_task(spec.clone());
             });
-            items.push(if selectable { item.checked(current.as_deref() == Some(task.id.as_str())) } else { item.icon("play_arrow") });
+            items.push(if selectable {
+                item.checked(current.as_deref() == Some(task.id.as_str()))
+            } else {
+                item.icon("play_arrow")
+            });
         }
     };
     group("Run", &targets.run, true);
@@ -44,7 +48,11 @@ fn target_menu(app: App) -> Vec<MenuItem> {
     }
     items.push(MenuItem::command(app, "run.configure").titled("Configure tasks…"));
     for problem in targets.config_errors {
-        items.push(MenuItem::action(problem, || {}).icon("warning").disabled(true));
+        items.push(
+            MenuItem::action(problem, || {})
+                .icon("warning")
+                .disabled(true),
+        );
     }
     items
 }
@@ -54,9 +62,17 @@ pub fn RunControls() -> impl IntoView {
     let app = use_app();
     let has_workspace = Memo::new(move |_| app.workspace.with(Option::is_some));
     let target = Memo::new(move |_| app.current_run_target());
-    let running = Memo::new(move |_| app.tasks.with(|tasks| tasks.last().map(|run| (run.run_id, run.task.label.clone()))));
-    let has_build = Memo::new(move |_| app.run_targets.with(|targets| targets.has_build_step && !targets.build.is_empty()));
-    let can_debug = Memo::new(move |_| target.with(|target| target.as_ref().is_some_and(|task| task.debug.is_some())));
+    let running = Memo::new(move |_| {
+        app.tasks
+            .with(|tasks| tasks.last().map(|run| (run.run_id, run.task.label.clone())))
+    });
+    let has_build = Memo::new(move |_| {
+        app.run_targets
+            .with(|targets| targets.has_build_step && !targets.build.is_empty())
+    });
+    let can_debug = Memo::new(move |_| {
+        target.with(|target| target.as_ref().is_some_and(|task| task.debug.is_some()))
+    });
     let debugging = Memo::new(move |_| app.debug.with(|debug| debug.is_active()));
 
     view! {

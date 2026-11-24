@@ -82,11 +82,7 @@ pub(crate) fn io_error(action: &str, path: &Path, err: &io::Error) -> Error {
     };
     Error::new(
         kind,
-        format!(
-            "Could not {action} {}: {}",
-            path.display(),
-            io_reason(err)
-        ),
+        format!("Could not {action} {}: {}", path.display(), io_reason(err)),
     )
 }
 

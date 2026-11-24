@@ -14,12 +14,13 @@ use leptos::prelude::set_timeout;
 use quark_protocol::{
     Error, Language, Pos, Range, Result, Severity, events,
     fs::{
-        AppInfo, DirEntry, EntryKind, Eol, FileBytes, FileKind, FileMatch, FileMeta, FileText, JsRuntime, ProjectInfo,
-        ProjectKind, RecentWorkspace, WorkspaceInfo,
+        AppInfo, DirEntry, EntryKind, Eol, FileBytes, FileKind, FileMatch, FileMeta, FileText,
+        JsRuntime, ProjectInfo, ProjectKind, RecentWorkspace, WorkspaceInfo,
     },
     git::{GitChange, GitFileStatus, GitStatus, LineChange, LineChangeKind},
     lang::{
-        CompletionItem, CompletionList, Diagnostic, FileDiagnostics, Hover, ServerState, ServerStatus, SymbolKind,
+        CompletionItem, CompletionList, Diagnostic, FileDiagnostics, Hover, ServerState,
+        ServerStatus, SymbolKind,
     },
     search::{SearchFileResult, SearchMatch, SearchQuery, SearchResults},
     settings::{Settings, WorkspaceSession},
@@ -111,11 +112,19 @@ fn is_image(path: &str) -> bool {
 fn meta(path: &str, size: usize) -> FileMeta {
     FileMeta {
         path: path.to_owned(),
-        kind: if is_image(path) { FileKind::Image } else { FileKind::Text },
+        kind: if is_image(path) {
+            FileKind::Image
+        } else {
+            FileKind::Text
+        },
         size: size as u64,
         modified_ms: 1_795_000_000_000,
         readonly: false,
-        mime: if is_image(path) { "image/svg+xml".to_owned() } else { "text/plain".to_owned() },
+        mime: if is_image(path) {
+            "image/svg+xml".to_owned()
+        } else {
+            "text/plain".to_owned()
+        },
     }
 }
 
@@ -179,13 +188,37 @@ fn task(id: &str, label: &str, kind: TaskKind, program: &str, args: &[&str]) -> 
 
 fn targets() -> RunTargets {
     RunTargets {
-        run: vec![task("run:hadron", "Run hadron", TaskKind::Run, "cargo", &["run", "--bin", "hadron"])],
+        run: vec![task(
+            "run:hadron",
+            "Run hadron",
+            TaskKind::Run,
+            "cargo",
+            &["run", "--bin", "hadron"],
+        )],
         build: vec![
             task("build", "Build", TaskKind::Build, "cargo", &["build"]),
-            task("build:release", "Build for release", TaskKind::Build, "cargo", &["build", "--release"]),
+            task(
+                "build:release",
+                "Build for release",
+                TaskKind::Build,
+                "cargo",
+                &["build", "--release"],
+            ),
         ],
-        test: vec![task("test", "Test hadron", TaskKind::Test, "cargo", &["test"])],
-        custom: vec![task("custom:plot", "Plot masses", TaskKind::Custom, "python", &["scripts/plot.py"])],
+        test: vec![task(
+            "test",
+            "Test hadron",
+            TaskKind::Test,
+            "cargo",
+            &["test"],
+        )],
+        custom: vec![task(
+            "custom:plot",
+            "Plot masses",
+            TaskKind::Custom,
+            "python",
+            &["scripts/plot.py"],
+        )],
         has_build_step: true,
         config_errors: Vec::new(),
     }
@@ -195,31 +228,54 @@ fn diagnostics_for(path: &str) -> Vec<Diagnostic> {
     if !path.ends_with("src/main.rs") {
         return Vec::new();
     }
-    let diagnostic = |line: u32, start: u32, end: u32, severity, message: &str, code: &str| Diagnostic {
-        range: Range::on_line(line, start, end),
-        severity,
-        message: message.to_owned(),
-        source: "rustc".to_owned(),
-        code: Some(code.to_owned()),
-        code_href: None,
-        tags: Vec::new(),
-        related: Vec::new(),
-    };
+    let diagnostic =
+        |line: u32, start: u32, end: u32, severity, message: &str, code: &str| Diagnostic {
+            range: Range::on_line(line, start, end),
+            severity,
+            message: message.to_owned(),
+            source: "rustc".to_owned(),
+            code: Some(code.to_owned()),
+            code_href: None,
+            tags: Vec::new(),
+            related: Vec::new(),
+        };
     vec![
-        diagnostic(40, 8, 14, Severity::Warning, "unused variable: `unused`", "unused_variables"),
-        diagnostic(38, 21, 26, Severity::Error, "mismatched types: expected `usize`, found `i32`", "E0308"),
+        diagnostic(
+            40,
+            8,
+            14,
+            Severity::Warning,
+            "unused variable: `unused`",
+            "unused_variables",
+        ),
+        diagnostic(
+            38,
+            21,
+            26,
+            Severity::Error,
+            "mismatched types: expected `usize`, found `i32`",
+            "E0308",
+        ),
     ]
 }
 
 fn search(state: &State, query: &SearchQuery) -> SearchResults {
-    let needle = if query.case_sensitive { query.pattern.clone() } else { query.pattern.to_lowercase() };
+    let needle = if query.case_sensitive {
+        query.pattern.clone()
+    } else {
+        query.pattern.to_lowercase()
+    };
     let mut files = Vec::new();
     let mut total = 0;
     if !needle.is_empty() {
         for (path, content) in &state.files {
             let mut matches = Vec::new();
             for (number, line) in content.lines().enumerate() {
-                let haystack = if query.case_sensitive { line.to_owned() } else { line.to_lowercase() };
+                let haystack = if query.case_sensitive {
+                    line.to_owned()
+                } else {
+                    line.to_lowercase()
+                };
                 let mut from = 0;
                 while let Some(found) = haystack[from..].find(&needle) {
                     let start = from + found;
@@ -248,7 +304,12 @@ fn search(state: &State, query: &SearchQuery) -> SearchResults {
             }
         }
     }
-    SearchResults { files, total_matches: total, truncated: false, elapsed_ms: 3 }
+    SearchResults {
+        files,
+        total_matches: total,
+        truncated: false,
+        elapsed_ms: 3,
+    }
 }
 
 /// `None` when the command is unknown.
@@ -272,7 +333,9 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             arch: "x86_64".to_owned(),
             home_dir: "/home/ada".to_owned(),
             desktop: true,
-            startup_path: crate::util::query_param("empty").is_none().then(|| data::ROOT.to_owned()),
+            startup_path: crate::util::query_param("empty")
+                .is_none()
+                .then(|| data::ROOT.to_owned()),
         }),
         "settings_load" => ok((state.settings.clone(), None::<String>)),
         "settings_save" => {
@@ -281,7 +344,11 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         }
         "dialog_pick_folder" => ok(Some(data::ROOT)),
         "dialog_pick_file" | "dialog_save_file" => ok(None::<String>),
-        "open_external" | "reveal_in_file_manager" | "window_set_title" | "window_toggle_fullscreen" | "app_quit" => ok(()),
+        "open_external"
+        | "reveal_in_file_manager"
+        | "window_set_title"
+        | "window_toggle_fullscreen"
+        | "app_quit" => ok(()),
         "clipboard_read" => ok(state.clipboard.clone()),
         "clipboard_write" => {
             state.clipboard = get!("text");
@@ -290,7 +357,11 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         "workspace_open" | "workspace_info" => ok(workspace()),
         "workspace_close" => ok(()),
         "workspace_recent" => ok(vec![
-            RecentWorkspace { path: data::ROOT.to_owned(), name: "hadron".to_owned(), last_opened_ms: js_sys::Date::now() as u64 },
+            RecentWorkspace {
+                path: data::ROOT.to_owned(),
+                name: "hadron".to_owned(),
+                last_opened_ms: js_sys::Date::now() as u64,
+            },
             RecentWorkspace {
                 path: "/home/ada/projects/lattice-qcd".to_owned(),
                 name: "lattice-qcd".to_owned(),
@@ -315,7 +386,10 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             let prefix = format!("{}/", dir.trim_end_matches('/'));
             let mut entries: Vec<DirEntry> = Vec::new();
             for path in &state.dirs {
-                if path.strip_prefix(&prefix).is_some_and(|rest| !rest.contains('/') && !rest.is_empty()) {
+                if path
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.contains('/') && !rest.is_empty())
+                {
                     entries.push(DirEntry {
                         name: name(path).to_owned(),
                         path: path.clone(),
@@ -328,7 +402,10 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                 }
             }
             for (path, content) in &state.files {
-                if path.strip_prefix(&prefix).is_some_and(|rest| !rest.contains('/')) {
+                if path
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.contains('/'))
+                {
                     entries.push(DirEntry {
                         name: name(path).to_owned(),
                         path: path.clone(),
@@ -355,7 +432,10 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         "fs_read_text" => {
             let path: String = get!("path");
             if is_image(&path) {
-                return Some(Err(Error::new(quark_protocol::ErrorKind::NotText, "It is an image.")));
+                return Some(Err(Error::new(
+                    quark_protocol::ErrorKind::NotText,
+                    "It is an image.",
+                )));
             }
             match state.files.get(&path) {
                 Some(content) => ok(FileText {
@@ -387,7 +467,10 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         "fs_create_file" => {
             let path: String = get!("path");
             state.add_file(&path, "");
-            emit(events::FS_CHANGED, &quark_protocol::fs::FsChanged { paths: vec![path] });
+            emit(
+                events::FS_CHANGED,
+                &quark_protocol::fs::FsChanged { paths: vec![path] },
+            );
             ok(())
         }
         "fs_create_dir" => {
@@ -404,8 +487,12 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         }
         "fs_delete" => {
             let path: String = get!("path");
-            state.files.retain(|file, _| *file != path && !file.starts_with(&format!("{path}/")));
-            state.dirs.retain(|dir| *dir != path && !dir.starts_with(&format!("{path}/")));
+            state
+                .files
+                .retain(|file, _| *file != path && !file.starts_with(&format!("{path}/")));
+            state
+                .dirs
+                .retain(|dir| *dir != path && !dir.starts_with(&format!("{path}/")));
             ok(())
         }
         "fs_copy_into" => {
@@ -436,7 +523,12 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                             (first..first + needle.chars().count() as u32).collect()
                         })
                         .unwrap_or_default();
-                    FileMatch { path: path.clone(), rel_path: relative.to_owned(), score: 1, indices }
+                    FileMatch {
+                        path: path.clone(),
+                        rel_path: relative.to_owned(),
+                        score: 1,
+                        indices,
+                    }
                 })
                 .collect();
             ok(found)
@@ -465,7 +557,11 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                 ahead: 2,
                 behind: 0,
                 files: vec![
-                    file("README.md", Some(GitChange::Modified), Some(GitChange::Modified)),
+                    file(
+                        "README.md",
+                        Some(GitChange::Modified),
+                        Some(GitChange::Modified),
+                    ),
                     file("scripts/plot.py", Some(GitChange::Added), None),
                     file("src/main.rs", None, Some(GitChange::Modified)),
                     file("web/app.tsx", None, Some(GitChange::Untracked)),
@@ -477,9 +573,21 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             let path: String = get!("path");
             ok(if path.ends_with("src/main.rs") {
                 vec![
-                    LineChange { kind: LineChangeKind::Modified, start: 20, end: 23 },
-                    LineChange { kind: LineChangeKind::Added, start: 37, end: 41 },
-                    LineChange { kind: LineChangeKind::Deleted, start: 44, end: 44 },
+                    LineChange {
+                        kind: LineChangeKind::Modified,
+                        start: 20,
+                        end: 23,
+                    },
+                    LineChange {
+                        kind: LineChangeKind::Added,
+                        start: 37,
+                        end: 41,
+                    },
+                    LineChange {
+                        kind: LineChangeKind::Deleted,
+                        start: 44,
+                        end: 44,
+                    },
                 ]
             } else {
                 Vec::new()
@@ -488,13 +596,23 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
 
         // ---- Language intelligence ------------------------------------------------
         "lang_did_open" => {
-            let path = args.get("doc").and_then(|doc| doc.get("path")).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let path = args
+                .get("doc")
+                .and_then(|doc| doc.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
             later(250, move || {
                 let diagnostics = diagnostics_for(&path);
                 if !diagnostics.is_empty() {
                     emit(
                         events::LANG_DIAGNOSTICS,
-                        &FileDiagnostics { path, producer: "rust-analyzer".to_owned(), version: None, diagnostics },
+                        &FileDiagnostics {
+                            path,
+                            producer: "rust-analyzer".to_owned(),
+                            version: None,
+                            diagnostics,
+                        },
                     );
                 }
             });
@@ -528,7 +646,9 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                 name: "TypeScript language server".to_owned(),
                 languages: vec![Language::TypeScript, Language::JavaScript],
                 state: ServerState::Missing,
-                message: Some("Install it with: bun add -g typescript-language-server typescript".to_owned()),
+                message: Some(
+                    "Install it with: bun add -g typescript-language-server typescript".to_owned(),
+                ),
                 progress: None,
                 command: None,
                 native: false,
@@ -544,7 +664,11 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             };
             ok(CompletionList {
                 items: vec![
-                    item("census", SymbolKind::Method, "fn(&self) -> HashMap<Flavor, usize>"),
+                    item(
+                        "census",
+                        SymbolKind::Method,
+                        "fn(&self) -> HashMap<Flavor, usize>",
+                    ),
                     item("charge_thirds", SymbolKind::Method, "fn(&self) -> i32"),
                     item("clone", SymbolKind::Method, "fn(&self) -> Hadron"),
                     item("name", SymbolKind::Field, "&'static str"),
@@ -561,8 +685,16 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             }))
         }
         "lang_signature_help" | "lang_prepare_rename" | "lang_run_code_action" => ok(Value::Null),
-        "lang_definition" | "lang_type_definition" | "lang_implementation" | "lang_references" | "lang_document_symbols"
-        | "lang_workspace_symbols" | "lang_format" | "lang_code_actions" | "lang_inlay_hints" | "lang_semantic_tokens"
+        "lang_definition"
+        | "lang_type_definition"
+        | "lang_implementation"
+        | "lang_references"
+        | "lang_document_symbols"
+        | "lang_workspace_symbols"
+        | "lang_format"
+        | "lang_code_actions"
+        | "lang_inlay_hints"
+        | "lang_semantic_tokens"
         | "lang_runnables" => ok(Vec::<Value>::new()),
 
         // ---- Terminals and tasks ------------------------------------------------------
@@ -583,7 +715,9 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             let id: u32 = get!("id");
             let typed: String = get!("data");
             // Echo, as a terminal in canonical mode would.
-            let echo = typed.replace('\r', "\r\n\x1b[1;32m❯\x1b[0m ").replace('\x7f', "\x08 \x08");
+            let echo = typed
+                .replace('\r', "\r\n\x1b[1;32m❯\x1b[0m ")
+                .replace('\x7f', "\x08 \x08");
             later(5, move || term_data(id, &echo));
             ok(())
         }
@@ -591,7 +725,9 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         "term_kill" => {
             let id: u32 = get!("id");
             state.terminals.retain(|terminal| terminal.id != id);
-            later(5, move || emit(events::TERM_EXIT, &TermExit { id, code: Some(0) }));
+            later(5, move || {
+                emit(events::TERM_EXIT, &TermExit { id, code: Some(0) })
+            });
             ok(())
         }
         "term_list" => ok(state.terminals.clone()),
@@ -600,7 +736,12 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         "task_run" => {
             let spec: TaskSpec = get!("task");
             let (run_id, term_id) = (state.id(), state.id());
-            let run = TaskRun { run_id, term_id, task: spec, started_ms: js_sys::Date::now() as u64 };
+            let run = TaskRun {
+                run_id,
+                term_id,
+                task: spec,
+                started_ms: js_sys::Date::now() as u64,
+            };
             let started = run.clone();
             later(10, move || emit(events::TASK_STARTED, &started));
             for (index, line) in data::RUN_OUTPUT.split_inclusive("\r\n").enumerate() {
@@ -610,7 +751,13 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             later(1500, move || {
                 emit(
                     events::TASK_FINISHED,
-                    &TaskFinished { run_id, term_id, exit_code: Some(0), duration_ms: 1480, cancelled: false },
+                    &TaskFinished {
+                        run_id,
+                        term_id,
+                        exit_code: Some(0),
+                        duration_ms: 1480,
+                        cancelled: false,
+                    },
                 );
             });
             ok(run)
@@ -621,14 +768,26 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         "tests_run" => ok(1u32),
 
         // ---- Debugger, assistant, browser: quiet stand-ins --------------------------------
-        "debug_set_breakpoints" | "debug_adapters" | "debug_sessions" | "debug_threads" | "debug_stack" | "debug_scopes"
-        | "debug_variables" | "ai_presets" | "ai_providers" | "ai_sessions" | "ai_tools" | "ai_models"
+        "debug_set_breakpoints"
+        | "debug_adapters"
+        | "debug_sessions"
+        | "debug_threads"
+        | "debug_stack"
+        | "debug_scopes"
+        | "debug_variables"
+        | "ai_presets"
+        | "ai_providers"
+        | "ai_sessions"
+        | "ai_tools"
+        | "ai_models"
         | "browser_console" => ok(Vec::<Value>::new()),
         "debug_breakpoints" => ok(BTreeMap::<String, Value>::new()),
         "browser_show" | "browser_state" => ok(quark_protocol::browser::BrowserState::default()),
-        "browser_hide" | "browser_set_bounds" | "browser_navigate" | "browser_back" | "browser_forward"
-        | "browser_reload" | "ai_cancel" | "ai_cancel_sign_in" | "git_stage" | "git_unstage" | "git_stage_all"
-        | "git_unstage_all" | "git_discard" => ok(()),
+        "browser_hide" | "browser_set_bounds" | "browser_navigate" | "browser_back"
+        | "browser_forward" | "browser_reload" | "ai_cancel" | "ai_cancel_sign_in"
+        | "git_stage" | "git_unstage" | "git_stage_all" | "git_unstage_all" | "git_discard" => {
+            ok(())
+        }
         _ => None,
     }
 }

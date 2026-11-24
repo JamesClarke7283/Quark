@@ -26,7 +26,9 @@ use crate::shell::PanelVisible;
 #[component]
 pub fn BrowserPanel() -> impl IntoView {
     let app = use_app();
-    let visible = use_context::<PanelVisible>().map(|visible| visible.0).unwrap_or(Signal::stored(true));
+    let visible = use_context::<PanelVisible>()
+        .map(|visible| visible.0)
+        .unwrap_or(Signal::stored(true));
     let area = NodeRef::<html::Div>::new();
     let (width, height) = use_element_size(area);
     let state = RwSignal::new(BrowserState::default());
@@ -38,8 +40,9 @@ pub fn BrowserPanel() -> impl IntoView {
 
     ipc::on::<BrowserState>(events::BROWSER_STATE, move |new| {
         // The address follows the page, unless the user is typing one.
-        let typing = quark_ui_kit::util::active_element()
-            .is_some_and(|element| element.get_attribute("aria-label").as_deref() == Some("Address"));
+        let typing = quark_ui_kit::util::active_element().is_some_and(|element| {
+            element.get_attribute("aria-label").as_deref() == Some("Address")
+        });
         if !typing && state.with_untracked(|old| old.url != new.url) {
             address.set(new.url.clone());
         }
@@ -73,12 +76,19 @@ pub fn BrowserPanel() -> impl IntoView {
                 _ = api::browser_hide().await;
                 return;
             }
-            let Some(element) = area.get_untracked() else { return };
+            let Some(element) = area.get_untracked() else {
+                return;
+            };
             let rect = element.get_bounding_client_rect();
             if rect.width() < 8.0 || rect.height() < 8.0 {
                 return;
             }
-            let bounds = BrowserBounds { x: rect.left(), y: rect.top(), width: rect.width(), height: rect.height() };
+            let bounds = BrowserBounds {
+                x: rect.left(),
+                y: rect.top(),
+                width: rect.width(),
+                height: rect.height(),
+            };
             match api::browser_show(None, bounds).await {
                 Ok(now) => state.set(now),
                 Err(error) if error.kind == ErrorKind::Unsupported => available.set(false),
@@ -134,9 +144,22 @@ pub fn BrowserPanel() -> impl IntoView {
     };
     let has_page = Signal::derive(move || state.with(|state| !state.url.is_empty()));
     let no_page = Signal::derive(move || !has_page.get());
-    let errors = Signal::derive(move || console.with(|entries| entries.iter().filter(|entry| entry.level == "error").count()));
+    let errors = Signal::derive(move || {
+        console.with(|entries| {
+            entries
+                .iter()
+                .filter(|entry| entry.level == "error")
+                .count()
+        })
+    });
     let title = Signal::derive(move || {
-        state.with(|state| if state.title.is_empty() { "Browser".to_owned() } else { state.title.clone() })
+        state.with(|state| {
+            if state.title.is_empty() {
+                "Browser".to_owned()
+            } else {
+                state.title.clone()
+            }
+        })
     });
 
     view! {

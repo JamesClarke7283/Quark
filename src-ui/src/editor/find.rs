@@ -49,7 +49,11 @@ impl FindState {
 
 /// A small toggle inside a field.
 #[component]
-pub fn FieldToggle(icon: &'static str, #[prop(into)] label: String, value: RwSignal<bool>) -> impl IntoView {
+pub fn FieldToggle(
+    icon: &'static str,
+    #[prop(into)] label: String,
+    value: RwSignal<bool>,
+) -> impl IntoView {
     view! {
         <button
             type="button"

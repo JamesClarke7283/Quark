@@ -67,12 +67,17 @@ impl Shared {
 
     pub(crate) fn emit_fs_changed(&self, paths: Vec<String>) {
         if !paths.is_empty() {
-            events::emit(self.events.as_ref(), events::FS_CHANGED, &FsChanged { paths });
+            events::emit(
+                self.events.as_ref(),
+                events::FS_CHANGED,
+                &FsChanged { paths },
+            );
         }
     }
 
     pub(crate) fn emit_git_changed(&self) {
-        self.events.emit(events::GIT_CHANGED, serde_json::Value::Null);
+        self.events
+            .emit(events::GIT_CHANGED, serde_json::Value::Null);
     }
 
     pub(crate) fn invalidate_index(&self) {
@@ -127,13 +132,17 @@ impl Shared {
                 built
             }
             Some(files) => {
-                if self.index_stale.swap(false, Ordering::AcqRel) && !self.index_building.swap(true, Ordering::AcqRel) {
+                if self.index_stale.swap(false, Ordering::AcqRel)
+                    && !self.index_building.swap(true, Ordering::AcqRel)
+                {
                     let shared = Arc::clone(self);
-                    let spawned = std::thread::Builder::new().name("quark-index".into()).spawn(move || {
-                        let built = Arc::new(shared.build_index());
-                        *shared.index.lock() = Some(built);
-                        shared.index_building.store(false, Ordering::Release);
-                    });
+                    let spawned = std::thread::Builder::new()
+                        .name("quark-index".into())
+                        .spawn(move || {
+                            let built = Arc::new(shared.build_index());
+                            *shared.index.lock() = Some(built);
+                            shared.index_building.store(false, Ordering::Release);
+                        });
                     if spawned.is_err() {
                         self.index_building.store(false, Ordering::Release);
                         self.index_stale.store(true, Ordering::Release);
@@ -157,7 +166,10 @@ impl Workspace {
     pub fn open(root: &Path, events: Arc<dyn EventSink>) -> Result<Workspace> {
         let root = canonical(root);
         if !root.is_dir() {
-            return Err(Error::not_found(format!("{} is not a folder", root.display())));
+            return Err(Error::not_found(format!(
+                "{} is not a folder",
+                root.display()
+            )));
         }
         let shared = Arc::new(Shared {
             rules: IgnoreRules::new(&root),
@@ -169,7 +181,10 @@ impl Workspace {
             index_building: AtomicBool::new(false),
         });
         let watch = watcher::WatchHandle::start(Arc::clone(&shared), watcher::Strategy::native());
-        Ok(Workspace { shared, _watch: watch })
+        Ok(Workspace {
+            shared,
+            _watch: watch,
+        })
     }
 
     /// The canonical root directory.
@@ -205,7 +220,11 @@ pub(crate) fn rank(root: &Path, files: &[String], query: &str, limit: usize) -> 
     };
     let query = query.trim();
     if query.is_empty() || limit == 0 {
-        return files.iter().take(limit).map(|rel| to_match(rel, 0, Vec::new())).collect();
+        return files
+            .iter()
+            .take(limit)
+            .map(|rel| to_match(rel, 0, Vec::new()))
+            .collect();
     }
 
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
@@ -213,14 +232,22 @@ pub(crate) fn rank(root: &Path, files: &[String], query: &str, limit: usize) -> 
     let mut buffer = Vec::new();
     let mut scored: Vec<(u32, &String)> = Vec::new();
     for rel in files {
-        let Some(score) = pattern.score(Utf32Str::new(rel, &mut buffer), &mut matcher) else { continue };
+        let Some(score) = pattern.score(Utf32Str::new(rel, &mut buffer), &mut matcher) else {
+            continue;
+        };
         // A match inside the file name is worth more than one spread over
         // the directories leading to it.
         let name = rel.rsplit('/').next().unwrap_or(rel);
-        let name_score = pattern.score(Utf32Str::new(name, &mut buffer), &mut matcher).unwrap_or(0);
+        let name_score = pattern
+            .score(Utf32Str::new(name, &mut buffer), &mut matcher)
+            .unwrap_or(0);
         scored.push((score + 2 * name_score, rel));
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())).then_with(|| a.1.cmp(b.1)));
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.len().cmp(&b.1.len()))
+            .then_with(|| a.1.cmp(b.1))
+    });
     scored.truncate(limit);
 
     let mut indices = Vec::new();
@@ -261,7 +288,13 @@ mod tests {
     fn an_empty_query_lists_files_in_order() {
         let all = files(&["a.rs", "b/c.rs", "b/d.rs"]);
         let found = rank(Path::new("/w"), &all, "", 2);
-        assert_eq!(found.iter().map(|m| m.rel_path.as_str()).collect::<Vec<_>>(), ["a.rs", "b/c.rs"]);
+        assert_eq!(
+            found
+                .iter()
+                .map(|m| m.rel_path.as_str())
+                .collect::<Vec<_>>(),
+            ["a.rs", "b/c.rs"]
+        );
         assert!(found[0].path.ends_with("a.rs"));
     }
 
@@ -271,8 +304,11 @@ mod tests {
         let found = rank(Path::new("/w"), &all, "main", 10);
         assert_eq!(found[0].rel_path, "src/main.rs");
         // The marked characters are the ones that matched.
-        let marked: String =
-            found[0].indices.iter().map(|i| found[0].rel_path.chars().nth(*i as usize).unwrap()).collect();
+        let marked: String = found[0]
+            .indices
+            .iter()
+            .map(|i| found[0].rel_path.chars().nth(*i as usize).unwrap())
+            .collect();
         assert_eq!(marked, "main");
     }
 
@@ -291,7 +327,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(root.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
         fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
         fs::write(root.join(".gitignore"), "target/\n").unwrap();
         fs::create_dir_all(root.join("target")).unwrap();
@@ -307,7 +347,10 @@ mod tests {
         let found = workspace.quick_open("main", 10);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rel_path, "src/main.rs");
-        assert!(workspace.quick_open("junk", 10).is_empty(), "ignored files are not indexed");
+        assert!(
+            workspace.quick_open("junk", 10).is_empty(),
+            "ignored files are not indexed"
+        );
         assert!(workspace.is_ignored(&workspace.root().join("target")));
         assert!(!workspace.is_ignored(&workspace.root().join("src")));
 

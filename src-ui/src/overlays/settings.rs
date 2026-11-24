@@ -23,7 +23,11 @@ const SECTIONS: [(SettingsSection, &str, &str); 9] = [
     (SettingsSection::Terminal, "Terminal", "terminal"),
     (SettingsSection::Files, "Files", "folder"),
     (SettingsSection::Languages, "Languages", "code_blocks"),
-    (SettingsSection::SourceControl, "Source control", "account_tree"),
+    (
+        SettingsSection::SourceControl,
+        "Source control",
+        "account_tree",
+    ),
     (SettingsSection::Assistant, "Assistant", "auto_awesome"),
     (SettingsSection::Providers, "Providers", "hub"),
     (SettingsSection::Keyboard, "Keyboard", "keyboard"),
@@ -144,7 +148,10 @@ fn number(
 #[component]
 fn Appearance() -> impl IntoView {
     let app = use_app();
-    let accent = Memo::new(move |_| app.settings.with(|settings| settings.theme.accent.to_ascii_uppercase()));
+    let accent = Memo::new(move |_| {
+        app.settings
+            .with(|settings| settings.theme.accent.to_ascii_uppercase())
+    });
     let is_custom = Memo::new(move |_| !FLAVORS.iter().any(|flavor| flavor.hex == accent.get()));
     let picker_open = RwSignal::new(is_custom.get_untracked());
     let set_accent = move |hex: String| app.settings.update(|settings| settings.theme.accent = hex);
@@ -761,10 +768,16 @@ fn SourceControl() -> impl IntoView {
 #[component]
 fn Assistant() -> impl IntoView {
     let app = use_app();
-    let instructions = RwSignal::new(app.settings.with_untracked(|settings| settings.ai.instructions.clone()));
+    let instructions = RwSignal::new(
+        app.settings
+            .with_untracked(|settings| settings.ai.instructions.clone()),
+    );
     let commit = move || {
         let text = instructions.get_untracked();
-        if app.settings.with_untracked(|settings| settings.ai.instructions != text) {
+        if app
+            .settings
+            .with_untracked(|settings| settings.ai.instructions != text)
+        {
             app.update_settings(|settings| settings.ai.instructions = text);
         }
     };
@@ -832,8 +845,13 @@ fn Keyboard() -> impl IntoView {
             .into_iter()
             .filter(|command| {
                 needle.is_empty()
-                    || format!("{} {}", command.category, command.title).to_lowercase().contains(&needle)
-                    || app.chords_of(command).iter().any(|chord| chord.display().to_lowercase().contains(&needle))
+                    || format!("{} {}", command.category, command.title)
+                        .to_lowercase()
+                        .contains(&needle)
+                    || app
+                        .chords_of(command)
+                        .iter()
+                        .any(|chord| chord.display().to_lowercase().contains(&needle))
             })
             .map(|command| (command.id, command.category, command.title, command.keys))
             .collect();

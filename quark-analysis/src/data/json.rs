@@ -61,7 +61,10 @@ pub(crate) fn allows_comments(path: &Path) -> bool {
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    matches!(parent.as_str(), ".vscode" | ".zed" | ".devcontainer" | ".quark")
+    matches!(
+        parent.as_str(),
+        ".vscode" | ".zed" | ".devcontainer" | ".quark"
+    )
 }
 
 fn parser_options(path: &Path) -> JsonParserOptions {
@@ -188,7 +191,9 @@ mod tests {
         );
         // Formatting is idempotent.
         assert_eq!(
-            format(Path::new("/p/tsconfig.json"), &out).unwrap().unwrap(),
+            format(Path::new("/p/tsconfig.json"), &out)
+                .unwrap()
+                .unwrap(),
             out
         );
     }

@@ -253,7 +253,9 @@ fn resolve_program(program: &str, cwd: &Path, root: &Path) -> String {
 fn build_task(vars: &Vars<'_>, def: &Def<'_>) -> std::result::Result<TaskSpec, Skip> {
     let invalid = |problem: String| Skip::Invalid(format!("`{FILE}`: {} {problem}", def.section));
     if def.command.trim().is_empty() {
-        return Err(invalid("has an empty `command`. Write the command to run.".into()));
+        return Err(invalid(
+            "has an empty `command`. Write the command to run.".into(),
+        ));
     }
     let cwd = resolve_cwd(vars, def.cwd)?;
     let (program, args, detail) = if def.shell {
@@ -349,14 +351,17 @@ pub(crate) fn config_tasks(env: Env<'_>, file: &TasksFile) -> ConfigTasks {
     };
     let mut ids: HashSet<String> = HashSet::new();
 
-    let debug = file.debug.as_ref().and_then(|def| match build_debug(&vars, def) {
-        Ok(spec) => Some(spec),
-        Err(Skip::Invalid(message)) => {
-            tasks.errors.push(message);
-            None
-        }
-        Err(Skip::NeedsFile) => None,
-    });
+    let debug = file
+        .debug
+        .as_ref()
+        .and_then(|def| match build_debug(&vars, def) {
+            Ok(spec) => Some(spec),
+            Err(Skip::Invalid(message)) => {
+                tasks.errors.push(message);
+                None
+            }
+            Err(Skip::NeedsFile) => None,
+        });
 
     let sections = [
         ("build", TaskKind::Build, &file.build),
@@ -510,7 +515,7 @@ fn template_debug(env: Env<'_>, run: Option<&TaskSpec>) -> String {
     // path has to be spelled out.
     let (program, pre_command) = if debug.cargo_artifact {
         let target_dir = cwd
-            .and_then(|dir| crate::rust::cargo::find_manifest(dir))
+            .and_then(crate::rust::cargo::find_manifest)
             .and_then(|manifest| crate::rust::cargo::workspace_for_manifest(env.tools, &manifest))
             .map(|workspace| workspace.target_dir.clone())
             .unwrap_or_else(|| root.join("target"));
@@ -647,7 +652,10 @@ pub(crate) fn template(env: Env<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RunContext, tools::{FakeProbe, Tools}};
+    use crate::{
+        RunContext,
+        tools::{FakeProbe, Tools},
+    };
     use quark_protocol::settings::LangSettings;
 
     fn ctx(root: &Path, active: Option<&Path>) -> RunContext {
@@ -662,7 +670,13 @@ mod tests {
         let ctx = ctx(root, active);
         let tools = Tools::fake(FakeProbe::default().env("QUARK_CFG_TEST", "from-env"));
         let file = parse_tasks_file(text).unwrap();
-        config_tasks(Env { ctx: &ctx, tools: &tools }, &file)
+        config_tasks(
+            Env {
+                ctx: &ctx,
+                tools: &tools,
+            },
+            &file,
+        )
     }
 
     const FULL: &str = r#"
@@ -732,7 +746,10 @@ kind = "test"
 
         let run = &tasks.run[0];
         assert_eq!(run.label, "Run (tasks.toml)");
-        assert_eq!(run.args, ["run", "--release", "--", "--port", "8080", "two words"]);
+        assert_eq!(
+            run.args,
+            ["run", "--release", "--", "--port", "8080", "two words"]
+        );
         assert_eq!(run.cwd.as_deref(), Some("/work/server"));
         assert_eq!(run.env["RUST_LOG"], "debug");
         assert_eq!(run.env["ROOT"], "/work");
@@ -749,7 +766,10 @@ kind = "test"
         assert!(debug.stop_on_entry);
         assert_eq!(
             debug.pre_command,
-            Some(("cargo".to_owned(), vec!["build".into(), "-p".into(), "server".into()]))
+            Some((
+                "cargo".to_owned(),
+                vec!["build".into(), "-p".into(), "server".into()]
+            ))
         );
         assert!(!debug.cargo_artifact);
 
@@ -912,13 +932,30 @@ command = "nameless"
 
         let errors = tasks.errors.join("\n");
         assert_eq!(tasks.errors.len(), 5, "{errors}");
-        assert!(errors.contains("[build] has a `command` that cannot be split"), "{errors}");
+        assert!(
+            errors.contains("[build] has a `command` that cannot be split"),
+            "{errors}"
+        );
         assert!(errors.contains("unterminated single quote"), "{errors}");
         assert!(errors.contains("[run] has an empty `command`"), "{errors}");
-        assert!(errors.contains("[debug] has an empty `program`"), "{errors}");
-        assert!(errors.contains("more than one task is named \"Twice\""), "{errors}");
-        assert!(errors.contains("[[task]] number 3 has an empty `name`"), "{errors}");
-        assert!(tasks.errors.iter().all(|e| e.starts_with("`.quark/tasks.toml`")));
+        assert!(
+            errors.contains("[debug] has an empty `program`"),
+            "{errors}"
+        );
+        assert!(
+            errors.contains("more than one task is named \"Twice\""),
+            "{errors}"
+        );
+        assert!(
+            errors.contains("[[task]] number 3 has an empty `name`"),
+            "{errors}"
+        );
+        assert!(
+            tasks
+                .errors
+                .iter()
+                .all(|e| e.starts_with("`.quark/tasks.toml`"))
+        );
     }
 
     #[test]
@@ -951,14 +988,26 @@ command = "./nope/tool"
 "#;
         let tasks = tasks_from(root, None, text);
         assert_eq!(tasks.errors, Vec::<String>::new());
-        assert_eq!(tasks.build[0].program, util::path_str(&root.join("scripts/build.sh")));
+        assert_eq!(
+            tasks.build[0].program,
+            util::path_str(&root.join("scripts/build.sh"))
+        );
         // The detail stays as written.
         assert_eq!(tasks.build[0].detail, "./scripts/build.sh --fast");
-        assert_eq!(tasks.run[0].program, util::path_str(&root.join("web/bin/serve")));
+        assert_eq!(
+            tasks.run[0].program,
+            util::path_str(&root.join("web/bin/serve"))
+        );
         // Not in the task's directory: the workspace root is tried.
-        assert_eq!(tasks.test[0].program, util::path_str(&root.join("scripts/build.sh")));
+        assert_eq!(
+            tasks.test[0].program,
+            util::path_str(&root.join("scripts/build.sh"))
+        );
         assert_eq!(tasks.custom[0].program, "build.sh");
-        assert_eq!(tasks.custom[1].program, util::path_str(&root.join("nope/tool")));
+        assert_eq!(
+            tasks.custom[1].program,
+            util::path_str(&root.join("nope/tool"))
+        );
     }
 
     #[test]
@@ -984,10 +1033,18 @@ command = "./nope/tool"
         let root = dir.path();
         std::fs::create_dir_all(root.join(".quark")).unwrap();
 
-        std::fs::write(tasks_path(root), "[run]\ncommand = \"ok\"\n\n[build]\ncomand = \"typo\"\n").unwrap();
+        std::fs::write(
+            tasks_path(root),
+            "[run]\ncommand = \"ok\"\n\n[build]\ncomand = \"typo\"\n",
+        )
+        .unwrap();
         let error = load_tasks_file(root).unwrap_err();
         assert_eq!(error.kind, ErrorKind::InvalidInput);
-        assert!(error.message.starts_with("`.quark/tasks.toml`, line 5:"), "{}", error.message);
+        assert!(
+            error.message.starts_with("`.quark/tasks.toml`, line 5:"),
+            "{}",
+            error.message
+        );
         assert!(error.message.contains("comand"), "{}", error.message);
 
         std::fs::write(tasks_path(root), "[run]\ncommand = \"ok\"\n[run\n").unwrap();
@@ -995,7 +1052,11 @@ command = "./nope/tool"
         assert_eq!(error.kind, ErrorKind::InvalidInput);
         assert!(error.message.contains("line 3"), "{}", error.message);
 
-        std::fs::write(tasks_path(root), "[[task]]\nname = \"x\"\ncommand = \"y\"\nkind = \"deploy\"\n").unwrap();
+        std::fs::write(
+            tasks_path(root),
+            "[[task]]\nname = \"x\"\ncommand = \"y\"\nkind = \"deploy\"\n",
+        )
+        .unwrap();
         let error = load_tasks_file(root).unwrap_err();
         assert!(error.message.contains("line 4"), "{}", error.message);
 
@@ -1006,7 +1067,10 @@ command = "./nope/tool"
         // Detection reports the problem instead of failing.
         let ctx = ctx(root, None);
         let tools = Tools::fake(FakeProbe::default());
-        let loaded = load(Env { ctx: &ctx, tools: &tools });
+        let loaded = load(Env {
+            ctx: &ctx,
+            tools: &tools,
+        });
         assert_eq!(loaded.errors.len(), 1);
         assert!(loaded.run.is_empty());
     }
@@ -1018,7 +1082,10 @@ command = "./nope/tool"
         assert_eq!(toml_string("tab\there\n"), "\"tab\\there\\n\"");
         let text = format!("v = {}", toml_string("quote \" backslash \\ bell \u{7} é"));
         let parsed: toml::Table = toml::from_str(&text).unwrap();
-        assert_eq!(parsed["v"].as_str(), Some("quote \" backslash \\ bell \u{7} é"));
+        assert_eq!(
+            parsed["v"].as_str(),
+            Some("quote \" backslash \\ bell \u{7} é")
+        );
     }
 
     /// Switch a template on: drop the `#` of every setting line.
@@ -1039,7 +1106,10 @@ command = "./nope/tool"
         let root = dir.path();
         let ctx = ctx(root, None);
         let tools = Tools::fake(FakeProbe::default());
-        let text = template(Env { ctx: &ctx, tools: &tools });
+        let text = template(Env {
+            ctx: &ctx,
+            tools: &tools,
+        });
 
         // As written it defines nothing.
         assert_eq!(parse_tasks_file(&text).unwrap(), TasksFile::default());
@@ -1055,7 +1125,13 @@ command = "./nope/tool"
         assert_eq!(file.tasks.len(), 1);
         assert_eq!(file.tasks[0].name, "Lint");
         assert!(file.tasks[0].shell);
-        let tasks = config_tasks(Env { ctx: &ctx, tools: &tools }, &file);
+        let tasks = config_tasks(
+            Env {
+                ctx: &ctx,
+                tools: &tools,
+            },
+            &file,
+        );
         assert_eq!(tasks.errors, Vec::<String>::new());
         assert_eq!(tasks.custom.len(), 1);
     }
@@ -1074,10 +1150,16 @@ command = "./nope/tool"
         let ctx = ctx(root, None);
         // No Cargo: the manifest is read directly, which is all this needs.
         let tools = Tools::fake(FakeProbe::default());
-        let text = template(Env { ctx: &ctx, tools: &tools });
+        let text = template(Env {
+            ctx: &ctx,
+            tools: &tools,
+        });
         let file = parse_tasks_file(&uncomment(&text)).unwrap();
         assert_eq!(file.build.unwrap().command, "cargo build");
-        assert_eq!(file.run.unwrap().command, "cargo run -p my-tool --bin my-tool");
+        assert_eq!(
+            file.run.unwrap().command,
+            "cargo run -p my-tool --bin my-tool"
+        );
         assert_eq!(file.test.unwrap().command, "cargo test");
         let debug = file.debug.unwrap();
         assert_eq!(debug.program, "target/debug/my-tool");

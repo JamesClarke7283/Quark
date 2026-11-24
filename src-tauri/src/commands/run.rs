@@ -20,7 +20,9 @@ pub fn run_targets(state: App<'_>, active_file: Option<String>) -> Result<RunTar
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn task_run(state: App<'_>, task: TaskSpec, cols: u16, rows: u16) -> Result<TaskRun> {
-    state.tasks.run(task, cols, rows, state.root_opt().as_deref())
+    state
+        .tasks
+        .run(task, cols, rows, state.root_opt().as_deref())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]

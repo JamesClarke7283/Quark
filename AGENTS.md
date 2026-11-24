@@ -29,7 +29,7 @@ us, and neither may grow:
    WebAssembly module (a browser cannot start WebAssembly without it);
 2. **Tauri's IPC bridge** (`window.__TAURI__`), injected by the Tauri runtime.
    It is bound from Rust with plain `#[wasm_bindgen] extern "C"` blocks in
-   `src-ui/src/ipc.rs`. Do not use the bridge from anywhere else.
+   `src-ui/crates/kit/src/ipc.rs`. Do not use the bridge from anywhere else.
 
 Everything that would normally be a JavaScript library is Rust:
 
@@ -40,14 +40,16 @@ Everything that would normally be a JavaScript library is Rust:
 | xterm.js                 | the `vt100` crate, rendered by `src-ui/src/terminal`  |
 | marked / markdown-it     | `pulldown-cmark`                                      |
 | Material Web components  | Leptos components in `src-ui/src/ui`                  |
-| Material Color Utilities | the `material-colors` crate                           |
+| Material Color Utilities | the `material-colors` crate, through `quark-theme`    |
 
 **The one documented exception** concerns *other people's pages*, not the IDE:
 the embedded browser pane is a separate native webview that displays the web
 application under test. To let the assistant click, type and read such a page,
 the backend evaluates small automation scripts **inside that page**. They are
 string constants in `src-tauri/src/browser.rs`, they never execute in the IDE's
-own webview, and they must stay minimal.
+own webview, and they must stay minimal. That webview has no capability
+(`src-tauri/capabilities/default.json` names the `main` webview only) and
+refuses to load the IDE's own origin: keep both true.
 
 ## Other hard rules
 
@@ -82,6 +84,7 @@ own webview, and they must stay minimal.
 | `quark-protocol` | `quark-protocol` | Plain data types shared by backend and UI; event names; text indices |
 | `quark-syntax`   | `quark-syntax`   | Incremental lexical highlighting and per-language editing config     |
 | `quark-editor`   | `quark-editor`   | Editing model: rope buffer, multi-cursor, undo, find, snippets        |
+| `quark-theme`    | `quark-theme`    | Material Design 3 colour tokens from an accent colour                |
 | `quark-proc`     | `quark-proc`     | Tool lookup and child-process environment                            |
 | `quark-core`     | `quark-core`     | Files, project detection, file watching, search, settings            |
 | `quark-term`     | `quark-term`     | Pseudo-terminals                                                     |
@@ -92,10 +95,11 @@ own webview, and they must stay minimal.
 | `quark-debug`    | `quark-debug`    | Debug Adapter Protocol client; inspector bridge for Node and Bun     |
 | `quark-ai`       | `quark-ai`       | AI harness: providers, presets, sessions, tools, ChatGPT sign-in     |
 | `src-tauri`      | `quark`          | The desktop shell: Tauri commands that forward to the crates above   |
-| `src-ui`         | `quark-ui`       | The interface (Leptos → WebAssembly)                                 |
+| `src-ui`         | `quark-ui`       | The interface (Leptos → WebAssembly): shell, panels, editor view      |
+| `src-ui/crates/kit` | `quark-ui-kit` | The interface's foundation: IPC, commands, state, components, demo backend |
 | `xtask`          | `quark-xtask`    | Build automation (`cargo xtask …`)                                   |
 
-`quark-protocol`, `quark-syntax` and `quark-editor` compile for
+`quark-protocol`, `quark-syntax`, `quark-editor` and `quark-theme` compile for
 `wasm32-unknown-unknown` and are used by the UI directly; keep them free of
 I/O, threads, clocks and native-only dependencies. All logic for a feature
 lives in its crate — `src-tauri` only forwards, `src-ui` only presents.
@@ -130,6 +134,33 @@ lives in its crate — `src-tauri` only forwards, `src-ui` only presents.
   for. UI copy is sentence case, plain and specific: buttons say what happens
   ("Save changes"), errors say what went wrong and what to do next.
 
+## Working on the interface
+
+- **A new backend command** has four places: the function in
+  `src-ui/crates/kit/src/api.rs`, the `#[tauri::command]` in
+  `src-tauri/src/commands/`, the handler list in `src-tauri/src/lib.rs`, and —
+  when the feature should work in `trunk serve --features demo` — the mock in
+  `src-ui/crates/kit/src/demo/`.
+- **State that outlives a panel** (open documents, terminals, test results,
+  the debug session, the conversation) is created once under the root owner
+  and provided as context: see `Docs`, `Terms`, `Tests`, `Debugger` and
+  `Assistant`. Signals created inside a component die with it.
+- **The browser pane is a native webview on top of the interface.** Anything
+  of the interface that floats (menus, dialogs, the settings) is hidden behind
+  it, so the browser panel hides the pane while such a surface is open.
+- **Icons** are ligatures of the bundled subset font: a name that is not in
+  `src-ui/assets/icons.txt` renders as text.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request: formatting,
+Clippy with warnings as errors, the tests, a build of the interface and of the
+application on Linux, Windows and macOS, and the checks behind the first rule
+of this file (no JavaScript sources, no `package.json`, no `snippets/` in the
+built interface). `.github/workflows/release.yml` builds the installers when a
+`v*` tag is pushed; Android and iOS are attempted there and may fail without
+failing the release.
+
 ## Commands
 
 ```sh
@@ -139,7 +170,9 @@ trunk serve --features demo          # UI only, in a browser, with a mock backen
 cargo test --workspace --exclude quark-ui
 cargo clippy --workspace --all-targets
 cargo xtask icons                    # refresh the Material Symbols subset
+cargo xtask theme                    # refresh src-ui/styles/tokens.css
 cargo xtask import-presets <opencode checkout>   # refresh AI provider presets
+cargo tauri icon src-ui/assets/quark.svg         # refresh the application icons
 ```
 
 ## Working in parallel

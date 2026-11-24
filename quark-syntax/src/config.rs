@@ -29,10 +29,15 @@ pub struct LanguageConfig {
 
 const BRACKETS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}')];
 const PAIRS_DOUBLE: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"')];
-const PAIRS_BOTH: &[(char, char)] =
-    &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')];
-const PAIRS_JS: &[(char, char)] =
-    &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\''), ('`', '`')];
+const PAIRS_BOTH: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')];
+const PAIRS_JS: &[(char, char)] = &[
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+];
 const OPENERS: &[&str] = &["{", "(", "["];
 
 const C_LIKE: LanguageConfig = LanguageConfig {
@@ -51,7 +56,10 @@ const RUST: LanguageConfig = LanguageConfig {
     ..C_LIKE
 };
 
-const JAVASCRIPT: LanguageConfig = LanguageConfig { auto_pairs: PAIRS_JS, ..C_LIKE };
+const JAVASCRIPT: LanguageConfig = LanguageConfig {
+    auto_pairs: PAIRS_JS,
+    ..C_LIKE
+};
 
 const PYTHON: LanguageConfig = LanguageConfig {
     line_comment: Some("#"),
@@ -71,7 +79,10 @@ const HASH: LanguageConfig = LanguageConfig {
     block_end_keywords: &[],
 };
 
-const YAML: LanguageConfig = LanguageConfig { indent_after: &[":", "{", "["], ..HASH };
+const YAML: LanguageConfig = LanguageConfig {
+    indent_after: &[":", "{", "["],
+    ..HASH
+};
 
 const SHELL: LanguageConfig = LanguageConfig {
     auto_pairs: PAIRS_JS,
@@ -157,8 +168,16 @@ mod tests {
     #[test]
     fn rust_does_not_auto_close_apostrophes_but_javascript_closes_backticks() {
         assert!(!config(Language::Rust).auto_pairs.contains(&('\'', '\'')));
-        assert!(config(Language::JavaScript).auto_pairs.contains(&('`', '`')));
+        assert!(
+            config(Language::JavaScript)
+                .auto_pairs
+                .contains(&('`', '`'))
+        );
         assert!(config(Language::Python).indent_after.contains(&":"));
-        assert!(config(Language::Python).block_end_keywords.contains(&"return"));
+        assert!(
+            config(Language::Python)
+                .block_end_keywords
+                .contains(&"return")
+        );
     }
 }

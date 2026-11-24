@@ -6,9 +6,9 @@
 use quark_protocol::{Pos, Range};
 
 use super::Editor;
+use crate::Selection;
 use crate::buffer::to_u32;
 use crate::chars::CharClass;
-use crate::Selection;
 
 impl Editor {
     pub(super) fn select_all(&mut self) {

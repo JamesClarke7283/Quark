@@ -18,12 +18,18 @@ impl Editor {
         let edits: Vec<Edit> = edits
             .iter()
             .map(|edit| {
-                let (start, end) = (self.buf.offset(edit.range.start), self.buf.offset(edit.range.end));
+                let (start, end) = (
+                    self.buf.offset(edit.range.start),
+                    self.buf.offset(edit.range.end),
+                );
                 Edit::new(start.min(end), start.max(end), edit.text.clone())
             })
             .collect();
         let old = self.offsets();
-        let places: Vec<Place> = old.iter().map(|&(anchor, head)| Place::span(anchor, head)).collect();
+        let places: Vec<Place> = old
+            .iter()
+            .map(|&(anchor, head)| Place::span(anchor, head))
+            .collect();
         let mut tx = self.begin();
         tx.trim = false;
         let mapper = self.apply(&mut tx, edits);
@@ -43,7 +49,11 @@ impl Editor {
         }
         let old_chars: Vec<char> = old.chars().collect();
         let new_chars: Vec<char> = new.chars().collect();
-        let prefix = old_chars.iter().zip(&new_chars).take_while(|(a, b)| a == b).count();
+        let prefix = old_chars
+            .iter()
+            .zip(&new_chars)
+            .take_while(|(a, b)| a == b)
+            .count();
         let max_suffix = old_chars.len().min(new_chars.len()) - prefix;
         let suffix = old_chars
             .iter()
@@ -53,12 +63,19 @@ impl Editor {
             .take_while(|(a, b)| a == b)
             .count();
         let replacement: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
-        self.apply_edits_at(vec![Edit::new(prefix, old_chars.len() - suffix, replacement)])
+        self.apply_edits_at(vec![Edit::new(
+            prefix,
+            old_chars.len() - suffix,
+            replacement,
+        )])
     }
 
     fn apply_edits_at(&mut self, edits: Vec<Edit>) -> Vec<DocChange> {
         let old = self.offsets();
-        let places: Vec<Place> = old.iter().map(|&(anchor, head)| Place::span(anchor, head)).collect();
+        let places: Vec<Place> = old
+            .iter()
+            .map(|&(anchor, head)| Place::span(anchor, head))
+            .collect();
         let mut tx = self.begin();
         tx.trim = false;
         let mapper = self.apply(&mut tx, edits);

@@ -94,9 +94,13 @@ mod tests {
     fn stubs_use_stub_style() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.pyi");
-        let out = run(&path, "def f(x: int) -> str:\n    ...\nclass A:\n    ...\n", None)
-            .unwrap()
-            .unwrap();
+        let out = run(
+            &path,
+            "def f(x: int) -> str:\n    ...\nclass A:\n    ...\n",
+            None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(out, "def f(x: int) -> str: ...\n\nclass A: ...\n");
     }
 

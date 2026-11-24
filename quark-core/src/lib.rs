@@ -21,7 +21,9 @@ pub fn app_info(version: &str, startup_path: Option<String>) -> AppInfo {
         version: version.to_owned(),
         os: std::env::consts::OS.to_owned(),
         arch: std::env::consts::ARCH.to_owned(),
-        home_dir: dirs::home_dir().map(|home| util::path_string(&home)).unwrap_or_default(),
+        home_dir: dirs::home_dir()
+            .map(|home| util::path_string(&home))
+            .unwrap_or_default(),
         desktop: !cfg!(any(target_os = "android", target_os = "ios")),
         startup_path,
     }

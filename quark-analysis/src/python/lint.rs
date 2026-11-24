@@ -3,8 +3,6 @@
 
 //! Python diagnostics and fixes: Ruff's linter, run in-process.
 
-use std::path::Path;
-
 use quark_protocol::{
     Range, Severity, TextEdit,
     lang::{CodeAction, Diagnostic, DiagnosticTag},
@@ -353,13 +351,10 @@ pub(crate) fn code_actions(
     out
 }
 
-/// Whether `path` is a file the linter treats as a stub.
-pub(crate) fn is_stub(path: &Path) -> bool {
-    PySourceType::from(path).is_stub()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use quark_protocol::{Language, Pos};
 
@@ -375,10 +370,7 @@ mod tests {
     fn lint(text: &str) -> Vec<Diagnostic> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mod.py");
-        diagnostics(
-            &source(&path, text, Some(dir.path())),
-            &Options::default(),
-        )
+        diagnostics(&source(&path, text, Some(dir.path())), &Options::default())
     }
 
     fn apply(text: &str, edit: &quark_protocol::WorkspaceEdit) -> String {
@@ -471,7 +463,11 @@ def open_things():
         let found = lint("x = (1 +\nprint(x)\n");
         assert!(!found.is_empty());
         assert!(found.iter().all(|d| d.severity == Severity::Error));
-        assert!(found.iter().all(|d| d.code.is_none() && !d.range.is_empty()));
+        assert!(
+            found
+                .iter()
+                .all(|d| d.code.is_none() && !d.range.is_empty())
+        );
 
         // An unterminated construct at the very end still gets a visible range.
         let found = lint("def f(:\n");
@@ -529,7 +525,11 @@ def open_things():
             ruff_select: vec!["I".to_string()],
         };
         let found = diagnostics(
-            &source(&path, "import sys\nimport os\nprint(os, sys)\n", Some(other.path())),
+            &source(
+                &path,
+                "import sys\nimport os\nprint(os, sys)\n",
+                Some(other.path()),
+            ),
             &options,
         );
         assert_eq!(found.len(), 1, "{found:?}");

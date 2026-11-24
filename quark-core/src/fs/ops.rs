@@ -192,8 +192,7 @@ fn is_case_only_rename(from: &Path, to: &Path) -> bool {
     let (Some(old), Some(new)) = (from.file_name(), to.file_name()) else {
         return false;
     };
-    if old == new || old.to_string_lossy().to_lowercase() != new.to_string_lossy().to_lowercase()
-    {
+    if old == new || old.to_string_lossy().to_lowercase() != new.to_string_lossy().to_lowercase() {
         return false;
     }
     let same_folder = match (from.parent(), to.parent()) {
@@ -739,7 +738,11 @@ mod tests {
         let copy = copy_into(&root.join("a.txt"), &root.join("dest")).unwrap();
         assert_eq!(copy, root.join("dest/a.txt"));
         assert_eq!(fs::read(&copy).unwrap(), b"a");
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"a", "the original stays");
+        assert_eq!(
+            fs::read(root.join("a.txt")).unwrap(),
+            b"a",
+            "the original stays"
+        );
     }
 
     #[test]
@@ -775,7 +778,10 @@ mod tests {
             first_names("a.txt", 4),
             ["a.txt", "a copy.txt", "a copy 2.txt", "a copy 3.txt"]
         );
-        assert_eq!(first_names("Makefile", 3), ["Makefile", "Makefile copy", "Makefile copy 2"]);
+        assert_eq!(
+            first_names("Makefile", 3),
+            ["Makefile", "Makefile copy", "Makefile copy 2"]
+        );
         assert_eq!(
             first_names(".gitignore", 2),
             [".gitignore", ".gitignore copy"]
@@ -793,8 +799,14 @@ mod tests {
             ["a copy 9.txt", "a copy 10.txt"]
         );
         // Not our numbering: left alone.
-        assert_eq!(first_names("a copy 0.txt", 2), ["a copy 0.txt", "a copy 0 copy.txt"]);
-        assert_eq!(first_names("a copy 1.txt", 2), ["a copy 1.txt", "a copy 1 copy.txt"]);
+        assert_eq!(
+            first_names("a copy 0.txt", 2),
+            ["a copy 0.txt", "a copy 0 copy.txt"]
+        );
+        assert_eq!(
+            first_names("a copy 1.txt", 2),
+            ["a copy 1.txt", "a copy 1 copy.txt"]
+        );
         assert_eq!(first_names(" copy", 2), [" copy", " copy copy"]);
         assert_eq!(first_names("trailing.", 2), ["trailing.", "trailing. copy"]);
     }
@@ -864,11 +876,7 @@ mod tests {
         let root = dir.path();
         fs::create_dir(root.join("tree")).unwrap();
         fs::write(root.join("tree/run.sh"), "#!/bin/sh\n").unwrap();
-        fs::set_permissions(
-            root.join("tree/run.sh"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+        fs::set_permissions(root.join("tree/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         symlink("run.sh", root.join("tree/link")).unwrap();
         symlink("gone", root.join("tree/dangling")).unwrap();
         let _socket = std::os::unix::net::UnixListener::bind(root.join("tree/socket")).unwrap();

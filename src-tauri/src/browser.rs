@@ -114,7 +114,8 @@ return 'Pressed '+a.key+'.';}"#;
 /// Evaluates the assistant's expression in the page.
 const EVALUATE: &str = "async function(a){return await (0,eval)(a.script);}";
 
-const DRAIN_CONSOLE: &str = "function(a){var q=window.__quarkConsole||[];return q.splice(0,q.length);}";
+const DRAIN_CONSOLE: &str =
+    "function(a){var q=window.__quarkConsole||[];return q.splice(0,q.length);}";
 
 /// What is known about the pane between calls.
 #[derive(Default)]
@@ -147,7 +148,9 @@ fn not_open() -> Error {
 pub fn normalize_url(text: &str) -> Result<tauri::Url> {
     let typed = text.trim();
     if typed.is_empty() || typed == BLANK {
-        return BLANK.parse().map_err(|error| failed("open that address", error));
+        return BLANK
+            .parse()
+            .map_err(|error| failed("open that address", error));
     }
     let lower = typed.to_ascii_lowercase();
     let with_scheme = if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -229,14 +232,21 @@ mod pane {
 
         /// Show the pane at `bounds` (in the window's logical pixels),
         /// creating it on first use, and load `url` when one is given.
-        pub fn show(&self, app: &AppHandle, url: Option<String>, bounds: BrowserBounds) -> Result<BrowserState> {
+        pub fn show(
+            &self,
+            app: &AppHandle,
+            url: Option<String>,
+            bounds: BrowserBounds,
+        ) -> Result<BrowserState> {
             let target = url.as_deref().map(normalize_url).transpose()?;
             match webview(app) {
                 Some(pane) => {
-                    pane.set_bounds(rect(bounds)).map_err(|error| failed("be placed", error))?;
+                    pane.set_bounds(rect(bounds))
+                        .map_err(|error| failed("be placed", error))?;
                     pane.show().map_err(|error| failed("be shown", error))?;
                     if let Some(target) = target {
-                        pane.navigate(target).map_err(|error| failed("open that address", error))?;
+                        pane.navigate(target)
+                            .map_err(|error| failed("open that address", error))?;
                     }
                 }
                 None => {
@@ -247,7 +257,9 @@ mod pane {
                         .window();
                     let start = match target {
                         Some(target) => target,
-                        None => START_PAGE.parse().map_err(|error| failed("be created", error))?,
+                        None => START_PAGE
+                            .parse()
+                            .map_err(|error| failed("be created", error))?,
                     };
                     let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(start))
                         .initialization_script(CONSOLE_HOOK)
@@ -260,7 +272,11 @@ mod pane {
                             let url = payload.url().to_string();
                             let loading = matches!(payload.event(), PageLoadEvent::Started);
                             state.browser.changed(&app, |data| {
-                                data.url = if url == BLANK || url.starts_with("data:") { String::new() } else { url };
+                                data.url = if url == BLANK || url.starts_with("data:") {
+                                    String::new()
+                                } else {
+                                    url
+                                };
                                 data.loading = loading;
                                 if loading {
                                     data.title.clear();
@@ -293,7 +309,9 @@ mod pane {
 
         pub fn set_bounds(&self, app: &AppHandle, bounds: BrowserBounds) -> Result<()> {
             match webview(app) {
-                Some(pane) => pane.set_bounds(rect(bounds)).map_err(|error| failed("be placed", error)),
+                Some(pane) => pane
+                    .set_bounds(rect(bounds))
+                    .map_err(|error| failed("be placed", error)),
                 None => Ok(()),
             }
         }
@@ -301,17 +319,20 @@ mod pane {
         pub fn navigate(&self, app: &AppHandle, url: &str) -> Result<()> {
             let target = normalize_url(url)?;
             let pane = webview(app).ok_or_else(not_open)?;
-            pane.navigate(target).map_err(|error| failed("open that address", error))
+            pane.navigate(target)
+                .map_err(|error| failed("open that address", error))
         }
 
         pub fn back(&self, app: &AppHandle) -> Result<()> {
             let pane = webview(app).ok_or_else(not_open)?;
-            pane.eval("history.back()").map_err(|error| failed("go back", error))
+            pane.eval("history.back()")
+                .map_err(|error| failed("go back", error))
         }
 
         pub fn forward(&self, app: &AppHandle) -> Result<()> {
             let pane = webview(app).ok_or_else(not_open)?;
-            pane.eval("history.forward()").map_err(|error| failed("go forward", error))
+            pane.eval("history.forward()")
+                .map_err(|error| failed("go forward", error))
         }
 
         pub fn reload(&self, app: &AppHandle) -> Result<()> {
@@ -331,7 +352,9 @@ mod pane {
             .map_err(|error| failed("run a script in the page", error))?;
             match tokio::time::timeout(SCRIPT_TIMEOUT, receiver).await {
                 Ok(Ok(text)) => Ok(serde_json::from_str(&text).unwrap_or(Value::String(text))),
-                _ => Err(Error::other("The page did not answer. It may still be loading.")),
+                _ => Err(Error::other(
+                    "The page did not answer. It may still be loading.",
+                )),
             }
         }
 
@@ -350,7 +373,8 @@ mod pane {
                  function(e){{window.__quarkCalls[{id}]={{ok:false,error:String(e&&e.message||e)}};}});\
                  return true;}})()"
             );
-            pane.eval(start).map_err(|error| failed("run a script in the page", error))?;
+            pane.eval(start)
+                .map_err(|error| failed("run a script in the page", error))?;
             let fetch = format!(
                 "(function(){{var c=window.__quarkCalls||{{}};if(!({id} in c))return null;\
                  var r=c[{id}];delete c[{id}];\
@@ -360,7 +384,9 @@ mod pane {
             loop {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 let answer = match self.eval(&pane, fetch.clone()).await? {
-                    Value::String(text) => serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+                    Value::String(text) => {
+                        serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
+                    }
                     _ => Value::Null,
                 };
                 if answer.is_null() {
@@ -374,7 +400,12 @@ mod pane {
                 return if answer["ok"] == true {
                     Ok(answer["value"].clone())
                 } else {
-                    Err(Error::other(answer["error"].as_str().unwrap_or("The script failed.").to_owned()))
+                    Err(Error::other(
+                        answer["error"]
+                            .as_str()
+                            .unwrap_or("The script failed.")
+                            .to_owned(),
+                    ))
                 };
             }
         }
@@ -433,9 +464,19 @@ mod pane {
             Ok(done.as_str().unwrap_or("Clicked.").to_owned())
         }
 
-        pub async fn type_text(&self, app: &AppHandle, target: &str, text: &str, submit: bool) -> Result<String> {
+        pub async fn type_text(
+            &self,
+            app: &AppHandle,
+            target: &str,
+            text: &str,
+            submit: bool,
+        ) -> Result<String> {
             let done = self
-                .call(app, TYPE, json!({ "target": target, "text": text, "submit": submit }))
+                .call(
+                    app,
+                    TYPE,
+                    json!({ "target": target, "text": text, "submit": submit }),
+                )
                 .await?;
             Ok(done.as_str().unwrap_or("Typed.").to_owned())
         }
@@ -446,7 +487,9 @@ mod pane {
         }
 
         pub async fn evaluate(&self, app: &AppHandle, script: &str) -> Result<String> {
-            let value = self.call(app, EVALUATE, json!({ "script": script })).await?;
+            let value = self
+                .call(app, EVALUATE, json!({ "script": script }))
+                .await?;
             Ok(serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()))
         }
 
@@ -474,7 +517,9 @@ mod pane {
     use super::*;
 
     fn unavailable<T>() -> Result<T> {
-        Err(Error::unsupported("The browser pane is not available on this device."))
+        Err(Error::unsupported(
+            "The browser pane is not available on this device.",
+        ))
     }
 
     impl Browser {
@@ -482,7 +527,12 @@ mod pane {
             BrowserState::default()
         }
 
-        pub fn show(&self, _app: &AppHandle, _url: Option<String>, _bounds: BrowserBounds) -> Result<BrowserState> {
+        pub fn show(
+            &self,
+            _app: &AppHandle,
+            _url: Option<String>,
+            _bounds: BrowserBounds,
+        ) -> Result<BrowserState> {
             unavailable()
         }
 
@@ -526,7 +576,13 @@ mod pane {
             unavailable()
         }
 
-        pub async fn type_text(&self, _app: &AppHandle, _target: &str, _text: &str, _submit: bool) -> Result<String> {
+        pub async fn type_text(
+            &self,
+            _app: &AppHandle,
+            _target: &str,
+            _text: &str,
+            _submit: bool,
+        ) -> Result<String> {
             unavailable()
         }
 
@@ -550,7 +606,11 @@ mod pane {
 /// can refer to and the visible text.
 fn format_snapshot(page: &Value) -> String {
     let text = |value: &Value, key: &str| value[key].as_str().unwrap_or("").to_owned();
-    let mut out = format!("Page: {}\nURL: {}\n", text(page, "title"), text(page, "url"));
+    let mut out = format!(
+        "Page: {}\nURL: {}\n",
+        text(page, "title"),
+        text(page, "url")
+    );
     let items = page["items"].as_array().cloned().unwrap_or_default();
     if items.is_empty() {
         out.push_str("\nThe page has no interactive elements.\n");
@@ -606,7 +666,10 @@ mod tests {
     fn addresses_are_completed_and_confined_to_the_web() {
         let url = |text: &str| normalize_url(text).map(|url| url.to_string());
         assert_eq!(url("localhost:3000").unwrap(), "http://localhost:3000/");
-        assert_eq!(url(" 127.0.0.1:8080/app ").unwrap(), "http://127.0.0.1:8080/app");
+        assert_eq!(
+            url(" 127.0.0.1:8080/app ").unwrap(),
+            "http://127.0.0.1:8080/app"
+        );
         assert_eq!(url("example.org/docs").unwrap(), "https://example.org/docs");
         assert_eq!(url("http://example.org").unwrap(), "http://example.org/");
         assert_eq!(url("").unwrap(), "about:blank");
@@ -647,6 +710,9 @@ mod tests {
              [e6] tab \"Team\"\n\
              \nText:\nWelcome back\nSign in to continue.\n"
         );
-        assert!(format_snapshot(&json!({ "title": "", "url": "about:blank", "items": [] })).contains("no interactive elements"));
+        assert!(
+            format_snapshot(&json!({ "title": "", "url": "about:blank", "items": [] }))
+                .contains("no interactive elements")
+        );
     }
 }

@@ -25,12 +25,27 @@ pub(crate) struct Parsed {
 /// Expand `snippet`. Every line after the first is prefixed with `indent`,
 /// and a tab becomes `unit` (one level of indentation).
 pub(crate) fn parse(snippet: &str, indent: &str, unit: &str) -> Parsed {
-    let chars: Vec<char> = snippet.replace("\r\n", "\n").replace('\r', "\n").chars().collect();
-    let mut parser = Parser { chars: &chars, at: 0, out: Parsed::default(), len: 0, indent, unit };
+    let chars: Vec<char> = snippet
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .collect();
+    let mut parser = Parser {
+        chars: &chars,
+        at: 0,
+        out: Parsed::default(),
+        len: 0,
+        indent,
+        unit,
+    };
     parser.sequence(false);
     if !parser.out.stops.iter().any(|stop| stop.number == 0) {
         let end = parser.len;
-        parser.out.stops.push(Stop { number: 0, start: end, end });
+        parser.out.stops.push(Stop {
+            number: 0,
+            start: end,
+            end,
+        });
     }
     parser.out
 }
@@ -102,7 +117,10 @@ impl Parser<'_> {
 
     fn name(&mut self) -> bool {
         let start = self.at;
-        while self.peek(0).is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+        while self
+            .peek(0)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
             self.at += 1;
         }
         self.at > start
@@ -113,10 +131,17 @@ impl Parser<'_> {
         self.at += 1;
         if let Some(number) = self.number() {
             let here = self.len;
-            self.out.stops.push(Stop { number, start: here, end: here });
+            self.out.stops.push(Stop {
+                number,
+                start: here,
+                end: here,
+            });
             return;
         }
-        if self.peek(0).is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+        if self
+            .peek(0)
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        {
             // A variable without a default: empty.
             self.name();
             return;
@@ -174,7 +199,11 @@ impl Parser<'_> {
             self.at += 1;
         }
         if let Some(number) = number {
-            self.out.stops.push(Stop { number, start, end: self.len });
+            self.out.stops.push(Stop {
+                number,
+                start,
+                end: self.len,
+            });
         }
     }
 }
@@ -212,7 +241,11 @@ mod tests {
 
     #[test]
     fn nesting_choices_variables_and_escapes() {
-        let parsed = parse("${1:a ${2:b}} ${3|x,y,z|} $TM_FILENAME ${NAME:dflt} \\$5 \\} \\\\ $", "", "\t");
+        let parsed = parse(
+            "${1:a ${2:b}} ${3|x,y,z|} $TM_FILENAME ${NAME:dflt} \\$5 \\} \\\\ $",
+            "",
+            "\t",
+        );
         assert_eq!(parsed.text, "a b x  dflt $5 } \\ $");
         assert_eq!(stops(&parsed), [(2, "b"), (1, "a b"), (3, "x"), (0, "")]);
     }

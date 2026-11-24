@@ -81,7 +81,9 @@ impl Tests {
                     // Keep the tail: that is where the failures are.
                     if text.len() > 400_000 {
                         let cut = text.len() - 300_000;
-                        let cut = (cut..text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+                        let cut = (cut..text.len())
+                            .find(|at| text.is_char_boundary(*at))
+                            .unwrap_or(0);
                         text.drain(..cut);
                     }
                 });
@@ -94,7 +96,9 @@ impl Tests {
             tests.run.set(None);
             // Whatever never reported did not run.
             tests.outcomes.update(|outcomes| {
-                outcomes.retain(|_, outcome| !matches!(outcome.state, TestState::Queued | TestState::Running));
+                outcomes.retain(|_, outcome| {
+                    !matches!(outcome.state, TestState::Queued | TestState::Running)
+                });
             });
             if summary.failed + summary.errored > 0 {
                 tests.output_open.set(true);
@@ -145,7 +149,14 @@ impl Tests {
             });
             self.outcomes.update(|outcomes| {
                 for id in queued {
-                    outcomes.insert(id, Outcome { state: TestState::Queued, duration_ms: None, message: None });
+                    outcomes.insert(
+                        id,
+                        Outcome {
+                            state: TestState::Queued,
+                            duration_ms: None,
+                            message: None,
+                        },
+                    );
                 }
             });
             self.output.set(String::new());
@@ -153,7 +164,9 @@ impl Tests {
             match api::tests_run(&ids).await {
                 Ok(run_id) => self.run.set(Some(run_id)),
                 Err(error) => {
-                    self.outcomes.update(|outcomes| outcomes.retain(|_, outcome| outcome.state != TestState::Queued));
+                    self.outcomes.update(|outcomes| {
+                        outcomes.retain(|_, outcome| outcome.state != TestState::Queued)
+                    });
                     app.error("Could not run the tests", &error);
                 }
             }
@@ -197,7 +210,11 @@ fn state_of(node: &TestNode, outcomes: &HashMap<String, Outcome>) -> Option<Test
         }
     }
     let mut seen = None;
-    for state in node.children.iter().filter_map(|child| state_of(child, outcomes)) {
+    for state in node
+        .children
+        .iter()
+        .filter_map(|child| state_of(child, outcomes))
+    {
         let rank = |state: TestState| match state {
             TestState::Running => 5,
             TestState::Failed | TestState::Errored => 4,
@@ -215,7 +232,10 @@ fn state_of(node: &TestNode, outcomes: &HashMap<String, Outcome>) -> Option<Test
 fn matches_filter(node: &TestNode, needle: &str) -> bool {
     needle.is_empty()
         || node.label.to_lowercase().contains(needle)
-        || node.children.iter().any(|child| matches_filter(child, needle))
+        || node
+            .children
+            .iter()
+            .any(|child| matches_filter(child, needle))
 }
 
 fn count_tests(nodes: &[TestNode]) -> usize {
@@ -247,13 +267,24 @@ fn node_view(app: App, tests: Tests, node: TestNode, depth: usize) -> AnyView {
     }
     let id = StoredValue::new(node.id.clone());
     let has_children = !node.children.is_empty();
-    let collapsed = tests.collapsed.with(|collapsed| collapsed.contains(&node.id)) && needle.is_empty();
-    let (state, outcome) = tests.outcomes.with(|outcomes| (state_of(&node, outcomes), outcomes.get(&node.id).cloned()));
+    let collapsed = tests
+        .collapsed
+        .with(|collapsed| collapsed.contains(&node.id))
+        && needle.is_empty();
+    let (state, outcome) = tests
+        .outcomes
+        .with(|outcomes| (state_of(&node, outcomes), outcomes.get(&node.id).cloned()));
     let location = node.path.clone().map(|path| (path, node.range));
-    let duration = outcome.as_ref().and_then(|outcome| outcome.duration_ms).map(format_duration);
+    let duration = outcome
+        .as_ref()
+        .and_then(|outcome| outcome.duration_ms)
+        .map(format_duration);
     let message = outcome
         .and_then(|outcome| outcome.message)
-        .filter(|message| !message.trim().is_empty() && matches!(state, Some(TestState::Failed | TestState::Errored)));
+        .filter(|message| {
+            !message.trim().is_empty()
+                && matches!(state, Some(TestState::Failed | TestState::Errored))
+        });
     let icon = match node.kind {
         TestNodeKind::Project => Some("deployed_code"),
         TestNodeKind::File => None,
@@ -285,8 +316,13 @@ fn node_view(app: App, tests: Tests, node: TestNode, depth: usize) -> AnyView {
             }
         }
     };
-    let children = (!collapsed)
-        .then(|| node.children.clone().into_iter().map(|child| node_view(app, tests, child, depth + 1)).collect_view());
+    let children = (!collapsed).then(|| {
+        node.children
+            .clone()
+            .into_iter()
+            .map(|child| node_view(app, tests, child, depth + 1))
+            .collect_view()
+    });
     view! {
         <div
             class="group row state cursor-pointer pr-1"
@@ -364,7 +400,11 @@ pub fn TestingPanel() -> impl IntoView {
     let empty = Signal::derive(move || tests.tree.with(Vec::is_empty));
     let detail = Signal::derive(move || {
         let count = tests.tree.with(|tree| count_tests(tree));
-        if count == 0 { String::new() } else { plural(count, "test", "tests") }
+        if count == 0 {
+            String::new()
+        } else {
+            plural(count, "test", "tests")
+        }
     });
     view! {
         <PanelHeader title="Testing" detail=detail>

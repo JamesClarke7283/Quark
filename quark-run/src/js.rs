@@ -325,17 +325,6 @@ impl PackageManager {
             PackageManager::Deno => ("deno".to_owned(), strs(&["run", "-A"])),
         }
     }
-
-    /// How to install the project's dependencies, for error messages.
-    pub(crate) fn install_command(self) -> &'static str {
-        match self {
-            PackageManager::Npm => "npm install",
-            PackageManager::Pnpm => "pnpm install",
-            PackageManager::Yarn => "yarn install",
-            PackageManager::Bun => "bun install",
-            PackageManager::Deno => "deno install",
-        }
-    }
 }
 
 /// The package manager of the project `dir` belongs to: the `packageManager`
@@ -690,7 +679,11 @@ fn runner_from_project(env: Env<'_>, dir: &Path) -> Option<JsRunner> {
             .as_ref()
             .and_then(|package| package.script("test"))
             .unwrap_or_default();
-        let dep = |name: &str| package.as_ref().is_some_and(|package| package.has_dep(name));
+        let dep = |name: &str| {
+            package
+                .as_ref()
+                .is_some_and(|package| package.has_dep(name))
+        };
 
         if dep("vitest") || has_config("vitest.config") || script.contains("vitest") {
             return Some(JsRunner::Vitest);
@@ -700,7 +693,9 @@ fn runner_from_project(env: Env<'_>, dir: &Path) -> Option<JsRunner> {
             || dep("@jest/globals")
             || dep("babel-jest")
             || has_config("jest.config")
-            || package.as_ref().is_some_and(|package| package.has_jest_config)
+            || package
+                .as_ref()
+                .is_some_and(|package| package.has_jest_config)
             || script.contains("jest")
         {
             return Some(JsRunner::Jest);
@@ -725,29 +720,6 @@ pub(crate) fn test_runner(env: Env<'_>, text: Option<&str>, dir: &Path) -> JsRun
             JsRuntime::Bun => JsRunner::Bun,
             JsRuntime::Node | JsRuntime::Deno => JsRunner::Node,
         })
-}
-
-/// A tool from the project's `node_modules/.bin`, looked up from `dir`
-/// upwards.
-pub(crate) fn local_bin(env: Env<'_>, dir: &Path, name: &str) -> Option<PathBuf> {
-    project_dirs(env, dir).into_iter().find_map(|dir| {
-        let bin = dir.join("node_modules").join(".bin");
-        let candidates: &[&str] = if cfg!(windows) {
-            &["cmd", "exe", "ps1"]
-        } else {
-            &[""]
-        };
-        candidates
-            .iter()
-            .map(|ext| {
-                if ext.is_empty() {
-                    bin.join(name)
-                } else {
-                    bin.join(format!("{name}.{ext}"))
-                }
-            })
-            .find(|path| path.is_file())
-    })
 }
 
 /// The command that starts `runner` for the project in `dir`, up to and
@@ -918,8 +890,8 @@ pub(crate) fn test_task(env: Env<'_>, file: &Path, titles: &[String], is_suite: 
     let runner = test_runner(env, text.as_deref(), &cwd);
     let (program, mut args) = runner_command(env, runner, &cwd);
     let file_arg = util::arg_path(file, &cwd);
-    let pattern = (!titles.is_empty())
-        .then(|| name_pattern(&[name_alternative(runner, titles, is_suite)]));
+    let pattern =
+        (!titles.is_empty()).then(|| name_pattern(&[name_alternative(runner, titles, is_suite)]));
     match runner {
         // Node takes its options before the files.
         JsRunner::Node => {

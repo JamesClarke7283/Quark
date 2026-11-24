@@ -24,7 +24,10 @@ mod tauri {
         pub async fn invoke(command: &str, args: JsValue) -> Result<JsValue, JsValue>;
 
         #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "event"], js_name = listen, catch)]
-        pub async fn listen(event: &str, handler: &Closure<dyn FnMut(JsValue)>) -> Result<JsValue, JsValue>;
+        pub async fn listen(
+            event: &str,
+            handler: &Closure<dyn FnMut(JsValue)>,
+        ) -> Result<JsValue, JsValue>;
     }
 }
 
@@ -36,12 +39,12 @@ where
     A: Serialize + ?Sized,
     R: DeserializeOwned,
 {
-    use serde::Serialize as _;
-
     let serializer = serde_wasm_bindgen::Serializer::json_compatible();
-    let args = args
-        .serialize(&serializer)
-        .map_err(|error| Error::invalid(format!("Could not encode the arguments of {command}: {error}")))?;
+    let args = args.serialize(&serializer).map_err(|error| {
+        Error::invalid(format!(
+            "Could not encode the arguments of {command}: {error}"
+        ))
+    })?;
     match tauri::invoke(command, args).await {
         Ok(value) => serde_wasm_bindgen::from_value(value)
             .map_err(|error| Error::other(format!("Unexpected answer from {command}: {error}"))),
@@ -69,7 +72,8 @@ where
     use wasm_bindgen::prelude::*;
 
     let closure = Closure::<dyn FnMut(JsValue)>::new(move |message: JsValue| {
-        let payload = js_sys::Reflect::get(&message, &JsValue::from_str("payload")).unwrap_or(JsValue::NULL);
+        let payload =
+            js_sys::Reflect::get(&message, &JsValue::from_str("payload")).unwrap_or(JsValue::NULL);
         match serde_wasm_bindgen::from_value::<T>(payload) {
             Ok(payload) => handler(payload),
             Err(error) => log::warn!("Ignoring a malformed `{event}` event: {error}"),
@@ -90,10 +94,14 @@ where
     A: Serialize + ?Sized,
     R: DeserializeOwned,
 {
-    let args = serde_json::to_value(args)
-        .map_err(|error| Error::invalid(format!("Could not encode the arguments of {command}: {error}")))?;
+    let args = serde_json::to_value(args).map_err(|error| {
+        Error::invalid(format!(
+            "Could not encode the arguments of {command}: {error}"
+        ))
+    })?;
     let value = crate::demo::invoke(command, args).await?;
-    serde_json::from_value(value).map_err(|error| Error::other(format!("Unexpected answer from {command}: {error}")))
+    serde_json::from_value(value)
+        .map_err(|error| Error::other(format!("Unexpected answer from {command}: {error}")))
 }
 
 #[cfg(feature = "demo")]
@@ -103,10 +111,12 @@ where
 {
     crate::demo::subscribe(
         event,
-        Box::new(move |payload| match serde_json::from_value::<T>(payload.clone()) {
-            Ok(payload) => handler(payload),
-            Err(error) => log::warn!("Ignoring a malformed `{event}` event: {error}"),
-        }),
+        Box::new(
+            move |payload| match serde_json::from_value::<T>(payload.clone()) {
+                Ok(payload) => handler(payload),
+                Err(error) => log::warn!("Ignoring a malformed `{event}` event: {error}"),
+            },
+        ),
     );
 }
 

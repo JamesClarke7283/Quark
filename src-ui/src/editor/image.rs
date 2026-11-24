@@ -21,7 +21,11 @@ pub fn ImageView(path: String) -> impl IntoView {
         move || {
             let path = path.clone();
             spawn(async move {
-                file.set(Some(api::fs_read_bytes(&path).await.map_err(|error| error.message)));
+                file.set(Some(
+                    api::fs_read_bytes(&path)
+                        .await
+                        .map_err(|error| error.message),
+                ));
             });
         }
     };
@@ -37,7 +41,9 @@ pub fn ImageView(path: String) -> impl IntoView {
             }
         });
     }
-    let step = move |factor: f64| zoom.update(|zoom| *zoom = Some((zoom.unwrap_or(1.0) * factor).clamp(0.05, 32.0)));
+    let step = move |factor: f64| {
+        zoom.update(|zoom| *zoom = Some((zoom.unwrap_or(1.0) * factor).clamp(0.05, 32.0)))
+    };
     let name = file_name(&path).to_owned();
 
     view! {

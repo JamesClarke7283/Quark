@@ -4,11 +4,7 @@
 //! Reading and writing text files: character encodings, byte-order marks and
 //! line endings.
 
-use std::{
-    fs::File,
-    io::Read,
-    path::Path,
-};
+use std::{fs::File, io::Read, path::Path};
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
@@ -105,7 +101,11 @@ fn finish(
 ///
 /// Returns the name of the encoding when `text` holds a character it cannot
 /// represent.
-pub(crate) fn encode(text: &str, label: &str, bom: bool) -> std::result::Result<Vec<u8>, &'static str> {
+pub(crate) fn encode(
+    text: &str,
+    label: &str,
+    bom: bool,
+) -> std::result::Result<Vec<u8>, &'static str> {
     let encoding = Encoding::for_label(label.trim().as_bytes()).unwrap_or(UTF_8);
     if encoding == UTF_16LE || encoding == UTF_16BE {
         // `encoding_rs` follows the web platform, which never *encodes*
@@ -438,7 +438,10 @@ mod tests {
         assert_eq!(normalize_eol(String::new()).1, Eol::Lf);
         // A lone carriage return is content.
         let (text, eol) = normalize_eol("progress 1\rprogress 2\r\n".to_owned());
-        assert_eq!((text.as_str(), eol), ("progress 1\rprogress 2\n", Eol::CrLf));
+        assert_eq!(
+            (text.as_str(), eol),
+            ("progress 1\rprogress 2\n", Eol::CrLf)
+        );
 
         // Saving a mixed file makes it uniform.
         let dir = tempfile::tempdir().unwrap();
@@ -491,12 +494,20 @@ mod tests {
         fs::write(&path, [0xFF, 0xFE, b'a', 0, 0x00, 0xD8, b'b', 0]).unwrap();
         let err = read_text(&path).unwrap_err();
         assert_eq!(err.kind, ErrorKind::NotText);
-        assert!(err.message.contains("not valid UTF-16LE"), "{}", err.message);
+        assert!(
+            err.message.contains("not valid UTF-16LE"),
+            "{}",
+            err.message
+        );
 
         // Half a UTF-16 code unit at the end.
         fs::write(&path, [0xFE, 0xFF, 0, b'a', 0]).unwrap();
         let err = read_text(&path).unwrap_err();
-        assert!(err.message.contains("not valid UTF-16BE"), "{}", err.message);
+        assert!(
+            err.message.contains("not valid UTF-16BE"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -535,7 +546,10 @@ mod tests {
 
     #[test]
     fn unknown_encoding_labels_mean_utf8() {
-        assert_eq!(encode("héllo", "no-such-charset", false).unwrap(), "héllo".as_bytes());
+        assert_eq!(
+            encode("héllo", "no-such-charset", false).unwrap(),
+            "héllo".as_bytes()
+        );
         assert_eq!(encode("héllo", "", false).unwrap(), "héllo".as_bytes());
         assert_eq!(encode("a", "utf-8", true).unwrap(), b"\xEF\xBB\xBFa");
         // Labels are matched as the Encoding Standard says: any case, and
@@ -550,7 +564,10 @@ mod tests {
 
     #[test]
     fn unrepresentable_characters_are_an_error_and_nothing_is_written() {
-        assert_eq!(encode("smile 🙂", "windows-1252", false), Err("windows-1252"));
+        assert_eq!(
+            encode("smile 🙂", "windows-1252", false),
+            Err("windows-1252")
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("legacy.txt");

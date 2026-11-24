@@ -28,7 +28,14 @@ pub use token::{Token, TokenKind};
 
 /// Lex `src`, which starts `offset` bytes into its line, as `language`,
 /// whose frames start at `base` of the state stack.
-pub(crate) fn lex(language: Language, src: &str, offset: u32, state: &mut LineState, base: usize, out: &mut Vec<Token>) {
+pub(crate) fn lex(
+    language: Language,
+    src: &str,
+    offset: u32,
+    state: &mut LineState,
+    base: usize,
+    out: &mut Vec<Token>,
+) {
     let mut lexer = scan::Lexer::new(language, src, offset, state, base, out);
     match language {
         Language::Rust => rust::lex(&mut lexer),
@@ -155,12 +162,19 @@ impl Highlighter {
         } else {
             None
         };
-        self.entry.splice(start..end, std::iter::repeat_n(LineState::default(), new_len));
+        self.entry.splice(
+            start..end,
+            std::iter::repeat_n(LineState::default(), new_len),
+        );
         self.known = self.known.min(start);
         self.tail = match valid_after {
             Some(index) => {
                 let shifted = index - end + start + new_len;
-                if shifted < self.entry.len() { shifted } else { NO_TAIL }
+                if shifted < self.entry.len() {
+                    shifted
+                } else {
+                    NO_TAIL
+                }
             }
             None => NO_TAIL,
         };
@@ -168,7 +182,11 @@ impl Highlighter {
 
     /// Lex line `index` (whose entry state must be known) and record its
     /// exit state. Returns the tokens, or `None` past the end of the text.
-    fn lex_line(&mut self, index: usize, text_of: &dyn Fn(usize) -> Option<String>) -> Option<Vec<Token>> {
+    fn lex_line(
+        &mut self,
+        index: usize,
+        text_of: &dyn Fn(usize) -> Option<String>,
+    ) -> Option<Vec<Token>> {
         let text = text_of(index)?;
         let (tokens, exit) = tokenize_line(self.language, &text, self.entry.get(index)?);
         #[cfg(test)]
@@ -192,7 +210,11 @@ impl Highlighter {
                 self.entry[next] = exit;
                 self.known = next + 1;
                 if self.tail != NO_TAIL && next >= self.tail {
-                    self.tail = if next + 1 < self.entry.len() { next + 1 } else { NO_TAIL };
+                    self.tail = if next + 1 < self.entry.len() {
+                        next + 1
+                    } else {
+                        NO_TAIL
+                    };
                 }
             }
         } else {
@@ -224,7 +246,11 @@ impl Highlighter {
 
     /// The lexer state at the start of `line` — for example to ask whether
     /// the line starts inside a string or comment.
-    pub fn state_at(&mut self, line: usize, text_of: &dyn Fn(usize) -> Option<String>) -> LineState {
+    pub fn state_at(
+        &mut self,
+        line: usize,
+        text_of: &dyn Fn(usize) -> Option<String>,
+    ) -> LineState {
         if self.advance_to(line, text_of) {
             self.entry.get(line).cloned().unwrap_or_default()
         } else {
@@ -257,7 +283,9 @@ pub fn line_to_html(line: &str, tokens: &[Token], out: &mut String) {
     for token in tokens {
         let (start, end) = (token.start as usize, token.end as usize);
         // Skip anything that does not fit the line rather than panic.
-        let (Some(before), Some(inside)) = (line.get(position..start), line.get(start..end)) else { continue };
+        let (Some(before), Some(inside)) = (line.get(position..start), line.get(start..end)) else {
+            continue;
+        };
         escape_html(before, out);
         out.push_str("<span class=\"");
         out.push_str(token.kind.css_class());
@@ -276,7 +304,13 @@ pub fn line_to_html(line: &str, tokens: &[Token], out: &mut String) {
 /// text. Case-insensitive; anything after the first space, comma or `{` is
 /// ignored.
 pub fn language_from_fence(info: &str) -> Language {
-    let name = info.trim().split([' ', '\t', ',', '{']).next().unwrap_or("").trim_start_matches('.').to_ascii_lowercase();
+    let name = info
+        .trim()
+        .split([' ', '\t', ',', '{'])
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     match name.as_str() {
         "rust" | "rs" => Language::Rust,
         "python" | "py" | "python3" | "py3" | "pyi" => Language::Python,
@@ -293,7 +327,8 @@ pub fn language_from_fence(info: &str) -> Language {
         "css" | "scss" | "less" => Language::Css,
         "sh" | "bash" | "shell" | "zsh" | "fish" | "console" | "shellsession" => Language::Shell,
         "c" | "h" => Language::C,
-        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "java" | "kotlin" | "kt" | "csharp" | "cs" | "swift" => Language::Cpp,
+        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "java" | "kotlin" | "kt" | "csharp" | "cs"
+        | "swift" => Language::Cpp,
         "go" | "golang" => Language::Go,
         "sql" | "postgres" | "postgresql" | "mysql" | "sqlite" => Language::Sql,
         "diff" | "patch" => Language::Diff,
@@ -319,19 +354,28 @@ mod tests {
         let mut search_from = (0usize, 0usize);
         for (span, kind) in expected {
             let mut found = None;
-            'lines: for line in search_from.0..lines.len() {
-                let from = if line == search_from.0 { search_from.1 } else { 0 };
-                if let Some(index) = lines[line][from..].find(span) {
+            for (line, text) in lines.iter().enumerate().skip(search_from.0) {
+                let from = if line == search_from.0 {
+                    search_from.1
+                } else {
+                    0
+                };
+                if let Some(index) = text[from..].find(span) {
                     found = Some((line, from + index));
-                    break 'lines;
+                    break;
                 }
             }
             let (line, start) = found.unwrap_or_else(|| panic!("`{span}` not found in order"));
             let end = start + span.len();
-            let covering: Vec<&Token> =
-                tokens[line].iter().filter(|token| (token.start as usize) < end && (token.end as usize) > start).collect();
+            let covering: Vec<&Token> = tokens[line]
+                .iter()
+                .filter(|token| (token.start as usize) < end && (token.end as usize) > start)
+                .collect();
             assert!(
-                covering.len() == 1 && covering[0].kind == *kind && covering[0].start as usize <= start && covering[0].end as usize >= end,
+                covering.len() == 1
+                    && covering[0].kind == *kind
+                    && covering[0].start as usize <= start
+                    && covering[0].end as usize >= end,
                 "`{span}` on line {line} should be {kind:?}, got {covering:?}\n  line: {}",
                 lines[line]
             );
@@ -345,7 +389,9 @@ mod tests {
         let end = start + span.len();
         let tokens = &highlight(language, text)[0];
         assert!(
-            !tokens.iter().any(|token| (token.start as usize) < end && (token.end as usize) > start),
+            !tokens
+                .iter()
+                .any(|token| (token.start as usize) < end && (token.end as usize) > start),
             "`{span}` should have no token: {tokens:?}"
         );
     }
@@ -374,9 +420,21 @@ mod tests {
                 ("MAX", Constant),
             ],
         );
-        assert_kinds(Language::Rust, "if x { return 'c' } else { loop {} }", &[("if", ControlKeyword), ("return", ControlKeyword), ("'c'", Str), ("else", ControlKeyword)]);
+        assert_kinds(
+            Language::Rust,
+            "if x { return 'c' } else { loop {} }",
+            &[
+                ("if", ControlKeyword),
+                ("return", ControlKeyword),
+                ("'c'", Str),
+                ("else", ControlKeyword),
+            ],
+        );
         // Nested block comments and raw strings span lines.
-        let tokens = highlight(Language::Rust, "/* a /* b */\nstill */ let x = r#\"raw\n\"# ;");
+        let tokens = highlight(
+            Language::Rust,
+            "/* a /* b */\nstill */ let x = r#\"raw\n\"# ;",
+        );
         assert_eq!(tokens[1][0].kind, Comment);
         assert_eq!(tokens[1][1].kind, Keyword);
         assert_eq!(tokens[2][0].kind, Str);
@@ -410,9 +468,15 @@ mod tests {
             ],
         );
         assert_plain(Language::Python, "match = 3", "match");
-        let tokens = highlight(Language::Python, "s = \"\"\"doc\nstring\"\"\" + r'\\d'\nx = 1");
+        let tokens = highlight(
+            Language::Python,
+            "s = \"\"\"doc\nstring\"\"\" + r'\\d'\nx = 1",
+        );
         assert_eq!(tokens[1][0].kind, Str);
-        assert_eq!(tokens[2].iter().map(|token| token.kind).collect::<Vec<_>>(), [Operator, Number]);
+        assert_eq!(
+            tokens[2].iter().map(|token| token.kind).collect::<Vec<_>>(),
+            [Operator, Number]
+        );
     }
 
     #[test]
@@ -449,7 +513,10 @@ mod tests {
             ],
         );
         // A template literal across lines, with a substitution across lines.
-        let tokens = highlight(Language::JavaScript, "const s = `one\ntwo ${a +\n b} three`;\nlet z = 1;");
+        let tokens = highlight(
+            Language::JavaScript,
+            "const s = `one\ntwo ${a +\n b} three`;\nlet z = 1;",
+        );
         assert_eq!(tokens[1][0].kind, Str);
         assert_eq!(tokens[2].last().unwrap().kind, Punctuation);
         assert_eq!(tokens[3][0].kind, Keyword);
@@ -460,11 +527,23 @@ mod tests {
         assert_kinds(
             Language::Tsx,
             "const el = <Button kind=\"filled\" onClick={() => go(1)}>Save</Button>;\nif (a < b) { f<T>(x); }",
-            &[("Button", Tag), ("kind", AttributeName), ("\"filled\"", Str), ("onClick", AttributeName), ("go", Function), ("Button", Tag), ("if", ControlKeyword)],
+            &[
+                ("Button", Tag),
+                ("kind", AttributeName),
+                ("\"filled\"", Str),
+                ("onClick", AttributeName),
+                ("go", Function),
+                ("Button", Tag),
+                ("if", ControlKeyword),
+            ],
         );
         // Comparisons and generics are not tags.
         let line = "if (a < b) { f<T>(x); }";
-        assert!(!highlight(Language::Tsx, line)[0].iter().any(|token| token.kind == Tag));
+        assert!(
+            !highlight(Language::Tsx, line)[0]
+                .iter()
+                .any(|token| token.kind == Tag)
+        );
     }
 
     #[test]
@@ -472,22 +551,62 @@ mod tests {
         assert_kinds(
             Language::C,
             "#include <stdio.h>\nint main(void) { char c = 'x'; return printf(\"%d\\n\", 0x1F); } /* done */",
-            &[("#include <stdio.h>", Macro), ("int", Type), ("main", Function), ("char", Type), ("'x'", Str), ("return", ControlKeyword), ("printf", Function), ("0x1F", Number), ("/* done */", Comment)],
+            &[
+                ("#include <stdio.h>", Macro),
+                ("int", Type),
+                ("main", Function),
+                ("char", Type),
+                ("'x'", Str),
+                ("return", ControlKeyword),
+                ("printf", Function),
+                ("0x1F", Number),
+                ("/* done */", Comment),
+            ],
         );
         assert_kinds(
             Language::Go,
             "package main\nfunc Add(a int, b int) int { return a + b } // sum\nvar s = `raw\nstring`",
-            &[("package", Keyword), ("main", Namespace), ("func", Keyword), ("Add", Function), ("int", Type), ("return", ControlKeyword), ("// sum", Comment), ("`raw", Str), ("string`", Str)],
+            &[
+                ("package", Keyword),
+                ("main", Namespace),
+                ("func", Keyword),
+                ("Add", Function),
+                ("int", Type),
+                ("return", ControlKeyword),
+                ("// sum", Comment),
+                ("`raw", Str),
+                ("string`", Str),
+            ],
         );
         assert_kinds(
             Language::Sql,
             "SELECT name, COUNT(*) FROM users WHERE id = 42 AND note = 'it''s' -- all",
-            &[("SELECT", Keyword), ("COUNT", Function), ("FROM", Keyword), ("WHERE", Keyword), ("42", Number), ("AND", Keyword), ("'it", Str), ("-- all", Comment)],
+            &[
+                ("SELECT", Keyword),
+                ("COUNT", Function),
+                ("FROM", Keyword),
+                ("WHERE", Keyword),
+                ("42", Number),
+                ("AND", Keyword),
+                ("'it", Str),
+                ("-- all", Comment),
+            ],
         );
         assert_kinds(
             Language::Shell,
             "#!/bin/sh\nif [ -n \"$HOME\" ]; then echo \"hi ${USER}\" | grep -q hi; fi # done\nname=value",
-            &[("#!/bin/sh", Comment), ("if", ControlKeyword), ("$HOME", StringEscape), ("then", ControlKeyword), ("echo", Function), ("${USER}", StringEscape), ("grep", Function), ("fi", ControlKeyword), ("# done", Comment), ("name", Variable)],
+            &[
+                ("#!/bin/sh", Comment),
+                ("if", ControlKeyword),
+                ("$HOME", StringEscape),
+                ("then", ControlKeyword),
+                ("echo", Function),
+                ("${USER}", StringEscape),
+                ("grep", Function),
+                ("fi", ControlKeyword),
+                ("# done", Comment),
+                ("name", Variable),
+            ],
         );
     }
 
@@ -496,29 +615,98 @@ mod tests {
         assert_kinds(
             Language::Json,
             "{ \"name\": \"quark\", \"count\": -3.5e2, \"ok\": true, \"none\": null } // note",
-            &[("\"name\"", Property), ("\"quark\"", Str), ("\"count\"", Property), ("-3.5e2", Number), ("true", Constant), ("null", Constant), ("// note", Comment)],
+            &[
+                ("\"name\"", Property),
+                ("\"quark\"", Str),
+                ("\"count\"", Property),
+                ("-3.5e2", Number),
+                ("true", Constant),
+                ("null", Constant),
+                ("// note", Comment),
+            ],
         );
         assert_kinds(
             Language::Toml,
             "[package]\nname = \"quark\" # the name\nversion = 1.5\nflags = [true, false]\ntext = \"\"\"multi\nline\"\"\"\nnext = 1",
-            &[("[package]", Heading), ("name", Property), ("\"quark\"", Str), ("# the name", Comment), ("version", Property), ("1.5", Number), ("true", Constant), ("\"\"\"multi", Str), ("line\"\"\"", Str), ("next", Property), ("1", Number)],
+            &[
+                ("[package]", Heading),
+                ("name", Property),
+                ("\"quark\"", Str),
+                ("# the name", Comment),
+                ("version", Property),
+                ("1.5", Number),
+                ("true", Constant),
+                ("\"\"\"multi", Str),
+                ("line\"\"\"", Str),
+                ("next", Property),
+                ("1", Number),
+            ],
         );
         assert_kinds(
             Language::Yaml,
             "---\nname: quark # note\nitems:\n  - 1\n  - \"two\"\nscript: |\n  echo hi\n  echo there\nok: true",
-            &[("---", Meta), ("name", Property), ("quark", Str), ("# note", Comment), ("items", Property), ("-", ListMarker), ("1", Number), ("\"two\"", Str), ("script", Property), ("|", Operator), ("  echo hi", Str), ("  echo there", Str), ("ok", Property), ("true", Constant)],
+            &[
+                ("---", Meta),
+                ("name", Property),
+                ("quark", Str),
+                ("# note", Comment),
+                ("items", Property),
+                ("-", ListMarker),
+                ("1", Number),
+                ("\"two\"", Str),
+                ("script", Property),
+                ("|", Operator),
+                ("  echo hi", Str),
+                ("  echo there", Str),
+                ("ok", Property),
+                ("true", Constant),
+            ],
         );
-        assert_kinds(Language::Ini, "[core]\n; comment\neditor = vim", &[("[core]", Heading), ("; comment", Comment), ("editor", Property), ("vim", Str)]);
-        assert_kinds(Language::Diff, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same", &[("--- a/x", Meta), ("+++ b/x", Meta), ("@@ -1 +1 @@", Meta), ("-old", Deleted), ("+new", Inserted)]);
+        assert_kinds(
+            Language::Ini,
+            "[core]\n; comment\neditor = vim",
+            &[
+                ("[core]", Heading),
+                ("; comment", Comment),
+                ("editor", Property),
+                ("vim", Str),
+            ],
+        );
+        assert_kinds(
+            Language::Diff,
+            "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same",
+            &[
+                ("--- a/x", Meta),
+                ("+++ b/x", Meta),
+                ("@@ -1 +1 @@", Meta),
+                ("-old", Deleted),
+                ("+new", Inserted),
+            ],
+        );
         assert_kinds(
             Language::Dockerfile,
             "# build\nFROM rust:1 AS build\nRUN cargo build \\\n    --release\nCOPY [\"a\", \"b\"]",
-            &[("# build", Comment), ("FROM", Keyword), ("AS", Keyword), ("RUN", Keyword), ("COPY", Keyword), ("\"a\"", Str)],
+            &[
+                ("# build", Comment),
+                ("FROM", Keyword),
+                ("AS", Keyword),
+                ("RUN", Keyword),
+                ("COPY", Keyword),
+                ("\"a\"", Str),
+            ],
         );
         assert_kinds(
             Language::Makefile,
             "CC := gcc\n.PHONY: clean\nall: main.o\n\t$(CC) -o app main.o # link\ninclude rules.mk",
-            &[("CC", Variable), (":=", Operator), (".PHONY", Keyword), ("all", Function), ("$(CC)", Variable), ("# link", Comment), ("include", Keyword)],
+            &[
+                ("CC", Variable),
+                (":=", Operator),
+                (".PHONY", Keyword),
+                ("all", Function),
+                ("$(CC)", Variable),
+                ("# link", Comment),
+                ("include", Keyword),
+            ],
         );
     }
 
@@ -552,7 +740,20 @@ mod tests {
         assert_kinds(
             Language::Css,
             "@media (min-width: 40rem) {\n  a:hover > .btn { margin: 0 auto !important; --gap: 4px; color: var(--gap); }\n}\n/* done */",
-            &[("@media", Keyword), ("40rem", Number), ("a", Tag), (":hover", Attribute), (".btn", Type), ("margin", Property), ("0", Number), ("!important", Keyword), ("--gap", Variable), ("4px", Number), ("var", Function), ("/* done */", Comment)],
+            &[
+                ("@media", Keyword),
+                ("40rem", Number),
+                ("a", Tag),
+                (":hover", Attribute),
+                (".btn", Type),
+                ("margin", Property),
+                ("0", Number),
+                ("!important", Keyword),
+                ("--gap", Variable),
+                ("4px", Number),
+                ("var", Function),
+                ("/* done */", Comment),
+            ],
         );
         assert_kinds(
             Language::Markdown,
@@ -589,8 +790,17 @@ mod tests {
         let tokens = highlight(Language::Rust, line).remove(0);
         let mut html = String::new();
         line_to_html(line, &tokens, &mut html);
-        assert!(html.contains("<span class=\"tok-control-keyword\">if</span>"), "{html}");
-        assert!(html.contains("&lt;") && html.contains("&amp;&amp;") && html.contains("&quot;d&quot;") && html.contains("&#39;e&#39;"), "{html}");
+        assert!(
+            html.contains("<span class=\"tok-control-keyword\">if</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("&lt;")
+                && html.contains("&amp;&amp;")
+                && html.contains("&quot;d&quot;")
+                && html.contains("&#39;e&#39;"),
+            "{html}"
+        );
         // The text content survives.
         let mut text = String::new();
         let mut inside_tag = false;
@@ -602,7 +812,12 @@ mod tests {
                 _ => {}
             }
         }
-        let unescaped = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+        let unescaped = text
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&");
         assert_eq!(unescaped, line);
     }
 
@@ -659,11 +874,14 @@ mod tests {
 
     fn soup(rng: &mut Rng, length: usize) -> String {
         const PIECES: [&str; 48] = [
-            "\"", "'", "`", "\\", "/*", "*/", "//", "#", "<", ">", "</", "<!--", "-->", "{", "}", "(", ")", "[", "]", "${", "$(",
-            "```", "~~~", "---", "\"\"\"", "'''", "=", ":", ";", ",", ".", "-", "+", "@", "!", "&", "|", " ", "\t", "fn", "x1",
-            "é", "日本", "🦀", "0x1f", "1.5e3", "r#\"", "<script>",
+            "\"", "'", "`", "\\", "/*", "*/", "//", "#", "<", ">", "</", "<!--", "-->", "{", "}",
+            "(", ")", "[", "]", "${", "$(", "```", "~~~", "---", "\"\"\"", "'''", "=", ":", ";",
+            ",", ".", "-", "+", "@", "!", "&", "|", " ", "\t", "fn", "x1", "é", "日本", "🦀",
+            "0x1f", "1.5e3", "r#\"", "<script>",
         ];
-        (0..length).map(|_| PIECES[rng.below(PIECES.len())]).collect()
+        (0..length)
+            .map(|_| PIECES[rng.below(PIECES.len())])
+            .collect()
     }
 
     #[test]
@@ -677,11 +895,21 @@ mod tests {
                     let (tokens, next) = tokenize_line(language, line, &state);
                     let mut previous_end = 0u32;
                     for token in &tokens {
-                        assert!(token.start < token.end, "{language:?} {line:?}: empty token {token:?}");
-                        assert!(token.start >= previous_end, "{language:?} {line:?}: overlap at {token:?}");
-                        assert!(token.end as usize <= line.len(), "{language:?} {line:?}: out of bounds {token:?}");
                         assert!(
-                            line.is_char_boundary(token.start as usize) && line.is_char_boundary(token.end as usize),
+                            token.start < token.end,
+                            "{language:?} {line:?}: empty token {token:?}"
+                        );
+                        assert!(
+                            token.start >= previous_end,
+                            "{language:?} {line:?}: overlap at {token:?}"
+                        );
+                        assert!(
+                            token.end as usize <= line.len(),
+                            "{language:?} {line:?}: out of bounds {token:?}"
+                        );
+                        assert!(
+                            line.is_char_boundary(token.start as usize)
+                                && line.is_char_boundary(token.end as usize),
                             "{language:?} {line:?}: not on a char boundary {token:?}"
                         );
                         previous_end = token.end;
@@ -695,7 +923,14 @@ mod tests {
     #[test]
     fn the_highlighter_agrees_with_a_full_pass_after_random_edits() {
         let mut rng = Rng(0xD1B5_4A32_D192_ED03);
-        for language in [Language::Rust, Language::Python, Language::JavaScript, Language::Markdown, Language::Html, Language::Css] {
+        for language in [
+            Language::Rust,
+            Language::Python,
+            Language::JavaScript,
+            Language::Markdown,
+            Language::Html,
+            Language::Css,
+        ] {
             let mut lines: Vec<String> = (0..40).map(|_| soup(&mut rng, 6)).collect();
             let mut highlighter = Highlighter::new(language);
             for _ in 0..200 {
@@ -724,10 +959,18 @@ mod tests {
                 let text_of = |index: usize| lines.get(index).cloned();
                 for _ in 0..3 {
                     let probe = rng.below(lines.len());
-                    assert_eq!(highlighter.tokens(probe, &text_of), expected[probe], "{language:?} line {probe}");
+                    assert_eq!(
+                        highlighter.tokens(probe, &text_of),
+                        expected[probe],
+                        "{language:?} line {probe}"
+                    );
                 }
                 for (index, tokens) in expected.iter().enumerate() {
-                    assert_eq!(&highlighter.tokens(index, &text_of), tokens, "{language:?} line {index}");
+                    assert_eq!(
+                        &highlighter.tokens(index, &text_of),
+                        tokens,
+                        "{language:?} line {index}"
+                    );
                 }
                 assert!(highlighter.tokens(lines.len() + 3, &text_of).is_empty());
             }
@@ -736,7 +979,9 @@ mod tests {
 
     #[test]
     fn a_one_line_edit_relexes_a_handful_of_lines() {
-        let mut lines: Vec<String> = (0..5_000).map(|index| format!("let value_{index} = {index}; // ok")).collect();
+        let mut lines: Vec<String> = (0..5_000)
+            .map(|index| format!("let value_{index} = {index}; // ok"))
+            .collect();
         let mut highlighter = Highlighter::new(Language::Rust);
         let last = lines.len() - 1;
         {
@@ -754,7 +999,11 @@ mod tests {
             highlighter.tokens(2_500, &text_of);
             highlighter.tokens(last, &text_of);
         }
-        assert!(highlighter.lexed <= 4, "re-lexed {} lines", highlighter.lexed);
+        assert!(
+            highlighter.lexed <= 4,
+            "re-lexed {} lines",
+            highlighter.lexed
+        );
 
         // Opening a block comment changes everything below, and closing it
         // changes it back.
@@ -778,7 +1027,9 @@ mod tests {
 
     #[test]
     fn large_files_are_fast() {
-        let text = "pub fn example(value: &str) -> Option<usize> { value.find(\"needle\") } // comment\n".repeat(10_000);
+        let text =
+            "pub fn example(value: &str) -> Option<usize> { value.find(\"needle\") } // comment\n"
+                .repeat(10_000);
         let started = std::time::Instant::now();
         let tokens = highlight(Language::Rust, &text);
         assert_eq!(tokens.len(), 10_001);

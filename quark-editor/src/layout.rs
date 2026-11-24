@@ -343,7 +343,8 @@ mod tests {
 
     #[test]
     fn alignment_is_not_mistaken_for_nesting() {
-        let aligned = "const a = 1,\n      b = 2;\nfunction f() {\n  return a;\n}\nif (a) {\n  f();\n}\n";
+        let aligned =
+            "const a = 1,\n      b = 2;\nfunction f() {\n  return a;\n}\nif (a) {\n  f();\n}\n";
         assert_eq!(detect_indentation(aligned), Some((true, 2)));
     }
 

@@ -51,12 +51,20 @@ pub fn debug_breakpoints(state: App<'_>) -> BTreeMap<String, Vec<SourceBreakpoin
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn debug_resume(state: App<'_>, session: DebugSessionId, thread: Option<i64>) -> Result<()> {
+pub async fn debug_resume(
+    state: App<'_>,
+    session: DebugSessionId,
+    thread: Option<i64>,
+) -> Result<()> {
     state.debug.resume(session, thread).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn debug_pause(state: App<'_>, session: DebugSessionId, thread: Option<i64>) -> Result<()> {
+pub async fn debug_pause(
+    state: App<'_>,
+    session: DebugSessionId,
+    thread: Option<i64>,
+) -> Result<()> {
     state.debug.pause(session, thread).await
 }
 
@@ -91,12 +99,20 @@ pub async fn debug_threads(state: App<'_>, session: DebugSessionId) -> Result<Ve
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn debug_stack(state: App<'_>, session: DebugSessionId, thread: i64) -> Result<Vec<StackFrame>> {
+pub async fn debug_stack(
+    state: App<'_>,
+    session: DebugSessionId,
+    thread: i64,
+) -> Result<Vec<StackFrame>> {
     state.debug.stack(session, thread).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn debug_scopes(state: App<'_>, session: DebugSessionId, frame: i64) -> Result<Vec<Scope>> {
+pub async fn debug_scopes(
+    state: App<'_>,
+    session: DebugSessionId,
+    frame: i64,
+) -> Result<Vec<Scope>> {
     state.debug.scopes(session, frame).await
 }
 
@@ -117,7 +133,10 @@ pub async fn debug_evaluate(
     expression: String,
     context: String,
 ) -> Result<EvalResult> {
-    state.debug.evaluate(session, frame, &expression, &context).await
+    state
+        .debug
+        .evaluate(session, frame, &expression, &context)
+        .await
 }
 
 #[tauri::command(rename_all = "snake_case")]

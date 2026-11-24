@@ -57,13 +57,21 @@ pub struct RunContext {
 impl RunContext {
     /// A context that analyses sources with `quark-analysis`.
     pub fn new(root: PathBuf, active_file: Option<PathBuf>, settings: LangSettings) -> Self {
-        Self { root, active_file, settings, sites: Arc::new(quark_analysis::runnable_sites) }
+        Self {
+            root,
+            active_file,
+            settings,
+            sites: Arc::new(quark_analysis::runnable_sites),
+        }
     }
 }
 
 impl std::fmt::Debug for RunContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunContext").field("root", &self.root).field("active_file", &self.active_file).finish()
+        f.debug_struct("RunContext")
+            .field("root", &self.root)
+            .field("active_file", &self.active_file)
+            .finish()
     }
 }
 
@@ -129,55 +137,62 @@ pub(crate) mod detect {
     }
 
     pub(crate) fn add_projects(env: Env<'_>, targets: &mut RunTargets) {
-    let root = env.root();
-    let mut project_run = Vec::new();
-    let mut project_test = Vec::new();
+        let root = env.root();
+        let mut project_run = Vec::new();
+        let mut project_test = Vec::new();
 
-    // Rust.
-    let workspaces = rust::tasks::workspaces(env);
-    let located = env.active().and_then(|file| rust::tasks::locate(&workspaces, file));
-    for workspace in &workspaces {
-        let active = located
-            .as_ref()
-            .filter(|located| workspace.packages.iter().any(|package| package.manifest == located.owner.package.manifest))
-            .map(|located| located.owner);
-        let tasks = rust::tasks::workspace_tasks(env, workspace, active);
-        targets.run.extend(tasks.active_run);
-        targets.test.extend(tasks.active_test);
-        targets.build.extend(tasks.build);
-        project_run.extend(tasks.run);
-        project_test.extend(tasks.test);
-        targets.has_build_step = true;
-    }
-
-    // The focused script.
-    if let Some(file) = env.active().filter(|file| file.is_file()) {
-        if util::extension(file) == "py" {
-            targets.run.push(python::run_file_task(env, file));
-        } else if js::is_js_file(file) {
-            targets.run.push(js::run_file_task(env, file));
-        }
-    }
-
-    // Python and JavaScript projects at the root and one level below.
-    let mut dirs = vec![root.to_path_buf()];
-    dirs.extend(rust::tasks::project_subdirs(root));
-    for dir in &dirs {
-        if python::is_project_dir(dir) {
-            let tasks = python::project_tasks(env, dir);
-            project_run.extend(tasks.run);
-            project_test.extend(tasks.test);
-        }
-        if let Some(package) = js::read_package(dir) {
-            let tasks = js::project_tasks(env, &package);
-            project_run.extend(tasks.run);
-            project_test.extend(tasks.test);
+        // Rust.
+        let workspaces = rust::tasks::workspaces(env);
+        let located = env
+            .active()
+            .and_then(|file| rust::tasks::locate(&workspaces, file));
+        for workspace in &workspaces {
+            let active = located
+                .as_ref()
+                .filter(|located| {
+                    workspace
+                        .packages
+                        .iter()
+                        .any(|package| package.manifest == located.owner.package.manifest)
+                })
+                .map(|located| located.owner);
+            let tasks = rust::tasks::workspace_tasks(env, workspace, active);
+            targets.run.extend(tasks.active_run);
+            targets.test.extend(tasks.active_test);
             targets.build.extend(tasks.build);
-            targets.has_build_step |= tasks.has_build_step;
+            project_run.extend(tasks.run);
+            project_test.extend(tasks.test);
+            targets.has_build_step = true;
         }
-    }
-    targets.run.extend(project_run);
-    targets.test.extend(project_test);
+
+        // The focused script.
+        if let Some(file) = env.active().filter(|file| file.is_file()) {
+            if util::extension(file) == "py" {
+                targets.run.push(python::run_file_task(env, file));
+            } else if js::is_js_file(file) {
+                targets.run.push(js::run_file_task(env, file));
+            }
+        }
+
+        // Python and JavaScript projects at the root and one level below.
+        let mut dirs = vec![root.to_path_buf()];
+        dirs.extend(rust::tasks::project_subdirs(root));
+        for dir in &dirs {
+            if python::is_project_dir(dir) {
+                let tasks = python::project_tasks(env, dir);
+                project_run.extend(tasks.run);
+                project_test.extend(tasks.test);
+            }
+            if let Some(package) = js::read_package(dir) {
+                let tasks = js::project_tasks(env, &package);
+                project_run.extend(tasks.run);
+                project_test.extend(tasks.test);
+                targets.build.extend(tasks.build);
+                targets.has_build_step |= tasks.has_build_step;
+            }
+        }
+        targets.run.extend(project_run);
+        targets.test.extend(project_test);
     }
 }
 
@@ -228,32 +243,72 @@ mod tests {
     fn a_mixed_folder_offers_everything_in_order_of_relevance() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, "Cargo.toml", "[package]\nname = \"hadron\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        write(
+            root,
+            "Cargo.toml",
+            "[package]\nname = \"hadron\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
         write(root, "src/main.rs", "fn main() {}\n");
         write(root, "scripts/plot.py", "print('hi')\n");
-        write(root, "web/package.json", r#"{ "name": "web", "scripts": { "dev": "vite", "build": "vite build", "test": "vitest" } }"#);
-        write(root, ".quark/tasks.toml", "[run]\ncommand = \"./launch --fast\"\n\n[[task]]\nname = \"Lint\"\ncommand = \"cargo clippy\"\n");
+        write(
+            root,
+            "web/package.json",
+            r#"{ "name": "web", "scripts": { "dev": "vite", "build": "vite build", "test": "vitest" } }"#,
+        );
+        write(
+            root,
+            ".quark/tasks.toml",
+            "[run]\ncommand = \"./launch --fast\"\n\n[[task]]\nname = \"Lint\"\ncommand = \"cargo clippy\"\n",
+        );
 
-        let ctx = RunContext::new(root.to_path_buf(), Some(root.join("scripts/plot.py")), LangSettings::default());
+        let ctx = RunContext::new(
+            root.to_path_buf(),
+            Some(root.join("scripts/plot.py")),
+            LangSettings::default(),
+        );
         let tools = Tools::fake(FakeProbe::with(&["python3", "node", "npm"]));
-        let targets = detect_with(Env { ctx: &ctx, tools: &tools });
+        let targets = detect_with(Env {
+            ctx: &ctx,
+            tools: &tools,
+        });
 
-        assert!(targets.config_errors.is_empty(), "{:?}", targets.config_errors);
+        assert!(
+            targets.config_errors.is_empty(),
+            "{:?}",
+            targets.config_errors
+        );
         assert!(targets.has_build_step);
-        let labels = |tasks: &[TaskSpec]| tasks.iter().map(|task| task.label.clone()).collect::<Vec<_>>();
+        let labels = |tasks: &[TaskSpec]| {
+            tasks
+                .iter()
+                .map(|task| task.label.clone())
+                .collect::<Vec<_>>()
+        };
         let run = labels(&targets.run);
         // The user's own task leads, then the focused file, then projects.
-        assert!(targets.run[0].program.ends_with("launch"), "{}", targets.run[0].program);
+        assert!(
+            targets.run[0].program.ends_with("launch"),
+            "{}",
+            targets.run[0].program
+        );
         assert_eq!(targets.run[0].args, ["--fast"]);
         assert_eq!(targets.run[0].source, ".quark");
         assert!(run[1].contains("plot.py"), "{run:?}");
         assert!(run.iter().any(|label| label.contains("hadron")), "{run:?}");
         assert!(run.iter().any(|label| label.contains("dev")), "{run:?}");
         assert!(labels(&targets.custom).contains(&"Lint".to_owned()));
-        assert!(targets.build.iter().any(|task| task.program == "cargo" && task.kind == TaskKind::Build));
+        assert!(
+            targets
+                .build
+                .iter()
+                .any(|task| task.program == "cargo" && task.kind == TaskKind::Build)
+        );
         assert!(targets.test.iter().any(|task| task.program == "cargo"));
         // Ids are stable from one detection to the next.
-        let again = detect_with(Env { ctx: &ctx, tools: &tools });
+        let again = detect_with(Env {
+            ctx: &ctx,
+            tools: &tools,
+        });
         assert_eq!(
             targets.run.iter().map(|task| &task.id).collect::<Vec<_>>(),
             again.run.iter().map(|task| &task.id).collect::<Vec<_>>()
@@ -265,7 +320,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = RunContext::new(dir.path().to_path_buf(), None, LangSettings::default());
         let tools = Tools::fake(FakeProbe::default());
-        let targets = detect_with(Env { ctx: &ctx, tools: &tools });
+        let targets = detect_with(Env {
+            ctx: &ctx,
+            tools: &tools,
+        });
         assert!(targets.run.is_empty() && targets.build.is_empty() && targets.test.is_empty());
         assert!(!targets.has_build_step);
     }

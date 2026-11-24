@@ -40,7 +40,10 @@ pub fn Root() -> impl IntoView {
         let settings = app.settings.with(|settings| settings.theme.clone());
         theme::apply_theme(&settings, app.system_dark.get());
     });
-    Effect::new(move |_| app.settings.with(|settings| theme::apply_editor(&settings.editor)));
+    Effect::new(move |_| {
+        app.settings
+            .with(|settings| theme::apply_editor(&settings.editor))
+    });
 
     commands::register(app);
     editor::docs::Docs::provide(app);

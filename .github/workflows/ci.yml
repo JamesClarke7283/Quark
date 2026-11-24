@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+name: 'ci'
+
+# Runs on every push and pull request:
+#   - formatting, Clippy with warnings as errors, and the checks behind the
+#     first rule of AGENTS.md (no JavaScript in the interface);
+#   - the tests, and a build of the interface and the application, on Linux,
+#     Windows and macOS.
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Trunk's version is pinned, like in the release workflow.
+  TRUNK_VERSION: '0.22.2'
+
+jobs:
+  lint:
+    name: Format, lint and the no-JavaScript rule
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: No JavaScript sources, no npm
+        run: |
+          # Sample files for the JavaScript and TypeScript language support
+          # are data; they live in directories called `fixtures` or `testdata`.
+          sources=$(git ls-files '*.js' '*.mjs' '*.cjs' '*.ts' '*.mts' '*.cts' '*.jsx' '*.tsx' \
+            | grep -Ev '(^|/)(fixtures|testdata)/' || true)
+          if [[ -n "$sources" ]]; then
+            echo "::error::JavaScript or TypeScript sources are not allowed in Quark (see AGENTS.md):"
+            echo "$sources"
+            exit 1
+          fi
+          if [[ -n "$(git ls-files 'package.json' '**/package.json' 'node_modules' | grep -Ev '(^|/)(fixtures|testdata)/' || true)" ]]; then
+            echo "::error::package.json and node_modules are not allowed in Quark (see AGENTS.md)."
+            exit 1
+          fi
+          if git grep -nE '<script|javascript:|[[:space:]]on[a-z]+=' -- 'src-ui/*.html' 'src-ui/**/*.html'; then
+            echo "::error::The interface's HTML must not contain scripts or inline event handlers (see AGENTS.md)."
+            exit 1
+          fi
+          if git grep -nE 'inline_js|js_sys::eval|Function::new_|wasm_bindgen\(module' -- 'src-ui/**/*.rs'; then
+            echo "::error::The interface must not compile or import JavaScript (see AGENTS.md)."
+            exit 1
+          fi
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libgtk-3-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: lint
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      # The shell embeds the built interface; an empty one is enough to lint.
+      - name: Stand-in for the built interface
+        run: mkdir -p src-ui/dist && touch src-ui/dist/index.html
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Once as it ships, once with the mock backend of `trunk serve --features demo`.
+      - name: Clippy for the interface as WebAssembly
+        run: |
+          cargo clippy -p quark-ui -p quark-ui-kit --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p quark-ui -p quark-ui-kit --target wasm32-unknown-unknown --features demo -- -D warnings
+
+  build:
+    name: Build and test on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            platform: ubuntu-22.04
+            required: true
+          - name: Windows
+            platform: windows-latest
+            required: false
+          - name: macOS
+            platform: macos-latest
+            required: false
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libgtk-3-dev gdb
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # rust-analyzer is there for the language service's end-to-end test.
+          components: rust-analyzer, rust-src
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: build-${{ matrix.name }}
+
+      - name: Install Trunk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@${{ env.TRUNK_VERSION }}
+
+      - name: Build the interface
+        run: trunk build --release
+
+      - name: The built interface contains no JavaScript of ours
+        shell: bash
+        run: |
+          if [[ -d src-ui/dist/snippets ]]; then
+            echo "::error::src-ui/dist/snippets exists: a dependency ships JavaScript (see AGENTS.md)."
+            exit 1
+          fi
+          # The one script is the loader wasm-bindgen generates.
+          count=$(find src-ui/dist -name '*.js' | wc -l)
+          if [[ "$count" -ne 1 ]]; then
+            echo "::error::Expected exactly one script (the WebAssembly loader) in src-ui/dist, found $count."
+            exit 1
+          fi
+
+      - name: Build the application
+        run: cargo build -p quark --release
+
+      # The tests have been run on Linux only so far. On Windows and macOS they
+      # run and report, without failing the build, until they have been seen to
+      # pass there; then `required` becomes true for those systems too.
+      - name: Test
+        continue-on-error: ${{ !matrix.required }}
+        run: cargo test --workspace --exclude quark-ui

@@ -9,8 +9,8 @@ use std::{
 };
 
 use parking_lot::{Mutex, RwLock};
-use quark_core::{store::Store, workspace::Workspace};
 use quark_ai::{AiPaths, AiService};
+use quark_core::{store::Store, workspace::Workspace};
 use quark_debug::DebugService;
 use quark_lang::LangService;
 use quark_protocol::{
@@ -25,7 +25,6 @@ use quark_term::Terminals;
 use tauri::{AppHandle, Emitter};
 
 use crate::{browser::Browser, host::Host};
-
 
 /// Delivers backend events to the webview. File changes are also passed to
 /// the language service, which tells the language servers.
@@ -119,7 +118,10 @@ impl AppState {
 
     /// The open folder.
     pub fn workspace(&self) -> Result<Arc<Workspace>> {
-        self.workspace.read().clone().ok_or_else(|| Error::invalid("No folder is open."))
+        self.workspace
+            .read()
+            .clone()
+            .ok_or_else(|| Error::invalid("No folder is open."))
     }
 
     /// The root of the open folder.
@@ -129,7 +131,10 @@ impl AppState {
 
     /// The root of the open folder, if there is one.
     pub fn root_opt(&self) -> Option<PathBuf> {
-        self.workspace.read().as_ref().map(|workspace| workspace.root().to_path_buf())
+        self.workspace
+            .read()
+            .as_ref()
+            .map(|workspace| workspace.root().to_path_buf())
     }
 
     /// What run and test detection needs to know about the workspace.

@@ -45,8 +45,17 @@ pub struct DialogState {
 }
 
 impl DialogButton {
-    pub fn new(label: impl Into<String>, kind: ButtonKind, run: impl Fn(String) + Send + Sync + 'static) -> Self {
-        Self { label: label.into(), kind, primary: false, run: Callback::new(run) }
+    pub fn new(
+        label: impl Into<String>,
+        kind: ButtonKind,
+        run: impl Fn(String) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            kind,
+            primary: false,
+            run: Callback::new(run),
+        }
     }
     pub fn primary(mut self) -> Self {
         self.primary = true;
@@ -68,13 +77,20 @@ pub fn confirm(
     danger: bool,
     on_confirm: impl Fn() + Send + Sync + 'static,
 ) {
-    let kind = if danger { ButtonKind::Danger } else { ButtonKind::Filled };
+    let kind = if danger {
+        ButtonKind::Danger
+    } else {
+        ButtonKind::Filled
+    };
     app.dialog.set(Some(DialogState {
         icon: if danger { "warning" } else { "" },
         title: title.into(),
         message: message.into(),
         input: None,
-        buttons: vec![DialogButton::cancel(), DialogButton::new(confirm_label, kind, move |_| on_confirm()).primary()],
+        buttons: vec![
+            DialogButton::cancel(),
+            DialogButton::new(confirm_label, kind, move |_| on_confirm()).primary(),
+        ],
     }));
 }
 
@@ -131,7 +147,8 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
         _ => None,
     });
     let blocked = Memo::new(move |_| {
-        problem.get().is_some() || value.is_some_and(|value| value.with(|text| text.trim().is_empty()))
+        problem.get().is_some()
+            || value.is_some_and(|value| value.with(|text| text.trim().is_empty()))
     });
 
     let select_stem = input.as_ref().is_some_and(|input| input.select_stem);
@@ -139,7 +156,13 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
         if let Some(element) = input_ref.get() {
             _ = element.focus();
             let text = element.value();
-            let end = if select_stem { text.rfind('.').filter(|index| *index > 0).unwrap_or(text.len()) } else { text.len() };
+            let end = if select_stem {
+                text.rfind('.')
+                    .filter(|index| *index > 0)
+                    .unwrap_or(text.len())
+            } else {
+                text.len()
+            };
             // Selection offsets are UTF-16 code units.
             let end = text[..end].encode_utf16().count() as u32;
             _ = element.set_selection_range(0, end);
@@ -148,7 +171,11 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
         }
     });
 
-    let primary = dialog.buttons.iter().find(|button| button.primary).map(|button| button.run);
+    let primary = dialog
+        .buttons
+        .iter()
+        .find(|button| button.primary)
+        .map(|button| button.run);
     let submit = move || {
         if blocked.get_untracked() {
             return;
@@ -174,7 +201,11 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
                 ButtonKind::Text => "btn btn-text",
                 ButtonKind::Danger => "btn btn-danger",
             };
-            let node = if is_primary { primary_ref } else { NodeRef::new() };
+            let node = if is_primary {
+                primary_ref
+            } else {
+                NodeRef::new()
+            };
             view! {
                 <button
                     type="button"

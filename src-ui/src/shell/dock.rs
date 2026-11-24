@@ -33,10 +33,10 @@ fn PanelStack(side: DockSide) -> impl IntoView {
         let current = active.get().filter(|_| dock_visible.get());
         mounted.update(|mounted| {
             mounted.retain(|panel| panels.contains(panel));
-            if let Some(panel) = current {
-                if !mounted.contains(&panel) {
-                    mounted.push(panel);
-                }
+            if let Some(panel) = current
+                && !mounted.contains(&panel)
+            {
+                mounted.push(panel);
             }
         });
     });
@@ -67,7 +67,11 @@ pub fn SideDock(side: DockSide) -> impl IntoView {
     let visible = Memo::new(move |_| app.layout.with(|layout| layout.dock(side).visible));
     let width = Memo::new(move |_| app.layout.with(|layout| layout.dock(side).size));
     let resize = move |delta: f64| {
-        let delta = if side == DockSide::Left { delta } else { -delta };
+        let delta = if side == DockSide::Left {
+            delta
+        } else {
+            -delta
+        };
         app.layout.update(|layout| {
             let dock = layout.dock_mut(side);
             dock.size = (dock.size + delta as f32).clamp(200.0, 1200.0);
@@ -114,7 +118,9 @@ pub fn BottomDock() -> impl IntoView {
     let active = Memo::new(move |_| app.layout.with(|layout| layout.dock(side).active));
     let insertion = Memo::new(move |_| {
         app.panel_drag.with(|drag| {
-            drag.and_then(|drag| drag.target).filter(|(target, _)| *target == side).map(|(_, index)| index)
+            drag.and_then(|drag| drag.target)
+                .filter(|(target, _)| *target == side)
+                .map(|(_, index)| index)
         })
     });
     let marker = move |index: usize| {

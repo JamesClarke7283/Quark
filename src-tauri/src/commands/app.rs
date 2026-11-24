@@ -33,21 +33,37 @@ pub async fn settings_save(state: App<'_>, settings: Settings) -> Result<()> {
 }
 
 fn path_string(path: tauri_plugin_dialog::FilePath) -> Option<String> {
-    path.into_path().ok().map(|path| path.to_string_lossy().into_owned())
+    path.into_path()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn dialog_pick_folder(app: AppHandle, window: WebviewWindow) -> Option<String> {
-    app.dialog().file().set_parent(&window).set_title("Open folder").blocking_pick_folder().and_then(path_string)
+    app.dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Open folder")
+        .blocking_pick_folder()
+        .and_then(path_string)
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn dialog_pick_file(app: AppHandle, window: WebviewWindow) -> Option<String> {
-    app.dialog().file().set_parent(&window).set_title("Open file").blocking_pick_file().and_then(path_string)
+    app.dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Open file")
+        .blocking_pick_file()
+        .and_then(path_string)
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-pub fn dialog_save_file(app: AppHandle, window: WebviewWindow, default_path: String) -> Option<String> {
+pub fn dialog_save_file(
+    app: AppHandle,
+    window: WebviewWindow,
+    default_path: String,
+) -> Option<String> {
     let path = std::path::Path::new(&default_path);
     let mut dialog = app.dialog().file().set_parent(&window).set_title("Save as");
     if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
@@ -72,9 +88,11 @@ pub fn open_external(app: AppHandle, target: String) -> Result<()> {
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<()> {
-    app.opener()
-        .reveal_item_in_dir(&path)
-        .map_err(|error| Error::other(format!("Could not show {path} in the file manager: {error}")))
+    app.opener().reveal_item_in_dir(&path).map_err(|error| {
+        Error::other(format!(
+            "Could not show {path} in the file manager: {error}"
+        ))
+    })
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
@@ -85,18 +103,24 @@ pub fn clipboard_read(app: AppHandle) -> Result<String> {
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn clipboard_write(app: AppHandle, text: String) -> Result<()> {
-    app.clipboard().write_text(text).map_err(|error| Error::other(format!("Could not copy to the clipboard: {error}")))
+    app.clipboard()
+        .write_text(text)
+        .map_err(|error| Error::other(format!("Could not copy to the clipboard: {error}")))
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn window_set_title(window: WebviewWindow, title: String) -> Result<()> {
-    window.set_title(&title).map_err(|error| Error::other(error.to_string()))
+    window
+        .set_title(&title)
+        .map_err(|error| Error::other(error.to_string()))
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn window_toggle_fullscreen(window: WebviewWindow) -> Result<()> {
     let fullscreen = window.is_fullscreen().unwrap_or(false);
-    window.set_fullscreen(!fullscreen).map_err(|error| Error::other(error.to_string()))
+    window
+        .set_fullscreen(!fullscreen)
+        .map_err(|error| Error::other(error.to_string()))
 }
 
 #[tauri::command(rename_all = "snake_case")]

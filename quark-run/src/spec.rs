@@ -116,7 +116,15 @@ mod tests {
         assert_eq!(run.kind, TaskKind::Run);
 
         // The same command as another kind, or elsewhere, is another task.
-        let build = task(root, TaskKind::Build, "x", "cargo", "cargo", strs(&["run"]), root);
+        let build = task(
+            root,
+            TaskKind::Build,
+            "x",
+            "cargo",
+            "cargo",
+            strs(&["run"]),
+            root,
+        );
         let nested = task(
             root,
             TaskKind::Run,
@@ -152,7 +160,15 @@ mod tests {
                 util::path_str(Path::new(".venv").join("bin").join("python").as_path())
             )
         );
-        let system = task(root, TaskKind::Run, "x", "python", "/usr/bin/python3", vec![], root);
+        let system = task(
+            root,
+            TaskKind::Run,
+            "x",
+            "python",
+            "/usr/bin/python3",
+            vec![],
+            root,
+        );
         assert_eq!(system.detail, "/usr/bin/python3");
     }
 
@@ -160,9 +176,21 @@ mod tests {
     fn duplicates_keep_their_first_occurrence() {
         let root = Path::new("/work");
         let make = |label: &str, arg: &str| {
-            task(root, TaskKind::Run, label, "node", "node", strs(&[arg]), root)
+            task(
+                root,
+                TaskKind::Run,
+                label,
+                "node",
+                "node",
+                strs(&[arg]),
+                root,
+            )
         };
-        let mut tasks = vec![make("first", "a.js"), make("other", "b.js"), make("second", "a.js")];
+        let mut tasks = vec![
+            make("first", "a.js"),
+            make("other", "b.js"),
+            make("second", "a.js"),
+        ];
         dedupe(&mut tasks);
         let labels: Vec<&str> = tasks.iter().map(|t| t.label.as_str()).collect();
         assert_eq!(labels, ["first", "other"]);
@@ -172,6 +200,9 @@ mod tests {
     fn projects_below_the_root_are_named_in_labels() {
         let root = Path::new("/work");
         assert_eq!(scope_suffix(root, root), "");
-        assert_eq!(scope_suffix(&root.join("apps").join("web"), root), " (apps/web)");
+        assert_eq!(
+            scope_suffix(&root.join("apps").join("web"), root),
+            " (apps/web)"
+        );
     }
 }

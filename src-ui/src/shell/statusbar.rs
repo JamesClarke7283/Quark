@@ -58,10 +58,16 @@ pub fn StatusBar() -> impl IntoView {
     });
     let failed = Memo::new(move |_| {
         app.servers.with(|servers| {
-            servers.iter().find(|server| server.state == ServerState::Failed).map(|server| server.name.clone())
+            servers
+                .iter()
+                .find(|server| server.state == ServerState::Failed)
+                .map(|server| server.name.clone())
         })
     });
-    let running = Memo::new(move |_| app.tasks.with(|tasks| tasks.last().map(|run| run.task.label.clone())));
+    let running = Memo::new(move |_| {
+        app.tasks
+            .with(|tasks| tasks.last().map(|run| run.task.label.clone()))
+    });
     let has_errors = move || counts.get().0 != 0;
     let has_warnings = move || counts.get().1 != 0;
 

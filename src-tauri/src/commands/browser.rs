@@ -29,7 +29,11 @@ pub async fn browser_hide(app: AppHandle, state: App<'_>) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn browser_set_bounds(app: AppHandle, state: App<'_>, bounds: BrowserBounds) -> Result<()> {
+pub async fn browser_set_bounds(
+    app: AppHandle,
+    state: App<'_>,
+    bounds: BrowserBounds,
+) -> Result<()> {
     state.browser.set_bounds(&app, bounds)
 }
 

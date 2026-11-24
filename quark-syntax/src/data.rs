@@ -38,7 +38,16 @@ pub(crate) fn json(lx: &mut Lexer<'_>) {
                 }
                 let is_key = lx.next_non_blank(end + 1).1 == b':';
                 lx.pos += 1;
-                lx.quoted(start, b'"', if is_key { TokenKind::Property } else { TokenKind::String }, str_flags::ESCAPES);
+                lx.quoted(
+                    start,
+                    b'"',
+                    if is_key {
+                        TokenKind::Property
+                    } else {
+                        TokenKind::String
+                    },
+                    str_flags::ESCAPES,
+                );
             }
             b'-' | b'0'..=b'9' => {
                 if c == b'-' {
@@ -51,7 +60,11 @@ pub(crate) fn json(lx: &mut Lexer<'_>) {
             _ if is_ident_start(c) => {
                 let start = lx.pos;
                 let word = lx.eat_ident();
-                let kind = if matches!(word, "true" | "false" | "null") { TokenKind::Constant } else { TokenKind::Invalid };
+                let kind = if matches!(word, "true" | "false" | "null") {
+                    TokenKind::Constant
+                } else {
+                    TokenKind::Invalid
+                };
                 lx.emit_from(start, kind);
             }
             b'{' | b'}' | b'[' | b']' | b',' | b':' => lx.emit_byte(TokenKind::Punctuation),
@@ -99,7 +112,11 @@ pub(crate) fn toml(lx: &mut Lexer<'_>) {
                 } else {
                     lx.pos += 1;
                 }
-                let kind = if in_value { TokenKind::String } else { TokenKind::Property };
+                let kind = if in_value {
+                    TokenKind::String
+                } else {
+                    TokenKind::Property
+                };
                 if !lx.quoted(start, c, kind, flags) && triple {
                     lx.push(Frame::Str { quote: c, flags });
                 }
@@ -113,7 +130,9 @@ pub(crate) fn toml(lx: &mut Lexer<'_>) {
             _ if in_value && (c.is_ascii_digit() || matches!(c, b'+' | b'-')) => {
                 // Numbers, dates and times.
                 let start = lx.pos;
-                lx.eat_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b':' | b'.' | b'_'));
+                lx.eat_while(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b':' | b'.' | b'_')
+                });
                 lx.emit_from(start, TokenKind::Number);
             }
             _ if in_value && is_ident_start(c) => {
@@ -163,19 +182,36 @@ pub(crate) fn yaml(lx: &mut Lexer<'_>) {
         let c = lx.peek();
         match c {
             _ if is_blank(c) => lx.skip_blanks(),
-            b'#' if lx.pos == 0 || is_blank(lx.byte(lx.pos - 1)) => lx.emit_rest(TokenKind::Comment),
-            b'-' if is_blank(lx.peek_at(1)) || lx.pos + 1 == lx.len() => lx.emit_byte(TokenKind::ListMarker),
+            b'#' if lx.pos == 0 || is_blank(lx.byte(lx.pos - 1)) => {
+                lx.emit_rest(TokenKind::Comment)
+            }
+            b'-' if is_blank(lx.peek_at(1)) || lx.pos + 1 == lx.len() => {
+                lx.emit_byte(TokenKind::ListMarker)
+            }
             b'"' | b'\'' => {
                 let start = lx.pos;
                 lx.pos += 1;
-                let flags = if c == b'"' { str_flags::ESCAPES } else { str_flags::DOUBLED };
+                let flags = if c == b'"' {
+                    str_flags::ESCAPES
+                } else {
+                    str_flags::DOUBLED
+                };
                 // A quoted key is still a key.
                 let mut probe = start + 1;
                 while probe < lx.len() && lx.byte(probe) != c {
                     probe += 1;
                 }
                 let is_key = key_position && lx.next_non_blank(probe + 1).1 == b':';
-                lx.quoted(start, c, if is_key { TokenKind::Property } else { TokenKind::String }, flags);
+                lx.quoted(
+                    start,
+                    c,
+                    if is_key {
+                        TokenKind::Property
+                    } else {
+                        TokenKind::String
+                    },
+                    flags,
+                );
                 key_position = false;
             }
             b'&' | b'*' if is_ident_start(lx.peek_at(1)) => {
@@ -189,7 +225,12 @@ pub(crate) fn yaml(lx: &mut Lexer<'_>) {
                 lx.eat_while(|b| !is_blank(b));
                 lx.emit_from(start, TokenKind::Type);
             }
-            b'|' | b'>' if lx.src[lx.pos + 1..].trim_start_matches(['+', '-', '1', '2', '3', '4', '5', '6', '7', '8', '9']).trim().is_empty() => {
+            b'|' | b'>'
+                if lx.src[lx.pos + 1..]
+                    .trim_start_matches(['+', '-', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+                    .trim()
+                    .is_empty() =>
+            {
                 lx.emit_rest(TokenKind::Operator);
                 let indent = indentation(lx);
                 lx.push(Frame::YamlBlock { indent });
@@ -229,9 +270,8 @@ pub(crate) fn yaml(lx: &mut Lexer<'_>) {
                     Some(TokenKind::Property)
                 } else {
                     match text {
-                        "true" | "false" | "null" | "~" | "yes" | "no" | "on" | "off" | "True" | "False" | "Null" => {
-                            Some(TokenKind::Constant)
-                        }
+                        "true" | "false" | "null" | "~" | "yes" | "no" | "on" | "off" | "True"
+                        | "False" | "Null" => Some(TokenKind::Constant),
                         _ if text.parse::<f64>().is_ok() => Some(TokenKind::Number),
                         _ => Some(TokenKind::String),
                     }
@@ -269,7 +309,9 @@ pub(crate) fn ini(lx: &mut Lexer<'_>) {
             }
         }
         _ => {
-            let Some(separator) = lx.src.find(['=', ':']) else { return };
+            let Some(separator) = lx.src.find(['=', ':']) else {
+                return;
+            };
             let key_end = lx.src[..separator].trim_end().len();
             lx.emit(first, key_end, TokenKind::Property);
             lx.emit(separator, separator + 1, TokenKind::Operator);
@@ -291,8 +333,24 @@ pub(crate) fn ini(lx: &mut Lexer<'_>) {
 // ---------------------------------------------------------------------------
 
 const DOCKER_INSTRUCTIONS: &[&str] = &[
-    "ADD", "ARG", "CMD", "COPY", "ENTRYPOINT", "ENV", "EXPOSE", "FROM", "HEALTHCHECK", "LABEL", "MAINTAINER",
-    "ONBUILD", "RUN", "SHELL", "STOPSIGNAL", "USER", "VOLUME", "WORKDIR",
+    "ADD",
+    "ARG",
+    "CMD",
+    "COPY",
+    "ENTRYPOINT",
+    "ENV",
+    "EXPOSE",
+    "FROM",
+    "HEALTHCHECK",
+    "LABEL",
+    "MAINTAINER",
+    "ONBUILD",
+    "RUN",
+    "SHELL",
+    "STOPSIGNAL",
+    "USER",
+    "VOLUME",
+    "WORKDIR",
 ];
 
 pub(crate) fn dockerfile(lx: &mut Lexer<'_>) {
@@ -306,7 +364,11 @@ pub(crate) fn dockerfile(lx: &mut Lexer<'_>) {
     if byte == b'#' {
         lx.emit_rest(TokenKind::Comment);
         if continued {
-            lx.push(if shell { Frame::DockerShell } else { Frame::DockerArgs });
+            lx.push(if shell {
+                Frame::DockerShell
+            } else {
+                Frame::DockerArgs
+            });
         }
         return;
     }
@@ -335,7 +397,16 @@ pub(crate) fn dockerfile(lx: &mut Lexer<'_>) {
                 b'"' | b'\'' => {
                     let start = lx.pos;
                     lx.pos += 1;
-                    lx.quoted(start, c, TokenKind::String, if c == b'"' { str_flags::ESCAPES | str_flags::INTERPOLATED } else { 0 });
+                    lx.quoted(
+                        start,
+                        c,
+                        TokenKind::String,
+                        if c == b'"' {
+                            str_flags::ESCAPES | str_flags::INTERPOLATED
+                        } else {
+                            0
+                        },
+                    );
                 }
                 b'$' => {
                     let end = lx.interpolation_end(lx.pos);
@@ -349,7 +420,8 @@ pub(crate) fn dockerfile(lx: &mut Lexer<'_>) {
                 _ if is_ident_start(c) => {
                     let start = lx.pos;
                     let word = lx.eat_ident();
-                    if word.eq_ignore_ascii_case("as") && start > 0 && is_blank(lx.byte(start - 1)) {
+                    if word.eq_ignore_ascii_case("as") && start > 0 && is_blank(lx.byte(start - 1))
+                    {
                         lx.emit_from(start, TokenKind::Keyword);
                     }
                 }
@@ -359,7 +431,11 @@ pub(crate) fn dockerfile(lx: &mut Lexer<'_>) {
         }
     }
     if continues {
-        lx.push(if runs_shell { Frame::DockerShell } else { Frame::DockerArgs });
+        lx.push(if runs_shell {
+            Frame::DockerShell
+        } else {
+            Frame::DockerArgs
+        });
     }
 }
 
@@ -368,8 +444,8 @@ pub(crate) fn dockerfile(lx: &mut Lexer<'_>) {
 // ---------------------------------------------------------------------------
 
 const MAKE_DIRECTIVES: &[&str] = &[
-    "define", "else", "endef", "endif", "export", "ifdef", "ifeq", "ifndef", "ifneq", "include", "override",
-    "sinclude", "undefine", "unexport", "vpath",
+    "define", "else", "endef", "endif", "export", "ifdef", "ifeq", "ifndef", "ifneq", "include",
+    "override", "sinclude", "undefine", "unexport", "vpath",
 ];
 
 /// Colour `$(…)`, `${…}` and `$@`-style references in `start..end`.
@@ -383,7 +459,9 @@ fn make_variables(lx: &mut Lexer<'_>, start: usize, end: usize) {
                 _ => None,
             };
             let stop = match close {
-                Some(close) => (index + 2..end).find(|i| lx.byte(*i) == close).map_or(end, |i| i + 1),
+                Some(close) => (index + 2..end)
+                    .find(|i| lx.byte(*i) == close)
+                    .map_or(end, |i| i + 1),
                 None => (index + 2).min(end),
             };
             if lx.src.is_char_boundary(stop) {
@@ -433,15 +511,32 @@ pub(crate) fn makefile(lx: &mut Lexer<'_>) {
         if MAKE_DIRECTIVES.contains(&word) {
             lx.emit(first, word_end, TokenKind::Keyword);
             make_variables(lx, word_end, comment);
-        } else if let Some(assign) = head.find('=').filter(|at| !head[..*at].contains(':') || head[..*at].ends_with(':')) {
+        } else if let Some(assign) = head
+            .find('=')
+            .filter(|at| !head[..*at].contains(':') || head[..*at].ends_with(':'))
+        {
             // NAME = value, NAME := value, NAME ?= value, NAME += value
-            let name_end = first + head[..assign].trim_end_matches([':', '?', '+', '!']).trim_end().len();
+            let name_end = first
+                + head[..assign]
+                    .trim_end_matches([':', '?', '+', '!'])
+                    .trim_end()
+                    .len();
             lx.emit(first, name_end, TokenKind::Variable);
-            lx.emit(name_end + (lx.text(name_end, first + assign).len() - lx.text(name_end, first + assign).trim_start().len()), first + assign + 1, TokenKind::Operator);
+            lx.emit(
+                name_end
+                    + (lx.text(name_end, first + assign).len()
+                        - lx.text(name_end, first + assign).trim_start().len()),
+                first + assign + 1,
+                TokenKind::Operator,
+            );
             make_variables(lx, first + assign + 1, comment);
         } else if let Some(colon) = head.find(':') {
             let target_end = first + head[..colon].trim_end().len();
-            let kind = if word.starts_with('.') { TokenKind::Keyword } else { TokenKind::Function };
+            let kind = if word.starts_with('.') {
+                TokenKind::Keyword
+            } else {
+                TokenKind::Function
+            };
             lx.emit(first, target_end, kind);
             lx.emit(first + colon, first + colon + 1, TokenKind::Punctuation);
             make_variables(lx, first + colon + 1, comment);
@@ -469,9 +564,18 @@ pub(crate) fn diff(lx: &mut Lexer<'_>) {
         Some(TokenKind::Inserted)
     } else if lx.looking_at("-") {
         Some(TokenKind::Deleted)
-    } else if ["diff ", "index ", "new file", "deleted file", "similarity ", "rename ", "Binary files", "\\ No newline"]
-        .iter()
-        .any(|prefix| lx.looking_at(prefix))
+    } else if [
+        "diff ",
+        "index ",
+        "new file",
+        "deleted file",
+        "similarity ",
+        "rename ",
+        "Binary files",
+        "\\ No newline",
+    ]
+    .iter()
+    .any(|prefix| lx.looking_at(prefix))
     {
         Some(TokenKind::Meta)
     } else {

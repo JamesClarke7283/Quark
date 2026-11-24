@@ -15,7 +15,11 @@ use crate::workspace;
 
 /// One row of the "start here" list: an icon, what it does, its shortcut.
 #[component]
-fn Shortcut(command: &'static str, icon: &'static str, #[prop(into)] label: String) -> impl IntoView {
+fn Shortcut(
+    command: &'static str,
+    icon: &'static str,
+    #[prop(into)] label: String,
+) -> impl IntoView {
     let app = use_app();
     view! {
         <button

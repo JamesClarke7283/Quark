@@ -112,7 +112,13 @@ impl MenuItem {
     }
 
     fn is_enabled_action(&self) -> bool {
-        matches!(self, MenuItem::Action { disabled: false, .. })
+        matches!(
+            self,
+            MenuItem::Action {
+                disabled: false,
+                ..
+            }
+        )
     }
 }
 
@@ -137,7 +143,14 @@ pub fn open_menu_at(app: App, x: f64, y: f64, items: Vec<MenuItem>) {
     if items.is_empty() {
         return;
     }
-    app.menu.set(Some(MenuState { items, x, y, align_right: false, min_width: 0.0, anchor_height: 0.0 }));
+    app.menu.set(Some(MenuState {
+        items,
+        x,
+        y,
+        align_right: false,
+        min_width: 0.0,
+        anchor_height: 0.0,
+    }));
 }
 
 /// Open a menu at the pointer for a `contextmenu` event (and suppress the
@@ -145,13 +158,21 @@ pub fn open_menu_at(app: App, x: f64, y: f64, items: Vec<MenuItem>) {
 pub fn context_menu(app: App, event: &web_sys::MouseEvent, items: Vec<MenuItem>) {
     event.prevent_default();
     event.stop_propagation();
-    open_menu_at(app, f64::from(event.client_x()), f64::from(event.client_y()), items);
+    open_menu_at(
+        app,
+        f64::from(event.client_x()),
+        f64::from(event.client_y()),
+        items,
+    );
 }
 
 /// Open a menu below the element that was clicked (a dropdown). The element
 /// is the event's `currentTarget`.
 pub fn open_menu_for(app: App, event: &web_sys::MouseEvent, items: Vec<MenuItem>) {
-    let Some(element) = event.current_target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()) else {
+    let Some(element) = event
+        .current_target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+    else {
         return context_menu(app, event, items);
     };
     open_menu_below(app, &element, items);
@@ -168,7 +189,11 @@ pub fn open_menu_below(app: App, element: &web_sys::Element, items: Vec<MenuItem
     let align_right = rect.left() > vw * 0.6;
     app.menu.set(Some(MenuState {
         items,
-        x: if align_right { rect.right() } else { rect.left() },
+        x: if align_right {
+            rect.right()
+        } else {
+            rect.left()
+        },
         y: rect.bottom() + 4.0,
         align_right,
         min_width: rect.width(),
@@ -226,7 +251,11 @@ fn OpenMenu(menu: MenuState) -> impl IntoView {
 
     let run = move |index: usize| {
         let action = items.with_value(|items| match items.get(index) {
-            Some(MenuItem::Action { run, disabled: false, .. }) => Some(*run),
+            Some(MenuItem::Action {
+                run,
+                disabled: false,
+                ..
+            }) => Some(*run),
             _ => None,
         });
         if let Some(action) = action {

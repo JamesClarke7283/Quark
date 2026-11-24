@@ -29,19 +29,40 @@ pub struct Toast {
 
 impl Toast {
     pub fn info(message: impl Into<String>) -> Self {
-        Self { id: 0, kind: ToastKind::Info, message: message.into(), action: None, duration_ms: 4000 }
+        Self {
+            id: 0,
+            kind: ToastKind::Info,
+            message: message.into(),
+            action: None,
+            duration_ms: 4000,
+        }
     }
     pub fn success(message: impl Into<String>) -> Self {
-        Self { kind: ToastKind::Success, ..Self::info(message) }
+        Self {
+            kind: ToastKind::Success,
+            ..Self::info(message)
+        }
     }
     pub fn warning(message: impl Into<String>) -> Self {
-        Self { kind: ToastKind::Warning, duration_ms: 7000, ..Self::info(message) }
+        Self {
+            kind: ToastKind::Warning,
+            duration_ms: 7000,
+            ..Self::info(message)
+        }
     }
     /// Errors stay longer: they usually need reading.
     pub fn error(message: impl Into<String>) -> Self {
-        Self { kind: ToastKind::Error, duration_ms: 9000, ..Self::info(message) }
+        Self {
+            kind: ToastKind::Error,
+            duration_ms: 9000,
+            ..Self::info(message)
+        }
     }
-    pub fn action(mut self, label: impl Into<String>, run: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn action(
+        mut self,
+        label: impl Into<String>,
+        run: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         self.action = Some((label.into(), Callback::new(move |()| run())));
         self.duration_ms = self.duration_ms.max(8000);
         self

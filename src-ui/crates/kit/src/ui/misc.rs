@@ -13,7 +13,11 @@ pub fn Quarks(
     color: bool,
     #[prop(optional, into)] class: String,
 ) -> impl IntoView {
-    let class = if color { format!("quarks quarks-color {class}") } else { format!("quarks {class}") };
+    let class = if color {
+        format!("quarks quarks-color {class}")
+    } else {
+        format!("quarks {class}")
+    };
     view! { <span class=class role="progressbar" aria-label="Working"><i></i><i></i><i></i></span> }
 }
 

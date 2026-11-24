@@ -228,7 +228,9 @@ mod tests {
             Some((120, 80))
         );
         assert_eq!(
-            size("<?xml version='1.0'?>\n<!-- <svg width=\"1\" height=\"1\"> -->\n<svg\n  height = '48px'\n  width='24.4px'>"),
+            size(
+                "<?xml version='1.0'?>\n<!-- <svg width=\"1\" height=\"1\"> -->\n<svg\n  height = '48px'\n  width='24.4px'>"
+            ),
             Some((24, 48))
         );
         // Relative lengths say nothing about pixels: fall back to the view box.

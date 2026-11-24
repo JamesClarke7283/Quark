@@ -110,6 +110,7 @@ impl Mapper {
 
     /// True when the batch inserted text exactly at `pos` without replacing
     /// anything there — the only case in which [`Bias`] matters.
+    #[cfg(test)]
     pub(crate) fn inserts_at(&self, pos: usize) -> bool {
         let first = self.spans.partition_point(|s| s.old_end < pos);
         self.spans[first..]
@@ -120,6 +121,7 @@ impl Mapper {
 
     /// True when an edit of the batch replaced or deleted a range that
     /// covers all of the non-empty range `start..end`.
+    #[cfg(test)]
     pub(crate) fn replaces(&self, start: usize, end: usize) -> bool {
         if start >= end {
             return false;
@@ -263,7 +265,13 @@ impl Editor {
                 continue;
             }
             let (start, end) = self.buf.line_bounds(line);
-            if start == end || !self.buf.slice(start, end).chars().all(crate::chars::is_blank) {
+            if start == end
+                || !self
+                    .buf
+                    .slice(start, end)
+                    .chars()
+                    .all(crate::chars::is_blank)
+            {
                 continue;
             }
             let disturbed = edits.iter().any(|e| {

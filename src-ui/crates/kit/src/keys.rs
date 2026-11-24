@@ -28,14 +28,24 @@ impl Chord {
     }
 
     fn parse_for(text: &str, mac: bool) -> Option<Chord> {
-        let mut chord = Chord { ctrl: false, shift: false, alt: false, meta: false, key: String::new() };
+        let mut chord = Chord {
+            ctrl: false,
+            shift: false,
+            alt: false,
+            meta: false,
+            key: String::new(),
+        };
         // A trailing "+" is the plus key itself ("Ctrl++").
         let (text, plus_key) = match text.strip_suffix("++") {
             Some(rest) => (rest, true),
             None if text == "+" => ("", true),
             None => (text, false),
         };
-        let mut parts: Vec<&str> = text.split('+').map(str::trim).filter(|part| !part.is_empty()).collect();
+        let mut parts: Vec<&str> = text
+            .split('+')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
         if plus_key {
             parts.push("+");
         }
@@ -83,7 +93,12 @@ impl Chord {
         let key = display_key(&self.key, mac);
         if mac {
             let mut text = String::new();
-            for (held, symbol) in [(self.ctrl, '⌃'), (self.alt, '⌥'), (self.shift, '⇧'), (self.meta, '⌘')] {
+            for (held, symbol) in [
+                (self.ctrl, '⌃'),
+                (self.alt, '⌥'),
+                (self.shift, '⇧'),
+                (self.meta, '⌘'),
+            ] {
                 if held {
                     text.push(symbol);
                 }
@@ -92,7 +107,12 @@ impl Chord {
             text
         } else {
             let mut parts: Vec<&str> = Vec::new();
-            for (held, name) in [(self.ctrl, "Ctrl"), (self.meta, "Super"), (self.alt, "Alt"), (self.shift, "Shift")] {
+            for (held, name) in [
+                (self.ctrl, "Ctrl"),
+                (self.meta, "Super"),
+                (self.alt, "Alt"),
+                (self.shift, "Shift"),
+            ] {
                 if held {
                     parts.push(name);
                 }
@@ -106,7 +126,12 @@ impl Chord {
     /// and `Cmd` explicitly).
     pub fn notation(&self) -> String {
         let mut parts: Vec<&str> = Vec::new();
-        for (held, name) in [(self.ctrl, "Ctrl"), (self.meta, "Cmd"), (self.alt, "Alt"), (self.shift, "Shift")] {
+        for (held, name) in [
+            (self.ctrl, "Ctrl"),
+            (self.meta, "Cmd"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+        ] {
             if held {
                 parts.push(name);
             }
@@ -119,7 +144,9 @@ impl Chord {
 /// How a chord in keymap notation is shown to the user; the text itself when
 /// it cannot be parsed.
 pub fn display_chord(notation: &str) -> String {
-    Chord::parse(notation).map(|chord| chord.display()).unwrap_or_else(|| notation.to_owned())
+    Chord::parse(notation)
+        .map(|chord| chord.display())
+        .unwrap_or_else(|| notation.to_owned())
 }
 
 fn normalise_key(key: &str) -> String {
@@ -147,7 +174,9 @@ fn normalise_key(key: &str) -> String {
         "period" => ".".into(),
         "slash" => "/".into(),
         "backslash" => "\\".into(),
-        _ if lower.len() > 1 && lower.starts_with('f') && lower[1..].parse::<u8>().is_ok() => lower.to_uppercase(),
+        _ if lower.len() > 1 && lower.starts_with('f') && lower[1..].parse::<u8>().is_ok() => {
+            lower.to_uppercase()
+        }
         _ if key.chars().count() == 1 => key.to_uppercase(),
         _ => String::new(),
     }
@@ -156,8 +185,9 @@ fn normalise_key(key: &str) -> String {
 /// Normalised key name from a key event's `key` and `code`.
 fn key_of(key: &str, code: &str) -> Option<String> {
     match key {
-        "Control" | "Shift" | "Alt" | "Meta" | "AltGraph" | "CapsLock" | "NumLock" | "ScrollLock" | "OS" | "Hyper"
-        | "Super" | "Fn" | "Dead" | "Unidentified" | "Process" | "Compose" => return None,
+        "Control" | "Shift" | "Alt" | "Meta" | "AltGraph" | "CapsLock" | "NumLock"
+        | "ScrollLock" | "OS" | "Hyper" | "Super" | "Fn" | "Dead" | "Unidentified" | "Process"
+        | "Compose" => return None,
         " " => return Some("Space".into()),
         "Esc" => return Some("Escape".into()),
         "Del" => return Some("Delete".into()),
@@ -187,19 +217,22 @@ fn key_of(key: &str, code: &str) -> Option<String> {
     if let Some(name) = by_code {
         return Some(name.to_owned());
     }
-    if let Some(digit) = code.strip_prefix("Digit").or_else(|| code.strip_prefix("Numpad")) {
-        if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() {
-            return Some(digit.to_owned());
-        }
+    if let Some(digit) = code
+        .strip_prefix("Digit")
+        .or_else(|| code.strip_prefix("Numpad"))
+        && digit.len() == 1
+        && digit.as_bytes()[0].is_ascii_digit()
+    {
+        return Some(digit.to_owned());
     }
     if let Some(letter) = code.strip_prefix("Key") {
         // Prefer the produced letter (so other layouts work), but fall back
         // to the position when the layout produces a non-Latin character.
         let mut chars = key.chars();
-        if let (Some(c), None) = (chars.next(), chars.next()) {
-            if c.is_ascii_alphabetic() {
-                return Some(c.to_ascii_uppercase().to_string());
-            }
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && c.is_ascii_alphabetic()
+        {
+            return Some(c.to_ascii_uppercase().to_string());
         }
         return Some(letter.to_owned());
     }
@@ -274,10 +307,18 @@ mod tests {
     #[test]
     fn display() {
         assert_eq!(chord("Mod+Shift+P").display_for(false), "Ctrl+Shift+P");
-        assert_eq!(Chord::parse_for("Mod+Shift+P", true).unwrap().display_for(true), "⇧⌘P");
+        assert_eq!(
+            Chord::parse_for("Mod+Shift+P", true)
+                .unwrap()
+                .display_for(true),
+            "⇧⌘P"
+        );
         assert_eq!(chord("Alt+Up").display_for(false), "Alt+↑");
         assert_eq!(chord("Escape").display_for(false), "Esc");
         assert_eq!(chord("Ctrl+Shift+P").notation(), "Ctrl+Shift+P");
-        assert_eq!(Chord::parse_for(&chord("Ctrl+Alt+F5").notation(), false), Some(chord("Ctrl+Alt+F5")));
+        assert_eq!(
+            Chord::parse_for(&chord("Ctrl+Alt+F5").notation(), false),
+            Some(chord("Ctrl+Alt+F5"))
+        );
     }
 }

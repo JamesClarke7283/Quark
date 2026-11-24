@@ -134,6 +134,7 @@ impl CargoPackage {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn target(&self, kind: TargetKind, name: &str) -> Option<&CargoTarget> {
         self.targets
             .iter()
@@ -154,6 +155,7 @@ pub(crate) struct CargoWorkspace {
 }
 
 impl CargoWorkspace {
+    #[cfg(test)]
     pub(crate) fn package_by_manifest(&self, manifest: &Path) -> Option<&CargoPackage> {
         self.packages
             .iter()
@@ -181,9 +183,12 @@ pub(crate) fn find_manifest(dir: &Path) -> Option<PathBuf> {
 type Stamp = (PathBuf, Option<(SystemTime, u64)>);
 
 fn stamp(path: &Path) -> Stamp {
-    let state = std::fs::metadata(path)
-        .ok()
-        .map(|meta| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()));
+    let state = std::fs::metadata(path).ok().map(|meta| {
+        (
+            meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            meta.len(),
+        )
+    });
     (path.to_path_buf(), state)
 }
 
@@ -200,7 +205,10 @@ impl Entry {
     fn is_fresh(&self, has_cargo: bool) -> bool {
         // An answer made without Cargo is redone once Cargo appears.
         (self.had_cargo || !has_cargo)
-            && self.stamps.iter().all(|(path, state)| stamp(path).1 == *state)
+            && self
+                .stamps
+                .iter()
+                .all(|(path, state)| stamp(path).1 == *state)
     }
 }
 
@@ -210,7 +218,10 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, Entry>> {
 }
 
 /// The workspace `manifest` (a `Cargo.toml`) belongs to.
-pub(crate) fn workspace_for_manifest(tools: &Tools, manifest: &Path) -> Option<Arc<CargoWorkspace>> {
+pub(crate) fn workspace_for_manifest(
+    tools: &Tools,
+    manifest: &Path,
+) -> Option<Arc<CargoWorkspace>> {
     let manifest = util::normalize(manifest);
     let has_cargo = tools.has("cargo");
     if let Some(entry) = cache().lock().get(&manifest).cloned()
@@ -249,7 +260,12 @@ fn fingerprint(manifest: &Path, workspace: Option<&CargoWorkspace>) -> Vec<Stamp
             paths.insert(workspace.root.clone());
             for package in &workspace.packages {
                 paths.insert(package.manifest.clone());
-                if let Some(parent) = package.dir.parent() {
+                // A member's siblings can only be new members when they are
+                // inside the workspace; what happens next to the workspace
+                // itself is none of its business.
+                if let Some(parent) = package.dir.parent()
+                    && parent.starts_with(&workspace.root)
+                {
                     paths.insert(parent.to_path_buf());
                 }
                 // Targets are discovered from these directories: adding
@@ -459,7 +475,8 @@ pub(crate) fn load_from_manifests(manifest: &Path) -> Option<CargoWorkspace> {
             .collect();
         for pattern in string_list(workspace.get("members")) {
             for member in expand_member(&root, &pattern) {
-                if !excluded.iter().any(|ex| member.starts_with(ex)) && !member_dirs.contains(&member)
+                if !excluded.iter().any(|ex| member.starts_with(ex))
+                    && !member_dirs.contains(&member)
                 {
                     member_dirs.push(member);
                 }
@@ -533,7 +550,10 @@ fn string_list(value: Option<&toml::Value>) -> Vec<String> {
 /// within one path component.
 fn expand_member(root: &Path, pattern: &str) -> Vec<PathBuf> {
     let mut dirs = vec![root.to_path_buf()];
-    for part in pattern.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".") {
+    for part in pattern
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".")
+    {
         let mut next = Vec::new();
         for dir in &dirs {
             if part.contains(['*', '?']) {
@@ -604,7 +624,12 @@ fn package_from_manifest(manifest: &Path, table: &toml::Table) -> Option<CargoPa
     let auto = |key: &str| package.get(key).and_then(|v| v.as_bool()).unwrap_or(true);
     let groups = [
         (TargetKind::Bin, "bin", "src/bin", auto("autobins")),
-        (TargetKind::Example, "example", "examples", auto("autoexamples")),
+        (
+            TargetKind::Example,
+            "example",
+            "examples",
+            auto("autoexamples"),
+        ),
         (TargetKind::Test, "test", "tests", auto("autotests")),
         (TargetKind::Bench, "bench", "benches", auto("autobenches")),
     ];
@@ -835,9 +860,15 @@ mod tests {
             assert_eq!(TargetKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(TargetKind::parse("nope"), None);
-        assert_eq!(select_args(TargetKind::Example, "hello"), ["--example", "hello"]);
+        assert_eq!(
+            select_args(TargetKind::Example, "hello"),
+            ["--example", "hello"]
+        );
         assert_eq!(select_args(TargetKind::Test, "it"), ["--test", "it"]);
-        assert_eq!(select_args(TargetKind::Bench, "speed"), ["--bench", "speed"]);
+        assert_eq!(
+            select_args(TargetKind::Bench, "speed"),
+            ["--bench", "speed"]
+        );
     }
 
     #[test]
@@ -903,11 +934,17 @@ name = "declared"
         assert_eq!(names(package, TargetKind::Example), ["custom", "hello"]);
         assert_eq!(names(package, TargetKind::Test), ["declared", "it"]);
         assert_eq!(
-            package.target(TargetKind::Test, "declared").unwrap().src_path,
+            package
+                .target(TargetKind::Test, "declared")
+                .unwrap()
+                .src_path,
             root.join("tests/declared/main.rs")
         );
         assert_eq!(names(package, TargetKind::Bench), ["speed"]);
-        assert_eq!(names(package, TargetKind::BuildScript), ["build-script-build"]);
+        assert_eq!(
+            names(package, TargetKind::BuildScript),
+            ["build-script-build"]
+        );
     }
 
     #[test]
@@ -948,7 +985,11 @@ name = "declared"
             ("crates/skipped", "skipped"),
             ("tools/xtask", "xtask"),
         ] {
-            write(root, &format!("{rel}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\n"));
+            write(
+                root,
+                &format!("{rel}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\n"),
+            );
             write(root, &format!("{rel}/src/lib.rs"), "");
         }
         write(root, "crates/not-a-crate/README.md", "");
@@ -962,7 +1003,10 @@ name = "declared"
             .iter()
             .map(|p| (p.name.as_str(), p.default_member))
             .collect();
-        assert_eq!(members, [("app", false), ("core-lib", true), ("xtask", false)]);
+        assert_eq!(
+            members,
+            [("app", false), ("core-lib", true), ("xtask", false)]
+        );
 
         // The excluded package is a workspace of its own.
         let skipped = load_from_manifests(&root.join("crates/skipped/Cargo.toml")).unwrap();
@@ -1029,15 +1073,24 @@ name = "declared"
 
         let first = workspace_for_manifest(&tools, &manifest).unwrap();
         let again = workspace_for_manifest(&tools, &manifest).unwrap();
-        assert!(Arc::ptr_eq(&first, &again), "an unchanged workspace is served from the cache");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "an unchanged workspace is served from the cache"
+        );
 
         write(root, "src/bin/extra.rs", "fn main() {}");
         let with_bin = workspace_for_manifest(&tools, &manifest).unwrap();
-        assert_eq!(names(&with_bin.packages[0], TargetKind::Bin), ["cached", "extra"]);
+        assert_eq!(
+            names(&with_bin.packages[0], TargetKind::Bin),
+            ["cached", "extra"]
+        );
 
         write(root, "examples/demo.rs", "fn main() {}");
         let with_example = workspace_for_manifest(&tools, &manifest).unwrap();
-        assert_eq!(names(&with_example.packages[0], TargetKind::Example), ["demo"]);
+        assert_eq!(
+            names(&with_example.packages[0], TargetKind::Example),
+            ["demo"]
+        );
 
         write(root, "Cargo.toml", "[package]\nname = \"renamed-pkg\"\n");
         let renamed = workspace_for_manifest(&tools, &manifest).unwrap();
@@ -1105,7 +1158,10 @@ name = "declared"
         // Paths are reported under the manifest path that was asked about.
         assert_eq!(package.manifest, root.join("Cargo.toml"));
         assert_eq!(
-            package.target(TargetKind::Example, "hello").unwrap().src_path,
+            package
+                .target(TargetKind::Example, "hello")
+                .unwrap()
+                .src_path,
             root.join("examples/hello.rs")
         );
     }

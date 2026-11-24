@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use leptos::prelude::*;
 use quark_protocol::ai::{
-    AuthState, ModelInfo, OAuthProgress, ProviderConfig, ProviderInput, ProviderKind, ProviderPreset, ProviderProbe,
-    WireApi,
+    AuthState, ModelInfo, OAuthProgress, ProviderConfig, ProviderInput, ProviderKind,
+    ProviderPreset, ProviderProbe, WireApi,
 };
 use quark_ui_kit::{
     prelude::*,
@@ -71,12 +71,18 @@ impl Draft {
         let draft = Draft::new(provider.kind);
         draft.id.set_value(Some(provider.id.clone()));
         draft.preset.set_value(provider.preset_id.clone());
-        draft.has_key.set_value(matches!(&provider.auth, AuthState::ApiKey { source } if source == "stored"));
+        draft.has_key.set_value(
+            matches!(&provider.auth, AuthState::ApiKey { source } if source == "stored"),
+        );
         draft.name.set(provider.name.clone());
         draft.base_url.set(provider.base_url.clone());
-        draft.api_key_env.set(provider.api_key_env.clone().unwrap_or_default());
+        draft
+            .api_key_env
+            .set(provider.api_key_env.clone().unwrap_or_default());
         draft.wire_api.set(provider.wire_api);
-        draft.default_model.set(provider.default_model.clone().unwrap_or_default());
+        draft
+            .default_model
+            .set(provider.default_model.clone().unwrap_or_default());
         draft
     }
 
@@ -102,7 +108,12 @@ impl Draft {
                 .split(['\n', ','])
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
-                .map(|id| ModelInfo { id: id.to_owned(), name: id.to_owned(), tools: true, ..ModelInfo::default() })
+                .map(|id| ModelInfo {
+                    id: id.to_owned(),
+                    name: id.to_owned(),
+                    tools: true,
+                    ..ModelInfo::default()
+                })
                 .collect(),
             default_model: (!default_model.is_empty()).then_some(default_model),
         }
@@ -110,6 +121,9 @@ impl Draft {
 }
 
 /// What the page is showing besides the list.
+// A draft is a bundle of signal handles that is copied around by value; the
+// one `Mode` lives in a signal, so its size is of no consequence.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy)]
 enum Mode {
     List,
@@ -121,21 +135,38 @@ fn auth_chip(provider: &ProviderConfig) -> (&'static str, String, bool) {
     match &provider.auth {
         AuthState::ApiKey { source } if source == "env" => (
             "key",
-            format!("Key from {}", provider.api_key_env.clone().unwrap_or_else(|| "the environment".to_owned())),
+            format!(
+                "Key from {}",
+                provider
+                    .api_key_env
+                    .clone()
+                    .unwrap_or_else(|| "the environment".to_owned())
+            ),
             true,
         ),
         AuthState::ApiKey { .. } => ("key", "Key stored".to_owned(), true),
-        AuthState::SignedIn { account, .. } => {
-            ("verified_user", account.clone().map(|account| format!("Signed in as {account}")).unwrap_or_else(|| "Signed in".to_owned()), true)
-        }
+        AuthState::SignedIn { account, .. } => (
+            "verified_user",
+            account
+                .clone()
+                .map(|account| format!("Signed in as {account}"))
+                .unwrap_or_else(|| "Signed in".to_owned()),
+            true,
+        ),
         AuthState::SignedOut => ("login", "Not signed in".to_owned(), false),
-        AuthState::None if provider.kind == ProviderKind::Ollama => ("lock_open", "No key needed".to_owned(), true),
+        AuthState::None if provider.kind == ProviderKind::Ollama => {
+            ("lock_open", "No key needed".to_owned(), true)
+        }
         AuthState::None => ("key_off", "No key".to_owned(), true),
     }
 }
 
 #[component]
-fn ProviderCard(provider: ProviderConfig, mode: RwSignal<Mode>, probes: RwSignal<HashMap<String, ProviderProbe>>) -> impl IntoView {
+fn ProviderCard(
+    provider: ProviderConfig,
+    mode: RwSignal<Mode>,
+    probes: RwSignal<HashMap<String, ProviderProbe>>,
+) -> impl IntoView {
     let app = use_app();
     let assistant = use_assistant();
     let id = StoredValue::new(provider.id.clone());
@@ -206,7 +237,14 @@ fn ProviderCard(provider: ProviderConfig, mode: RwSignal<Mode>, probes: RwSignal
                 api::ai_sign_in(Some(&id.get_value())).await.map(|_| ())
             };
             if let Err(error) = outcome {
-                app.error(if signed_in { "Could not sign out" } else { "Could not start the sign-in" }, &error);
+                app.error(
+                    if signed_in {
+                        "Could not sign out"
+                    } else {
+                        "Could not start the sign-in"
+                    },
+                    &error,
+                );
             }
             assistant.load_providers();
         });
@@ -413,7 +451,11 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
 }
 
 #[component]
-fn Editor(draft: Draft, mode: RwSignal<Mode>, probes: RwSignal<HashMap<String, ProviderProbe>>) -> impl IntoView {
+fn Editor(
+    draft: Draft,
+    mode: RwSignal<Mode>,
+    probes: RwSignal<HashMap<String, ProviderProbe>>,
+) -> impl IntoView {
     let app = use_app();
     let assistant: Assistant = use_assistant();
     let kind = draft.kind.get_value();
@@ -464,7 +506,9 @@ fn Editor(draft: Draft, mode: RwSignal<Mode>, probes: RwSignal<HashMap<String, P
         "Stored on this computer only, in a file that only you can read. Local servers usually need none.".to_owned()
     };
     let env_text = match env_hint {
-        Some(name) => format!("Read the key from an environment variable instead, for example {name}."),
+        Some(name) => {
+            format!("Read the key from an environment variable instead, for example {name}.")
+        }
         None => "Read the key from an environment variable instead of storing it.".to_owned(),
     };
     let url_hint = match kind {

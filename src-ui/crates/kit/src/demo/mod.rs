@@ -26,12 +26,20 @@ thread_local! {
 
 /// Register a listener for a backend event.
 pub fn subscribe(event: &'static str, handler: Box<dyn Fn(&Value)>) {
-    HANDLERS.with(|handlers| handlers.borrow_mut().entry(event).or_default().push(Rc::from(handler)));
+    HANDLERS.with(|handlers| {
+        handlers
+            .borrow_mut()
+            .entry(event)
+            .or_default()
+            .push(Rc::from(handler))
+    });
 }
 
 /// Deliver an event to the interface, as the backend would.
 pub fn emit<T: serde::Serialize>(event: &str, payload: &T) {
-    let Ok(value) = serde_json::to_value(payload) else { return };
+    let Ok(value) = serde_json::to_value(payload) else {
+        return;
+    };
     let listeners: Vec<Handler> =
         HANDLERS.with(|handlers| handlers.borrow().get(event).cloned().unwrap_or_default());
     for listener in listeners {
@@ -45,5 +53,9 @@ pub async fn invoke(command: &str, args: Value) -> Result<Value> {
     crate::util::sleep(12).await;
     extra::handle(command, &args)
         .or_else(|| backend::handle(command, &args))
-        .unwrap_or_else(|| Err(Error::unsupported(format!("`{command}` is not part of the demo"))))
+        .unwrap_or_else(|| {
+            Err(Error::unsupported(format!(
+                "`{command}` is not part of the demo"
+            )))
+        })
 }

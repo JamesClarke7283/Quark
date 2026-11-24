@@ -22,7 +22,9 @@ impl Editor {
     /// An empty pattern has no matches; an invalid regular expression is an
     /// error whose message can be shown as is.
     pub fn find(&self, query: &FindQuery, limit: usize) -> Result<Vec<Range>, String> {
-        let Some(regex) = find::compile(query)? else { return Ok(Vec::new()) };
+        let Some(regex) = find::compile(query)? else {
+            return Ok(Vec::new());
+        };
         let text = self.buf.text();
         Ok(find::matches(&regex, &text, limit)
             .into_iter()
@@ -32,22 +34,41 @@ impl Editor {
 
     /// Replace one match, as returned by [`Editor::find`]. Does nothing when
     /// `range` no longer holds a match.
-    pub fn replace_match(&mut self, query: &FindQuery, range: Range, replacement: &str) -> Result<Vec<DocChange>, String> {
-        let Some(regex) = find::compile(query)? else { return Ok(Vec::new()) };
+    pub fn replace_match(
+        &mut self,
+        query: &FindQuery,
+        range: Range,
+        replacement: &str,
+    ) -> Result<Vec<DocChange>, String> {
+        let Some(regex) = find::compile(query)? else {
+            return Ok(Vec::new());
+        };
         self.interrupt();
         let (start, end) = (self.buf.offset(range.start), self.buf.offset(range.end));
         let matched = self.buf.string(start.min(end), start.max(end));
-        let whole = regex.find(&matched).is_some_and(|found| found.start() == 0 && found.end() == matched.len());
+        let whole = regex
+            .find(&matched)
+            .is_some_and(|found| found.start() == 0 && found.end() == matched.len());
         if !whole || matched.is_empty() {
             return Ok(Vec::new());
         }
         let text = find::expand(&regex, query, &matched, replacement);
-        Ok(self.edit(vec![Edit::new(start, end, text)], &[Place::after(end)], Group::Alone))
+        Ok(self.edit(
+            vec![Edit::new(start, end, text)],
+            &[Place::after(end)],
+            Group::Alone,
+        ))
     }
 
     /// Replace every match; returns how many there were and the changes.
-    pub fn replace_all(&mut self, query: &FindQuery, replacement: &str) -> Result<(usize, Vec<DocChange>), String> {
-        let Some(regex) = find::compile(query)? else { return Ok((0, Vec::new())) };
+    pub fn replace_all(
+        &mut self,
+        query: &FindQuery,
+        replacement: &str,
+    ) -> Result<(usize, Vec<DocChange>), String> {
+        let Some(regex) = find::compile(query)? else {
+            return Ok((0, Vec::new()));
+        };
         self.interrupt();
         let text = self.buf.text();
         let found = find::matches(&regex, &text, usize::MAX);
@@ -55,11 +76,18 @@ impl Editor {
             .iter()
             .map(|&(start, end)| {
                 let matched = self.buf.string(start, end);
-                Edit::new(start, end, find::expand(&regex, query, &matched, replacement))
+                Edit::new(
+                    start,
+                    end,
+                    find::expand(&regex, query, &matched, replacement),
+                )
             })
             .collect();
         let old = self.offsets();
-        let places: Vec<Place> = old.iter().map(|&(anchor, head)| Place::span(anchor, head)).collect();
+        let places: Vec<Place> = old
+            .iter()
+            .map(|&(anchor, head)| Place::span(anchor, head))
+            .collect();
         let count = edits.len();
         Ok((count, self.edit(edits, &places, Group::Alone)))
     }
@@ -109,9 +137,15 @@ impl Editor {
                 }
             }
             let primary = self.primary_index();
-            let word = list.get(primary).map(|&(start, end)| self.buf.string(start, end)).unwrap_or_default();
+            let word = list
+                .get(primary)
+                .map(|&(start, end)| self.buf.string(start, end))
+                .unwrap_or_default();
             self.set_offsets(list, primary);
-            self.occurrence = (!word.is_empty()).then_some(Occurrence { text: word, whole_word: true });
+            self.occurrence = (!word.is_empty()).then_some(Occurrence {
+                text: word,
+                whole_word: true,
+            });
             return;
         }
         let primary = self.primary();
@@ -119,12 +153,23 @@ impl Editor {
         if needle.is_empty() || needle.contains('\n') {
             return;
         }
-        let whole_word = self.occurrence.as_ref().is_some_and(|session| session.whole_word && session.text == needle);
+        let whole_word = self
+            .occurrence
+            .as_ref()
+            .is_some_and(|session| session.whole_word && session.text == needle);
         let taken = self.offsets();
-        let is_taken = |range: &(usize, usize)| taken.iter().any(|&(anchor, head)| (anchor.min(head), anchor.max(head)) == *range);
+        let is_taken = |range: &(usize, usize)| {
+            taken
+                .iter()
+                .any(|&(anchor, head)| (anchor.min(head), anchor.max(head)) == *range)
+        };
         let all = self.occurrences(&needle, whole_word);
         // The first free occurrence after the last selection, else from the top.
-        let after = taken.iter().map(|&(anchor, head)| anchor.max(head)).max().unwrap_or(0);
+        let after = taken
+            .iter()
+            .map(|&(anchor, head)| anchor.max(head))
+            .max()
+            .unwrap_or(0);
         let next = all
             .iter()
             .find(|range| range.0 >= after && !is_taken(range))
@@ -135,7 +180,10 @@ impl Editor {
             list.push(range);
             let index = list.len() - 1;
             self.set_offsets(list, index);
-            self.occurrence = Some(Occurrence { text: needle, whole_word });
+            self.occurrence = Some(Occurrence {
+                text: needle,
+                whole_word,
+            });
         }
     }
 
@@ -150,7 +198,11 @@ impl Editor {
                 None => return,
             }
         } else {
-            (self.slice(primary.range()), false, self.buf.offset(primary.start()))
+            (
+                self.slice(primary.range()),
+                false,
+                self.buf.offset(primary.start()),
+            )
         };
         if needle.is_empty() || needle.contains('\n') {
             return;

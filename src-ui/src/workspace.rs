@@ -24,7 +24,10 @@ pub struct Session {
 
 impl Session {
     pub fn provide() -> Session {
-        let session = Session { expanded: RwSignal::new(BTreeSet::new()), restoring: RwSignal::new(false) };
+        let session = Session {
+            expanded: RwSignal::new(BTreeSet::new()),
+            restoring: RwSignal::new(false),
+        };
         provide_context(session);
         session
     }
@@ -110,14 +113,25 @@ fn use_session_untracked() -> Option<Session> {
 
 fn restore(app: App, session: Option<Session>, root: &str, stored: WorkspaceSession) {
     if let Some(session) = session {
-        session.expanded.set(stored.expanded.into_iter().filter(|path| util::is_within(root, path)).collect());
+        session.expanded.set(
+            stored
+                .expanded
+                .into_iter()
+                .filter(|path| util::is_within(root, path))
+                .collect(),
+        );
     }
     app.breakpoints.set(stored.breakpoints);
     app.selected_run.set(stored.last_run);
     app.selected_build.set(stored.last_build);
     let mut ids = Vec::new();
     for tab in &stored.tabs {
-        let id = app.open_tab(TabKind::File { path: tab.path.clone() }, false);
+        let id = app.open_tab(
+            TabKind::File {
+                path: tab.path.clone(),
+            },
+            false,
+        );
         app.tabs.update(|tabs| {
             if let Some(open) = tabs.iter_mut().find(|open| open.id == id) {
                 open.pinned = tab.pinned;
@@ -125,7 +139,10 @@ fn restore(app: App, session: Option<Session>, root: &str, stored: WorkspaceSess
         });
         ids.push((id, tab));
     }
-    let active = stored.active.and_then(|index| ids.get(index)).or(ids.last());
+    let active = stored
+        .active
+        .and_then(|index| ids.get(index))
+        .or(ids.last());
     if let Some((id, tab)) = active {
         app.active_tab.set(Some(*id));
         let nonce = app.next_id();
@@ -178,7 +195,13 @@ fn snapshot(app: App, session: Session) -> WorkspaceSession {
                     .filter(|cursor| cursor.path == *path)
                     .map(|cursor| Pos::new(cursor.line, cursor.col))
                     .unwrap_or_default();
-                TabState { path: path.clone(), cursor: position, scroll_top: 0.0, preview: false, pinned: tab.pinned }
+                TabState {
+                    path: path.clone(),
+                    cursor: position,
+                    scroll_top: 0.0,
+                    preview: false,
+                    pinned: tab.pinned,
+                }
             })
             .collect()
     });
@@ -194,7 +217,9 @@ fn snapshot(app: App, session: Session) -> WorkspaceSession {
 }
 
 async fn save_now(app: App) {
-    let Some(session) = use_session_untracked() else { return };
+    let Some(session) = use_session_untracked() else {
+        return;
+    };
     if app.workspace.with_untracked(Option::is_none) {
         return;
     }

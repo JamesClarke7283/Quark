@@ -15,7 +15,10 @@ pub fn spawn(future: impl Future<Output = ()> + 'static) {
 
 /// Milliseconds since the page loaded, with sub-millisecond resolution.
 pub fn now_ms() -> f64 {
-    window().performance().map(|performance| performance.now()).unwrap_or(0.0)
+    window()
+        .performance()
+        .map(|performance| performance.now())
+        .unwrap_or(0.0)
 }
 
 /// Wait on the UI thread without blocking it.
@@ -56,7 +59,11 @@ fn is_sep(c: char) -> bool {
 
 /// The separator a path uses (`\` when it contains one and no `/`).
 pub fn separator(path: &str) -> char {
-    if path.contains('\\') && !path.contains('/') { '\\' } else { '/' }
+    if path.contains('\\') && !path.contains('/') {
+        '\\'
+    } else {
+        '/'
+    }
 }
 
 /// The final component of a path.
@@ -83,7 +90,11 @@ pub fn join_path(dir: &str, name: &str) -> String {
     let sep = separator(dir);
     let dir = dir.trim_end_matches(is_sep);
     let name = name.trim_start_matches(is_sep);
-    if dir.is_empty() { format!("{sep}{name}") } else { format!("{dir}{sep}{name}") }
+    if dir.is_empty() {
+        format!("{sep}{name}")
+    } else {
+        format!("{dir}{sep}{name}")
+    }
 }
 
 /// `path` relative to `root` when it lies inside it, otherwise unchanged.
@@ -117,7 +128,11 @@ pub fn display_path(path: &str, home: Option<&str>) -> String {
     match home {
         Some(home) if !home.is_empty() && is_within(home, path) => {
             let rest = relative_path(home, path);
-            if rest.is_empty() { "~".to_owned() } else { format!("~{}{rest}", separator(path)) }
+            if rest.is_empty() {
+                "~".to_owned()
+            } else {
+                format!("~{}{rest}", separator(path))
+            }
         }
         _ => path.to_owned(),
     }
@@ -136,7 +151,11 @@ pub fn format_bytes(bytes: u64) -> String {
         value /= 1000.0;
         unit += 1;
     }
-    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 /// A duration for humans: `420 ms`, `3.2 s`, `2 min 5 s`.
@@ -162,14 +181,23 @@ pub fn format_ago(then_ms: i64) -> String {
         86_400..=2_591_999 => format!("{} d ago", seconds / 86_400),
         _ => {
             let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(then_ms as f64));
-            format!("{}-{:02}-{:02}", date.get_full_year(), date.get_month() + 1, date.get_date())
+            format!(
+                "{}-{:02}-{:02}",
+                date.get_full_year(),
+                date.get_month() + 1,
+                date.get_date()
+            )
         }
     }
 }
 
 /// `1 file`, `3 files`.
 pub fn plural(count: usize, one: &str, many: &str) -> String {
-    if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +265,10 @@ pub fn use_element_size(node: NodeRef<html::Div>) -> (ReadSignal<f64>, ReadSigna
         let measure = {
             let element = element.clone();
             move || {
-                let (w, h) = (f64::from(element.client_width()), f64::from(element.client_height()));
+                let (w, h) = (
+                    f64::from(element.client_width()),
+                    f64::from(element.client_height()),
+                );
                 if width.get_untracked() != w {
                     set_width.set(w);
                 }
@@ -247,7 +278,8 @@ pub fn use_element_size(node: NodeRef<html::Div>) -> (ReadSignal<f64>, ReadSigna
             }
         };
         measure();
-        let callback = Closure::<dyn FnMut(js_sys::Array)>::new(move |_entries: js_sys::Array| measure());
+        let callback =
+            Closure::<dyn FnMut(js_sys::Array)>::new(move |_entries: js_sys::Array| measure());
         if let Ok(created) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
             created.observe(&element);
             observer.update_value(|slot| {
@@ -270,15 +302,25 @@ pub fn use_element_size(node: NodeRef<html::Div>) -> (ReadSignal<f64>, ReadSigna
 /// The viewport size in CSS pixels.
 pub fn viewport() -> (f64, f64) {
     let window = window();
-    let width = window.inner_width().ok().and_then(|value| value.as_f64()).unwrap_or(1280.0);
-    let height = window.inner_height().ok().and_then(|value| value.as_f64()).unwrap_or(800.0);
+    let width = window
+        .inner_width()
+        .ok()
+        .and_then(|value| value.as_f64())
+        .unwrap_or(1280.0);
+    let height = window
+        .inner_height()
+        .ok()
+        .and_then(|value| value.as_f64())
+        .unwrap_or(800.0);
     (width, height)
 }
 
 /// Read a query-string parameter of the page address.
 pub fn query_param(name: &str) -> Option<String> {
     let search = window().location().search().ok()?;
-    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(name)
+    web_sys::UrlSearchParams::new_with_str(&search)
+        .ok()?
+        .get(name)
 }
 
 #[cfg(test)]
@@ -308,12 +350,18 @@ mod tests {
         assert_eq!(join_path("C:\\Users\\me", "a.rs"), "C:\\Users\\me\\a.rs");
         assert_eq!(relative_path("/home/me", "/home/me/src/a.rs"), "src/a.rs");
         assert_eq!(relative_path("/home/me/", "/home/me/src/a.rs"), "src/a.rs");
-        assert_eq!(relative_path("/home/me", "/home/meow/a.rs"), "/home/meow/a.rs");
+        assert_eq!(
+            relative_path("/home/me", "/home/meow/a.rs"),
+            "/home/meow/a.rs"
+        );
         assert_eq!(relative_path("/home/me", "/home/me"), "");
         assert!(is_within("/home/me", "/home/me/a"));
         assert!(is_within("/home/me", "/home/me"));
         assert!(!is_within("/home/me", "/home/meow"));
-        assert_eq!(display_path("/home/me/p/a.rs", Some("/home/me")), "~/p/a.rs");
+        assert_eq!(
+            display_path("/home/me/p/a.rs", Some("/home/me")),
+            "~/p/a.rs"
+        );
         assert_eq!(display_path("/home/me", Some("/home/me")), "~");
         assert_eq!(display_path("/etc/hosts", Some("/home/me")), "/etc/hosts");
     }

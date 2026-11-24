@@ -3280,6 +3280,9 @@ version = "0.1.0"
 [[package]]
 name = "quark-analysis"
 version = "0.1.0"
+dependencies = [
+ "quark-protocol",
+]
 
 [[package]]
 name = "quark-core"
@@ -3326,6 +3329,9 @@ version = "0.1.0"
 [[package]]
 name = "quark-syntax"
 version = "0.1.0"
+dependencies = [
+ "quark-protocol",
+]
 
 [[package]]
 name = "quark-term"

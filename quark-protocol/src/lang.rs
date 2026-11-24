@@ -267,6 +267,28 @@ pub enum RunnableKind {
     Doc,
 }
 
+/// A place in a source file that can be executed, before Quark has decided
+/// *how* to execute it. Produced by source analysis; `quark-run` turns it into
+/// a [`Runnable`] by choosing the interpreter, test runner and arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnableSite {
+    /// `main`, a test function's name, a `describe` title …
+    pub label: String,
+    pub kind: RunnableKind,
+    /// The line(s) the code lens belongs to (the item's name or header).
+    pub range: Range,
+    /// For tests: the names that lead to the test, outermost first. A Rust
+    /// module path (`["parser", "tests", "roundtrip"]`), a Python class and
+    /// method (`["TestParser", "test_roundtrip"]`), or JavaScript `describe`
+    /// titles followed by the test title. Empty for [`RunnableKind::Run`].
+    #[serde(default)]
+    pub test_path: Vec<String>,
+    /// True for a suite (module, class, `describe` block) rather than a
+    /// single test.
+    #[serde(default)]
+    pub is_suite: bool,
+}
+
 /// Something in a source file that can be executed: a `main` function, a
 /// test, a script … Rendered as a code lens above `range`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

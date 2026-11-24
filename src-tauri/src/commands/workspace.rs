@@ -14,21 +14,30 @@ use quark_protocol::{
 
 use super::App;
 
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn workspace_open(state: App<'_>, path: String) -> Result<WorkspaceInfo> {
-    let workspace = Arc::new(Workspace::open(Path::new(&path), Arc::clone(&state.events))?);
+#[tauri::command(rename_all = "snake_case")]
+pub async fn workspace_open(state: App<'_>, path: String) -> Result<WorkspaceInfo> {
+    let events = Arc::clone(&state.events);
+    let workspace = super::blocking(move || Workspace::open(Path::new(&path), events)).await?;
+    let workspace = Arc::new(workspace);
     let info = workspace.info();
     if let Err(error) = state.store.add_recent(workspace.root()) {
         log::warn!("Could not remember the folder: {error}");
     }
+    let root = workspace.root().to_path_buf();
     // Replacing the previous workspace stops its watcher.
     *state.workspace.write() = Some(workspace);
+    state.test_tree.lock().clear();
+    let settings = state.settings.read().lang.clone();
+    state.lang.set_workspace(Some(root), settings).await;
     Ok(info)
 }
 
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn workspace_close(state: App<'_>) -> Result<()> {
+#[tauri::command(rename_all = "snake_case")]
+pub async fn workspace_close(state: App<'_>) -> Result<()> {
     *state.workspace.write() = None;
+    state.test_tree.lock().clear();
+    let settings = state.settings.read().lang.clone();
+    state.lang.set_workspace(None, settings).await;
     Ok(())
 }
 

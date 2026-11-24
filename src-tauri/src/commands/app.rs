@@ -23,10 +23,12 @@ pub fn settings_load(state: App<'_>) -> (Settings, Option<String>) {
     (loaded.settings, loaded.warning)
 }
 
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn settings_save(state: App<'_>, settings: Settings) -> Result<()> {
+#[tauri::command(rename_all = "snake_case")]
+pub async fn settings_save(state: App<'_>, settings: Settings) -> Result<()> {
     state.store.save_settings(&settings)?;
+    let lang = settings.lang.clone();
     *state.settings.write() = settings;
+    state.lang.update_settings(lang).await;
     Ok(())
 }
 

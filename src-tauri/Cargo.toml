@@ -32,6 +32,8 @@ quark-proc = { workspace = true }
 quark-core = { workspace = true }
 quark-git = { workspace = true }
 quark-term = { workspace = true }
+quark-run = { workspace = true }
+quark-lang = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }

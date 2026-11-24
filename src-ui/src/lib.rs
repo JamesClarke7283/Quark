@@ -14,8 +14,8 @@
 mod assistant;
 mod boot;
 mod commands;
-#[cfg(feature = "demo")]
 mod debugger;
+#[cfg(feature = "demo")]
 mod demo;
 mod editor;
 mod markdown;

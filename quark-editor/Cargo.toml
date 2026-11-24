@@ -14,3 +14,9 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
+quark-protocol = { workspace = true }
+quark-syntax = { workspace = true }
+ropey = { workspace = true }
+regex = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }

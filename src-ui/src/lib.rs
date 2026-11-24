@@ -14,6 +14,7 @@
 mod boot;
 mod commands;
 #[cfg(feature = "demo")]
+mod debugger;
 mod demo;
 mod editor;
 mod markdown;
@@ -43,6 +44,8 @@ pub fn Root() -> impl IntoView {
     commands::register(app);
     editor::docs::Docs::provide(app);
     terminal::Terms::provide(app);
+    panels::testing::Tests::provide(app);
+    debugger::Debugger::provide(app);
     boot::start(app);
 
     view! {

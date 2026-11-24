@@ -43,7 +43,7 @@ pub fn emit<T: serde::Serialize>(event: &str, payload: &T) {
 pub async fn invoke(command: &str, args: Value) -> Result<Value> {
     // A little latency keeps loading states honest.
     crate::util::sleep(12).await;
-    backend::handle(command, &args)
-        .or_else(|| extra::handle(command, &args))
+    extra::handle(command, &args)
+        .or_else(|| backend::handle(command, &args))
         .unwrap_or_else(|| Err(Error::unsupported(format!("`{command}` is not part of the demo"))))
 }

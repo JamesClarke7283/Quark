@@ -1,18 +1,231 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-//! The demo backend's answers for source control history and diffs.
+//! The demo backend's answers for source control history and diffs, the
+//! test explorer and the outline.
 
+use leptos::prelude::set_timeout;
 use quark_protocol::{
-    Result,
+    Pos, Range, Result,
+    debug::{
+        DebugEvent, DebugEventEnvelope, DebugSessionInfo, DebugThread, EvalResult, OutputCategory, Scope, SessionState,
+        StackFrame, Variable,
+    },
+    events,
     git::{
         DiffHunk, DiffLine, DiffLineKind, FileDiff, GitBranch, GitChange, GitCommit, GitFileStatus, GitOutput,
     },
+    lang::{DocSymbol, SymbolKind},
+    testing::{TestEvent, TestNode, TestNodeKind, TestOutput, TestRunSummary, TestState},
 };
 use serde::Serialize;
 use serde_json::Value;
 
-use super::data;
+use super::{data, emit};
+
+fn later(ms: u64, run: impl FnOnce() + 'static) {
+    _ = set_timeout(run, std::time::Duration::from_millis(ms));
+}
+
+fn test(id: &str, label: &str, kind: TestNodeKind, file: Option<(&str, u32)>, children: Vec<TestNode>) -> TestNode {
+    TestNode {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        kind,
+        runner: "cargo".to_owned(),
+        path: file.map(|(path, _)| format!("{}/{path}", data::ROOT)),
+        range: file.map(|(_, line)| Range::point(Pos::new(line, 0))),
+        children,
+    }
+}
+
+fn test_tree() -> Vec<TestNode> {
+    use TestNodeKind::{File, Project, Suite, Test};
+    vec![
+        test(
+            "rust",
+            "hadron",
+            Project,
+            None,
+            vec![
+                test(
+                    "rust/main",
+                    "src/main.rs",
+                    File,
+                    Some(("src/main.rs", 0)),
+                    vec![test(
+                        "rust/main/tests",
+                        "tests",
+                        Suite,
+                        Some(("src/main.rs", 42)),
+                        vec![
+                            test("rust/main/tests/proton", "a_proton_has_charge_one", Test, Some(("src/main.rs", 46)), vec![]),
+                            test("rust/main/tests/neutron", "a_neutron_is_neutral", Test, Some(("src/main.rs", 51)), vec![]),
+                            test("rust/main/tests/census", "the_census_counts_flavours", Test, Some(("src/main.rs", 56)), vec![]),
+                        ],
+                    )],
+                ),
+                test(
+                    "rust/flavor",
+                    "src/flavor.rs",
+                    File,
+                    Some(("src/flavor.rs", 0)),
+                    vec![
+                        test("rust/flavor/charges", "charges_sum_to_thirds", Test, Some(("src/flavor.rs", 30)), vec![]),
+                        test("rust/flavor/masses", "masses_are_ordered", Test, Some(("src/flavor.rs", 36)), vec![]),
+                    ],
+                ),
+            ],
+        ),
+        test(
+            "py",
+            "scripts",
+            Project,
+            None,
+            vec![test(
+                "py/plot",
+                "scripts/test_plot.py",
+                File,
+                Some(("scripts/plot.py", 0)),
+                vec![
+                    test("py/plot/scale", "test_log_scale", Test, Some(("scripts/plot.py", 12)), vec![]),
+                    test("py/plot/labels", "test_axis_labels", Test, Some(("scripts/plot.py", 20)), vec![]),
+                ],
+            )],
+        ),
+    ]
+}
+
+/// Play a test run: each test starts, takes a moment and reports.
+fn play_tests(run_id: u32) {
+    let script: [(&str, TestState, u64, Option<&str>); 7] = [
+        ("rust/main/tests/proton", TestState::Passed, 3, None),
+        ("rust/main/tests/neutron", TestState::Passed, 2, None),
+        (
+            "rust/main/tests/census",
+            TestState::Failed,
+            5,
+            Some("assertion `left == right` failed\n  left: 2\n right: 3\nat src/main.rs:58:9"),
+        ),
+        ("rust/flavor/charges", TestState::Passed, 1, None),
+        ("rust/flavor/masses", TestState::Passed, 1, None),
+        ("py/plot/scale", TestState::Passed, 41, None),
+        ("py/plot/labels", TestState::Skipped, 0, None),
+    ];
+    for (index, (id, state, duration, message)) in script.into_iter().enumerate() {
+        let at = 250 + index as u64 * 260;
+        later(at, move || {
+            emit(events::TEST_EVENT, &TestEvent { run_id, test_id: id.to_owned(), state: TestState::Running, duration_ms: None, message: None });
+        });
+        later(at + 220, move || {
+            emit(
+                events::TEST_EVENT,
+                &TestEvent {
+                    run_id,
+                    test_id: id.to_owned(),
+                    state,
+                    duration_ms: Some(duration),
+                    message: message.map(|message| message.replace("\\n", "\n")),
+                },
+            );
+            let word = match state {
+                TestState::Passed => "ok",
+                TestState::Skipped => "ignored",
+                _ => "FAILED",
+            };
+            emit(events::TEST_OUTPUT, &TestOutput { run_id, text: format!("test {} ... {word}\n", id.rsplit('/').next().unwrap_or(id)) });
+        });
+    }
+    later(2300, move || {
+        emit(
+            events::TEST_RUN_FINISHED,
+            &TestRunSummary { run_id, passed: 5, failed: 1, skipped: 1, errored: 0, duration_ms: 1840, cancelled: false },
+        );
+    });
+}
+
+thread_local! {
+    /// The line the demo debuggee is paused on.
+    static DEBUG_LINE: std::cell::Cell<u32> = const { std::cell::Cell::new(21) };
+}
+
+fn debug_event(event: DebugEvent) {
+    emit(events::DEBUG_EVENT, &DebugEventEnvelope { session: 1, event });
+}
+
+fn frame(line: u32) -> StackFrame {
+    StackFrame {
+        id: 1,
+        name: "hadron::Hadron::charge_thirds".to_owned(),
+        path: Some(format!("{}/src/main.rs", data::ROOT)),
+        line,
+        col: 8,
+        subtle: false,
+    }
+}
+
+fn debug_stop(reason: &str, line: u32) {
+    DEBUG_LINE.with(|at| at.set(line));
+    debug_event(DebugEvent::Stopped {
+        reason: reason.to_owned(),
+        description: None,
+        thread: Some(1),
+        frame: Some(frame(line)),
+    });
+}
+
+fn variable(name: &str, value: &str, kind: &str, reference: i64) -> Variable {
+    Variable {
+        name: name.to_owned(),
+        value: value.to_owned(),
+        type_name: Some(kind.to_owned()),
+        variables_ref: reference,
+        evaluate_name: Some(name.to_owned()),
+    }
+}
+
+fn symbols() -> Vec<DocSymbol> {
+    let symbol = |name: &str, detail: &str, kind: SymbolKind, lines: (u32, u32), children: Vec<DocSymbol>| DocSymbol {
+        name: name.to_owned(),
+        detail: (!detail.is_empty()).then(|| detail.to_owned()),
+        kind,
+        range: Range::new(Pos::new(lines.0, 0), Pos::new(lines.1, 0)),
+        selection: Range::point(Pos::new(lines.0, 4)),
+        children,
+    };
+    vec![
+        symbol("flavor", "", SymbolKind::Module, (4, 4), vec![]),
+        symbol(
+            "Hadron",
+            "",
+            SymbolKind::Struct,
+            (10, 13),
+            vec![
+                symbol("name", "&'static str", SymbolKind::Field, (11, 11), vec![]),
+                symbol("quarks", "Vec<Flavor>", SymbolKind::Field, (12, 12), vec![]),
+            ],
+        ),
+        symbol(
+            "impl Hadron",
+            "",
+            SymbolKind::Object,
+            (15, 32),
+            vec![
+                symbol("proton", "fn() -> Self", SymbolKind::Function, (16, 18), vec![]),
+                symbol("charge_thirds", "fn(&self) -> i32", SymbolKind::Method, (21, 23), vec![]),
+                symbol("census", "fn(&self) -> HashMap<Flavor, usize>", SymbolKind::Method, (25, 31), vec![]),
+            ],
+        ),
+        symbol("main", "fn()", SymbolKind::Function, (34, 39), vec![]),
+        symbol(
+            "tests",
+            "",
+            SymbolKind::Module,
+            (42, 50),
+            vec![symbol("a_proton_has_charge_one", "fn()", SymbolKind::Function, (46, 49), vec![])],
+        ),
+    ]
+}
 
 fn ok<T: Serialize>(value: T) -> Option<Result<Value>> {
     Some(serde_json::to_value(value).map_err(|error| quark_protocol::Error::other(error.to_string())))
@@ -188,6 +401,104 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
         "git_commit" => ok(commits().remove(0)),
         "git_fetch" | "git_pull" | "git_push" => ok(GitOutput { ok: true, output: "Everything up-to-date".into() }),
         "git_checkout" | "git_create_branch" | "git_delete_branch" | "git_stash" | "git_stash_pop" | "git_init" => ok(()),
+        "tests_discover" => ok(test_tree()),
+        "tests_run" => {
+            play_tests(7);
+            ok(7u32)
+        }
+        "debug_start" => {
+            let info = DebugSessionInfo {
+                id: 1,
+                name: "hadron".to_owned(),
+                adapter: "gdb".to_owned(),
+                state: SessionState::Starting,
+            };
+            debug_event(DebugEvent::Started { info: info.clone() });
+            later(250, || {
+                debug_event(DebugEvent::Output {
+                    category: OutputCategory::Console,
+                    text: "   Compiling hadron v0.3.0 (/home/ada/hadron)\n    Finished `dev` profile in 0.42s\n".to_owned(),
+                });
+                debug_event(DebugEvent::Running { thread: None });
+            });
+            later(650, || {
+                debug_event(DebugEvent::Output { category: OutputCategory::Stdout, text: "Counting the quarks of a proton\n".to_owned() });
+                debug_stop("breakpoint", 22);
+            });
+            ok(info)
+        }
+        "debug_threads" => ok(vec![DebugThread { id: 1, name: "main".to_owned() }]),
+        "debug_stack" => {
+            let line = DEBUG_LINE.with(std::cell::Cell::get);
+            ok(vec![
+                frame(line),
+                StackFrame { id: 2, name: "hadron::main".to_owned(), path: Some(format!("{}/src/main.rs", data::ROOT)), line: 37, col: 4, subtle: false },
+                StackFrame { id: 3, name: "core::ops::function::FnOnce::call_once".to_owned(), path: None, line: 0, col: 0, subtle: true },
+                StackFrame { id: 4, name: "std::rt::lang_start".to_owned(), path: None, line: 0, col: 0, subtle: true },
+            ])
+        }
+        "debug_scopes" => ok(vec![
+            Scope { name: "Locals".to_owned(), variables_ref: 100, expensive: false },
+            Scope { name: "Statics".to_owned(), variables_ref: 200, expensive: false },
+            Scope { name: "Registers".to_owned(), variables_ref: 300, expensive: true },
+        ]),
+        "debug_variables" => ok(match args.get("variables_ref").and_then(Value::as_i64) {
+            Some(100) => vec![
+                variable("self", "Hadron { name: \"proton\", quarks: Vec(3) }", "&hadron::Hadron", 101),
+                variable("total", "3", "i32", 0),
+                variable("label", "\"proton\"", "&str", 0),
+            ],
+            Some(101) => vec![
+                variable("name", "\"proton\"", "&'static str", 0),
+                variable("quarks", "Vec(3)", "alloc::vec::Vec<hadron::flavor::Flavor>", 102),
+            ],
+            Some(102) => vec![
+                variable("[0]", "Up", "hadron::flavor::Flavor", 0),
+                variable("[1]", "Up", "hadron::flavor::Flavor", 0),
+                variable("[2]", "Down", "hadron::flavor::Flavor", 0),
+            ],
+            Some(200) => vec![variable("ELEMENTARY_CHARGE", "1.602176634e-19", "f64", 0)],
+            _ => Vec::new(),
+        }),
+        "debug_evaluate" => {
+            let expression = text(args, "expression");
+            ok(EvalResult {
+                result: match expression.as_str() {
+                    "self.quarks.len()" => "3".to_owned(),
+                    "total" => "3".to_owned(),
+                    other => format!("{} = 3", other.trim()),
+                },
+                type_name: Some("usize".to_owned()),
+                variables_ref: 0,
+            })
+        }
+        "debug_step_over" | "debug_step_into" | "debug_step_out" => {
+            debug_event(DebugEvent::Running { thread: Some(1) });
+            let next = DEBUG_LINE.with(std::cell::Cell::get) + 1;
+            later(160, move || debug_stop("step", next.min(23)));
+            ok(())
+        }
+        "debug_resume" => {
+            debug_event(DebugEvent::Running { thread: Some(1) });
+            later(500, || {
+                debug_event(DebugEvent::Output { category: OutputCategory::Stdout, text: "A proton has 3 quarks and charge 3/3\n".to_owned() });
+                debug_event(DebugEvent::Exited { code: Some(0) });
+                debug_event(DebugEvent::Ended);
+            });
+            ok(())
+        }
+        "debug_stop" => {
+            debug_event(DebugEvent::Ended);
+            ok(())
+        }
+        "debug_pause" | "debug_send_input" => ok(()),
+        "lang_document_symbols" => {
+            if text(args, "path").ends_with(".rs") {
+                ok(symbols())
+            } else {
+                ok(Vec::<DocSymbol>::new())
+            }
+        }
         _ => None,
     }
 }

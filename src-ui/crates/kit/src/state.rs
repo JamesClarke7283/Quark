@@ -775,7 +775,17 @@ impl App {
                     When::EditorOpen => editor_open,
                     When::Debugging => debugging,
                 })
-                .find(|command| self.chords_of_untracked(command).contains(chord))
+                .filter(|command| self.chords_of_untracked(command).contains(chord))
+                // The narrower the condition, the stronger the claim on
+                // the chord: F5 continues while debugging and starts
+                // otherwise. Among equals the first registered wins.
+                .rev()
+                .max_by_key(|command| match command.when {
+                    When::Debugging => 3,
+                    When::EditorFocus => 2,
+                    When::EditorOpen => 1,
+                    When::Always => 0,
+                })
                 .cloned()
         })
     }

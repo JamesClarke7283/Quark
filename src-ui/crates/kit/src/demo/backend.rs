@@ -167,6 +167,13 @@ fn task(id: &str, label: &str, kind: TaskKind, program: &str, args: &[&str]) -> 
         ..TaskSpec::default()
     };
     spec.detail = spec.command_line();
+    if kind == TaskKind::Run {
+        spec.debug = Some(Box::new(quark_protocol::debug::DebugSpec {
+            name: "hadron".to_owned(),
+            program: "hadron".to_owned(),
+            ..Default::default()
+        }));
+    }
     spec
 }
 

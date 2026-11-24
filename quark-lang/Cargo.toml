@@ -10,7 +10,28 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish = false
 
 [dependencies]
+quark-protocol = { workspace = true }
+quark-proc = { workspace = true, features = ["tokio"] }
+quark-analysis = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+parking_lot = { workspace = true }
+ropey = { workspace = true }
+url = { workspace = true }
+log = { workspace = true }
+# Message shapes of the Language Server Protocol (3.17).
+lsp-types = "0.97.0"
+# Line diffs, for formatting results that arrive as a whole new text.
+similar = { version = "3.2.1", default-features = false, features = ["std"] }
+# The glob dialect of `workspace/didChangeWatchedFiles` registrations.
+globset = { version = "0.4.22", default-features = false }
+# Strict (RFC 3986) encoding of file URIs, which `lsp-types` insists on.
+percent-encoding = "2.3.2"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = { workspace = true }

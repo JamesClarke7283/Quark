@@ -10,7 +10,83 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish = false
 
 [dependencies]
+quark-protocol = { workspace = true }
+quark-proc = { workspace = true, features = ["tokio"] }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+futures = { workspace = true }
+base64 = { workspace = true }
+regex = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+async-trait = { workspace = true }
+parking_lot = { workspace = true }
+tempfile = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+# The wire protocols. Both libraries are used for what they are; neither may
+# bring a TLS stack of its own choosing (see "TLS" below).
+async-openai = { version = "0.43.0", default-features = false, features = [
+    "rustls-no-provider",
+    "chat-completion",
+    "responses",
+    "model",
+    "byot",
+    "middleware",
+] }
+ollama-rs = { version = "0.3.6", default-features = false, features = ["stream", "headers"] }
+# `async-openai` hands every request to a tower service; ours keeps the status,
+# headers and body of failed responses so that errors can be explained.
+tower = { version = "0.5.3", default-features = false }
+# The type `async-openai` wants API keys wrapped in.
+secrecy = "0.10.3"
+
+# TLS: rustls with the `ring` provider and nothing else. Quark is cross-compiled
+# to Windows ARM64, Android and iOS, so OpenSSL, native-tls and aws-lc (CMake,
+# NASM) must stay out of the tree. That is why `reqwest` is declared here with
+# `rustls-no-provider` instead of inheriting the workspace definition, whose
+# `rustls` feature selects aws-lc in reqwest 0.13.
+reqwest = { version = "0.13.5", default-features = false, features = [
+    "json",
+    "stream",
+    "gzip",
+    "form",
+    "rustls-no-provider",
+] }
+# `ollama-rs` still builds on reqwest 0.12; this gives its client the same TLS
+# configuration and timeouts as everything else.
+reqwest012 = { package = "reqwest", version = "0.12.28", default-features = false, features = [
+    "json",
+    "stream",
+    "gzip",
+    "rustls-tls-manual-roots-no-provider",
+] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1.0.12"
+# Verifies ID tokens (RS256), hashes PKCE verifiers and supplies randomness.
+ring = "0.17.14"
+
+# Workspace tools: gitignore-aware walking, globs, ripgrep's searcher, diffs.
+ignore = "0.4.35"
+globset = "0.4.22"
+grep-matcher = "0.1.10"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+similar = "3.2.1"
+
+# The operating system's trust store, so that corporate and self-signed
+# certificate authorities work. Android needs a JNI hand-shake for it that a
+# library cannot perform, so it uses the bundled web-PKI roots alone.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls-platform-verifier = "0.7.1"
+
+[dev-dependencies]
+# Mints the throw-away RSA key that signs ID tokens for the mock issuer.
+rsa = "0.10.0"
+rand = "0.10.4"

@@ -10,7 +10,26 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish = false
 
 [dependencies]
+quark-protocol = { workspace = true }
+quark-proc = { workspace = true, features = ["tokio"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+parking_lot = { workspace = true }
+log = { workspace = true }
+url = { workspace = true }
+dirs = { workspace = true }
+# The inspector bridge only ever talks to `ws://127.0.0.1`, so no TLS backend.
+tokio-tungstenite = "0.30.0"
+
+[target.'cfg(unix)'.dependencies]
+# Pseudo-terminal for the debuggee's standard streams (see `pty.rs`), and
+# signals for stopping process trees (see `process.rs`).
+rustix = { version = "1.1.6", features = ["pty", "termios", "fs", "process"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

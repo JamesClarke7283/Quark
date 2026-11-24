@@ -3,7 +3,7 @@
 
 //! The debugger: forwards to `quark-debug`.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use quark_protocol::{
     Result,
@@ -13,26 +13,32 @@ use quark_protocol::{
     },
 };
 
+use quark_run::RunContext;
+
 use super::App;
-use crate::state::AppState;
 
 /// The workspace's Python interpreter, when it is a single program (and not
-/// a launcher such as `uv run`), for finding debugpy.
-fn python(state: &AppState) -> Option<PathBuf> {
-    let ctx = state.run_context(None).ok()?;
-    let (program, args) = quark_run::python_command(&ctx)?;
+/// a launcher such as `uv run`), for finding debugpy. Looks at the file
+/// system: call it from a blocking thread.
+fn python(ctx: Option<RunContext>) -> Option<PathBuf> {
+    let (program, args) = quark_run::python_command(&ctx?)?;
     args.is_empty().then(|| PathBuf::from(program))
 }
 
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn debug_adapters(state: App<'_>) -> Vec<DebugAdapterInfo> {
-    state.debug.adapters(python(&state).as_deref())
+/// Every debugger Quark knows, and whether it is installed. Asking each
+/// tool for its version takes a moment, so this runs off the async threads.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn debug_adapters(state: App<'_>) -> Result<Vec<DebugAdapterInfo>> {
+    let debug = Arc::clone(&state.debug);
+    let ctx = state.run_context(None).ok();
+    super::blocking(move || Ok(debug.adapters(python(ctx).as_deref()))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn debug_start(state: App<'_>, spec: DebugSpec) -> Result<DebugSessionInfo> {
     let root = state.root_opt();
-    let python = python(&state);
+    let ctx = state.run_context(None).ok();
+    let python = super::blocking(move || Ok(python(ctx))).await?;
     state.debug.start(spec, root, python).await
 }
 

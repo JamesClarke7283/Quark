@@ -28,8 +28,9 @@ The first tagged release.
   run markers beside `main` functions and tests; `.quark/tasks.toml` for
   custom build, run, test and debug tasks.
 - A debugger for Rust and other native programs (gdb, lldb-dap, CodeLLDB),
-  Python (debugpy) and JavaScript/TypeScript (Node.js and Bun): breakpoints,
-  stepping, call stack, variables, watches and a debug console.
+  Python (debugpy) and JavaScript/TypeScript (Node.js and Bun): breakpoints
+  with conditions and log messages, stepping, call stack, variables, watches
+  and a debug console. Settings lists the debuggers that are installed.
 - A test explorer for `cargo test`, pytest, unittest, `bun test`,
   `node --test`, Vitest and Jest.
 - Source control: status, staging, discarding, commits, branches, fetch, pull,
@@ -56,4 +57,6 @@ The first tagged release.
   against Bun itself.
 - JavaScript and TypeScript are formatted in one fixed style (two spaces,
   double quotes, semicolons); project formatter settings are not read yet.
+- Programs started by the program being debugged are not debugged themselves.
+  On Windows, a native program being debugged cannot read input.
 - The installers are not signed.

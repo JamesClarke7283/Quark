@@ -876,7 +876,7 @@ pub fn DebugConsolePanel() -> impl IntoView {
                             <EmptyState
                                 icon="terminal"
                                 title="Debug console"
-                                hint="The output of the program you debug appears here. While it is paused, type an expression to evaluate it."
+                                hint="The output of the program you debug appears here. While it is paused, type an expression to evaluate it; with gdb or lldb, a line that starts with a backtick is a debugger command."
                             />
                         }
                     }

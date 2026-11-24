@@ -888,6 +888,53 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
             });
             ok(info)
         }
+        "debug_adapters" => {
+            let adapter = |id: &str, name: &str, languages: &str, available: bool, detail: &str| serde_json::json!({ "id": id, "name": name, "languages": languages, "available": available, "detail": detail });
+            ok(vec![
+                adapter(
+                    "gdb",
+                    "GDB",
+                    "Rust, C, C++",
+                    true,
+                    "/usr/bin/rust-gdb (GDB 18.1)",
+                ),
+                adapter(
+                    "lldb-dap",
+                    "LLDB",
+                    "Rust, C, C++",
+                    false,
+                    "Install LLVM's lldb-dap, for example with your package manager.",
+                ),
+                adapter(
+                    "codelldb",
+                    "CodeLLDB",
+                    "Rust, C, C++",
+                    false,
+                    "Install the CodeLLDB extension, or put codelldb on your PATH.",
+                ),
+                adapter(
+                    "debugpy",
+                    "debugpy",
+                    "Python",
+                    true,
+                    "/home/ada/hadron/.venv/bin/python (debugpy 1.8.22)",
+                ),
+                adapter(
+                    "node",
+                    "Node.js",
+                    "JavaScript, TypeScript",
+                    true,
+                    "/usr/bin/node (v26.1.0)",
+                ),
+                adapter(
+                    "bun",
+                    "Bun",
+                    "JavaScript, TypeScript",
+                    false,
+                    "Install Bun from bun.sh.",
+                ),
+            ])
+        }
         "debug_threads" => ok(vec![DebugThread {
             id: 1,
             name: "main".to_owned(),

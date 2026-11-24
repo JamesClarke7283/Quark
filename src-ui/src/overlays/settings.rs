@@ -589,6 +589,10 @@ fn Languages() -> impl IntoView {
             app.servers.set(servers);
         }
     });
+    let debuggers = RwSignal::new(None::<Vec<quark_protocol::debug::DebugAdapterInfo>>);
+    spawn(async move {
+        debuggers.set(Some(api::debug_adapters().await.unwrap_or_default()));
+    });
     let restart = move |id: String| {
         spawn(async move {
             match api::lang_restart_server(&id).await {
@@ -655,6 +659,35 @@ fn Languages() -> impl IntoView {
                     })
                     .collect_view()
                     .into_any()
+            }}
+        </Group>
+        <Group title="Debuggers">
+            {move || match debuggers.get() {
+                None => view! { <p class="py-4 text-sm text-on-surface-variant">"Looking for debuggers\u{2026}"</p> }.into_any(),
+                Some(found) if found.is_empty() => {
+                    view! { <p class="py-4 text-sm text-on-surface-variant">"Debugging is not available on this device."</p> }.into_any()
+                }
+                Some(found) => found
+                    .into_iter()
+                    .map(|debugger| {
+                        let (label, tone) = if debugger.available {
+                            ("Installed", "bg-success-container text-on-success-container")
+                        } else {
+                            ("Not installed", "bg-surface-container-highest text-on-surface-variant")
+                        };
+                        view! {
+                            <div class="py-3">
+                                <p class="flex items-center gap-2 text-sm font-[620]">
+                                    <span class="truncate">{debugger.name.clone()}</span>
+                                    <span class=format!("rounded-full px-2 py-0.5 text-2xs font-[640] {tone}")>{label}</span>
+                                    <span class="text-2xs font-normal text-on-surface-variant">{debugger.languages.clone()}</span>
+                                </p>
+                                <p class="selectable mt-0.5 text-xs text-on-surface-variant [overflow-wrap:anywhere]">{debugger.detail.clone()}</p>
+                            </div>
+                        }
+                    })
+                    .collect_view()
+                    .into_any(),
             }}
         </Group>
         <Group title="Rust">

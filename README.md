@@ -89,16 +89,19 @@ Quark itself needs only your platform's webview:
 - **macOS**: nothing.
 
 Everything else is optional. Quark looks for these tools when it needs them
-and, when one is missing, says what to install:
+and, when one is missing, says what to install. **Settings → Languages** lists
+the language servers and debuggers it found, and how to get the ones that are
+missing:
 
 | Tool                         | Used for                                  | How to get it                                           |
 | ---------------------------- | ----------------------------------------- | ------------------------------------------------------- |
 | `git`                        | Network operations (fetch, pull, push), commits, stashes | Your package manager, or [git-scm.com] |
 | `rust-analyzer`, `cargo`     | Rust intelligence, building, running, tests | `rustup component add rust-analyzer`                  |
-| `gdb` 14 or newer, `lldb-dap` or CodeLLDB | Debugging Rust and other native programs | Your package manager; CodeLLDB comes with its VS Code extension |
+| `gdb` 14 or newer (built with Python), `lldb-dap` (`lldb-vscode` in older LLVM) or CodeLLDB | Debugging Rust and other native programs | Your package manager; CodeLLDB is found on the `PATH` or in its VS Code extension. With gdb, `rust-gdb` from the Rust toolchain is used when present, for readable Rust values |
 | `python3`                    | Running and testing Python                | Your package manager, or [uv]                           |
 | `debugpy`                    | Debugging Python                          | `pip install debugpy` in the project's environment      |
-| `node` and/or `bun`          | Running, testing and debugging JavaScript and TypeScript | [nodejs.org], [bun.sh]                   |
+| `node` and/or `bun`          | Running, testing and debugging JavaScript and TypeScript. Node.js runs TypeScript from version 22.18; `.jsx` and `.tsx` files are debugged with Bun | [nodejs.org], [bun.sh] |
+| `pgrep` (Linux, macOS)       | Ending everything a debugged program started when a debug session stops | Part of procps, which most systems have |
 | A Python language server     | Type-aware Python features beyond the built-in analysis | `uv tool install ty`, or `npm install -g pyright` |
 | A TypeScript language server | Type-aware TypeScript features beyond the built-in analysis | `npm install -g typescript-language-server typescript` |
 | [Ollama]                     | Running models for the assistant on your machine | [ollama.com]                                     |

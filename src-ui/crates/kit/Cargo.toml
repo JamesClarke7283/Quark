@@ -26,6 +26,7 @@ serde_json = { workspace = true }
 serde-wasm-bindgen = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
+base64 = { workspace = true }
 js-sys = { workspace = true }
 web-sys = { workspace = true }
 futures = { workspace = true }

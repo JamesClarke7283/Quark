@@ -22,6 +22,12 @@ demo = ["quark-ui-kit/demo"]
 quark-protocol = { workspace = true }
 quark-theme = { workspace = true }
 quark-ui-kit = { workspace = true }
+quark-syntax = { workspace = true }
+quark-editor = { workspace = true }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+vt100 = "0.18.1"
+base64 = { workspace = true }
+unicode-width = { workspace = true }
 leptos = { workspace = true }
 console_error_panic_hook = "0.1.7"
 console_log = "1.1.0"

@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+//! The open documents: one editing model per file, shared by every view of
+//! that file, kept in step with the backend's mirror of it.
+
+use std::collections::HashMap;
+
+use leptos::prelude::*;
+use quark_editor::{EditOptions, Editor, detect_indentation};
+use quark_protocol::{
+    ErrorKind, Language,
+    fs::{Eol, FileKind},
+    git::LineChange,
+    lang::{DocChange, DocOpen},
+};
+use quark_syntax::Highlighter;
+use quark_ui_kit::{prelude::*, state::ActiveDocument, util::sleep};
+
+/// What a file tab shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Load {
+    Loading,
+    /// The text is in the model.
+    Text,
+    Image,
+    /// Not text and not an image: why, in a sentence.
+    Unsupported(String),
+    Failed(String),
+}
+
+/// The editing state of one file.
+pub struct Doc {
+    pub path: String,
+    pub editor: Editor,
+    pub highlighter: Highlighter,
+    pub language: Language,
+    pub eol: Eol,
+    pub encoding: String,
+    pub bom: bool,
+    pub options: EditOptions,
+    /// Scroll position, remembered while the tab is in the background.
+    pub scroll: (f64, f64),
+    /// Lines that differ from the committed version, for the gutter.
+    pub changes: Vec<LineChange>,
+}
+
+/// A handle to a document: the model plus the signals views listen to.
+#[derive(Clone, Copy)]
+pub struct DocHandle {
+    pub model: StoredValue<Option<Doc>, LocalStorage>,
+    pub load: RwSignal<Load>,
+    /// Bumped after anything changed: text, selections, decorations.
+    pub rev: RwSignal<u64>,
+    /// Bumped after the text changed.
+    pub text_rev: RwSignal<u64>,
+}
+
+impl DocHandle {
+    /// Run `f` on the model, if the text is loaded.
+    pub fn with<R>(&self, f: impl FnOnce(&Doc) -> R) -> Option<R> {
+        self.model.with_value(|doc| doc.as_ref().map(f))
+    }
+
+    /// Mutate the model without recording changes (selections, scroll …).
+    pub fn update<R>(&self, f: impl FnOnce(&mut Doc) -> R) -> Option<R> {
+        let mut result = None;
+        self.model.update_value(|doc| result = doc.as_mut().map(f));
+        result
+    }
+
+    pub fn touch(&self) {
+        self.rev.update(|rev| *rev += 1);
+    }
+}
+
+/// Every open document, by path.
+#[derive(Clone, Copy)]
+pub struct Docs {
+    app: App,
+    map: StoredValue<HashMap<String, DocHandle>, LocalStorage>,
+}
+
+pub fn use_docs() -> Docs {
+    expect_context::<Docs>()
+}
+
+fn edit_options(app: App, text: &str) -> EditOptions {
+    app.settings.with_untracked(|settings| {
+        let editor = &settings.editor;
+        let detected = if editor.detect_indentation { detect_indentation(text) } else { None };
+        let (insert_spaces, tab_size) = detected.unwrap_or((editor.insert_spaces, editor.tab_size));
+        EditOptions {
+            tab_size: tab_size.clamp(1, 16),
+            insert_spaces,
+            auto_close_brackets: editor.auto_close_brackets,
+            auto_indent: editor.auto_indent,
+            trim_auto_whitespace: true,
+        }
+    })
+}
+
+impl Docs {
+    /// Create the store, provide it, and connect it to the shared state.
+    pub fn provide(app: App) -> Docs {
+        let docs = Docs { app, map: StoredValue::new_local(HashMap::new()) };
+        provide_context(docs);
+
+        app.install_hooks(|hooks| {
+            hooks.active_document = Callback::new(move |()| docs.active_document());
+            hooks.save_all = Callback::new(move |()| docs.save_all());
+            hooks.save = Callback::new(move |(path, done): (String, Callback<bool>)| docs.save(path, Some(done)));
+        });
+
+        // Documents whose tabs are gone are closed.
+        Effect::new(move |_| {
+            let open: Vec<String> =
+                app.tabs.with(|tabs| tabs.iter().filter_map(|tab| tab.path().map(str::to_owned)).collect());
+            let stale: Vec<String> =
+                docs.map.with_value(|map| map.keys().filter(|path| !open.contains(path)).cloned().collect());
+            for path in stale {
+                docs.close(&path);
+            }
+        });
+
+        // Files changed on disk: reload the ones without unsaved changes.
+        Effect::new(move |_| {
+            let changed = app.fs_changed.get();
+            for path in changed {
+                if let Some(handle) = docs.get(&path) {
+                    if handle.load.get_untracked() == Load::Text {
+                        docs.reload_from_disk(&path, handle);
+                    }
+                }
+            }
+        });
+
+        // Editing options follow the settings.
+        Effect::new(move |_| {
+            let (close, indent) =
+                app.settings.with(|settings| (settings.editor.auto_close_brackets, settings.editor.auto_indent));
+            docs.map.with_value(|map| {
+                for handle in map.values() {
+                    handle.update(|doc| {
+                        doc.options.auto_close_brackets = close;
+                        doc.options.auto_indent = indent;
+                        doc.editor.set_options(doc.options.clone());
+                    });
+                }
+            });
+        });
+        docs
+    }
+
+    pub fn get(&self, path: &str) -> Option<DocHandle> {
+        self.map.with_value(|map| map.get(path).copied())
+    }
+
+    /// The handle for `path`, loading the file on first use.
+    pub fn open(&self, path: &str) -> DocHandle {
+        if let Some(handle) = self.get(path) {
+            return handle;
+        }
+        let handle = DocHandle {
+            model: StoredValue::new_local(None),
+            load: RwSignal::new(Load::Loading),
+            rev: RwSignal::new(0),
+            text_rev: RwSignal::new(0),
+        };
+        self.map.update_value(|map| {
+            map.insert(path.to_owned(), handle);
+        });
+        let app = self.app;
+        let path = path.to_owned();
+        spawn(async move {
+            match api::fs_read_text(&path).await {
+                Ok(file) => {
+                    let language = Language::from_path(&path);
+                    let options = edit_options(app, &file.text);
+                    let editor = Editor::new(&file.text, quark_syntax::config(language), options.clone());
+                    let open = DocOpen { path: path.clone(), language, version: editor.version(), text: editor.text() };
+                    handle.model.set_value(Some(Doc {
+                        path: path.clone(),
+                        editor,
+                        highlighter: Highlighter::new(language),
+                        language,
+                        eol: file.eol,
+                        encoding: file.encoding,
+                        bom: file.bom,
+                        options,
+                        scroll: (0.0, 0.0),
+                        changes: Vec::new(),
+                    }));
+                    handle.load.set(Load::Text);
+                    handle.touch();
+                    if let Err(error) = api::lang_did_open(&open).await {
+                        log::debug!("lang_did_open({path}): {error}");
+                    }
+                    refresh_changes(app, handle, path);
+                }
+                Err(error) if error.kind == ErrorKind::NotText => match api::fs_stat(&path).await {
+                    Ok(meta) if meta.kind == FileKind::Image => handle.load.set(Load::Image),
+                    _ => handle.load.set(Load::Unsupported(error.message)),
+                },
+                Err(error) => handle.load.set(Load::Failed(error.message)),
+            }
+        });
+        handle
+    }
+
+    fn close(&self, path: &str) {
+        let removed = self.map.try_update_value(|map| map.remove(path)).flatten();
+        if let Some(handle) = removed {
+            if handle.load.get_untracked() == Load::Text {
+                let path = path.to_owned();
+                spawn(async move {
+                    _ = api::lang_did_close(&path).await;
+                });
+            }
+        }
+    }
+
+    /// Record changes the model reported: re-highlight, tell the backend,
+    /// update the tab's dirty mark.
+    pub fn changed(&self, handle: DocHandle, changes: Vec<DocChange>) {
+        if changes.is_empty() {
+            handle.touch();
+            return;
+        }
+        let app = self.app;
+        let sync = handle.update(|doc| {
+            for change in &changes {
+                let first = change.range.start.line as usize;
+                let old_lines = (change.range.end.line - change.range.start.line) as usize + 1;
+                let new_lines = change.text.matches('\n').count() + 1;
+                doc.highlighter.edit(first, old_lines, new_lines);
+            }
+            (doc.path.clone(), doc.editor.version(), doc.editor.is_dirty())
+        });
+        let Some((path, version, dirty)) = sync else { return };
+        let tab = app.tabs.with_untracked(|tabs| {
+            tabs.iter().find(|tab| matches!(&tab.kind, TabKind::File { path: open } if *open == path)).map(|tab| tab.id)
+        });
+        if let Some(tab) = tab {
+            app.set_dirty(tab, dirty);
+        }
+        handle.text_rev.update(|rev| *rev += 1);
+        handle.touch();
+        let change_path = path.clone();
+        spawn(async move {
+            if let Err(error) = api::lang_did_change(&change_path, version, &changes).await {
+                log::debug!("lang_did_change({change_path}): {error}");
+            }
+        });
+        // Gutter markers and auto-save follow a moment after typing stops.
+        let stamp = handle.text_rev.get_untracked();
+        let docs = *self;
+        spawn(async move {
+            sleep(350).await;
+            if handle.text_rev.get_untracked() != stamp {
+                return;
+            }
+            refresh_changes(app, handle, path.clone());
+            let (mode, delay) =
+                app.settings.with_untracked(|settings| (settings.editor.auto_save, settings.editor.auto_save_delay_ms));
+            if mode == quark_protocol::settings::AutoSave::AfterDelay {
+                sleep(delay.saturating_sub(350)).await;
+                if handle.text_rev.get_untracked() == stamp {
+                    docs.save(path, None);
+                }
+            }
+        });
+    }
+
+    /// Save one document. `done` is told whether it worked.
+    pub fn save(&self, path: String, done: Option<Callback<bool>>) {
+        let app = self.app;
+        let docs = *self;
+        let Some(handle) = self.get(&path) else {
+            if let Some(done) = done {
+                done.run(true);
+            }
+            return;
+        };
+        spawn(async move {
+            let (format, trim, final_newline) = app.settings.with_untracked(|settings| {
+                (settings.editor.format_on_save, settings.files.trim_trailing_whitespace, settings.files.insert_final_newline)
+            });
+            if format {
+                let options = handle.with(|doc| (doc.options.tab_size, doc.options.insert_spaces));
+                if let Some((tab_size, insert_spaces)) = options {
+                    if let Ok(edits) = api::lang_format(&path, u32::from(tab_size), insert_spaces).await {
+                        if !edits.is_empty() {
+                            let changes = handle.update(|doc| doc.editor.apply_edits(&edits)).unwrap_or_default();
+                            docs.changed(handle, changes);
+                        }
+                    }
+                }
+            }
+            if trim {
+                let changes = handle
+                    .update(|doc| doc.editor.exec(quark_editor::Command::TrimTrailingWhitespace))
+                    .unwrap_or_default();
+                docs.changed(handle, changes);
+            }
+            let snapshot = handle.update(|doc| {
+                let mut text = doc.editor.text();
+                if final_newline && !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                (text, doc.eol, doc.encoding.clone(), doc.bom, doc.editor.version())
+            });
+            let Some((text, eol, encoding, bom, version)) = snapshot else {
+                if let Some(done) = done {
+                    done.run(false);
+                }
+                return;
+            };
+            match api::fs_write_text(&path, &text, eol, &encoding, bom).await {
+                Ok(_) => {
+                    // Only clean if nothing was typed while saving.
+                    let clean = handle
+                        .update(|doc| {
+                            if doc.editor.version() == version {
+                                doc.editor.mark_saved();
+                            }
+                            !doc.editor.is_dirty()
+                        })
+                        .unwrap_or(true);
+                    let tab = app.tabs.with_untracked(|tabs| {
+                        tabs.iter().find(|tab| matches!(&tab.kind, TabKind::File { path: open } if *open == path)).map(|tab| tab.id)
+                    });
+                    if let Some(tab) = tab {
+                        app.set_dirty(tab, !clean);
+                    }
+                    handle.touch();
+                    _ = api::lang_did_save(&path, Some(&text)).await;
+                    refresh_changes(app, handle, path.clone());
+                    app.refresh_git();
+                    if let Some(done) = done {
+                        done.run(true);
+                    }
+                }
+                Err(error) => {
+                    app.error(&format!("Could not save {}", quark_ui_kit::util::file_name(&path)), &error);
+                    if let Some(done) = done {
+                        done.run(false);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Save every document with unsaved changes.
+    pub fn save_all(&self) {
+        let dirty: Vec<String> = self.map.with_value(|map| {
+            map.iter()
+                .filter(|(_, handle)| handle.with(|doc| doc.editor.is_dirty()).unwrap_or(false))
+                .map(|(path, _)| path.clone())
+                .collect()
+        });
+        for path in dirty {
+            self.save(path, None);
+        }
+    }
+
+    fn reload_from_disk(&self, path: &str, handle: DocHandle) {
+        let app = self.app;
+        let docs = *self;
+        let path = path.to_owned();
+        spawn(async move {
+            let Ok(file) = api::fs_read_text(&path).await else { return };
+            let current = handle.with(|doc| (doc.editor.text(), doc.editor.is_dirty()));
+            let Some((text, dirty)) = current else { return };
+            if text == file.text {
+                return;
+            }
+            if dirty {
+                let name = quark_ui_kit::util::file_name(&path).to_owned();
+                app.toast(
+                    Toast::warning(format!("{name} changed on disk while it has unsaved changes here."))
+                        .action("Load from disk", move || {
+                            let path = path.clone();
+                            spawn(async move {
+                                if let Ok(file) = api::fs_read_text(&path).await {
+                                    let changes = handle
+                                        .update(|doc| {
+                                            let changes = doc.editor.set_text(&file.text);
+                                            doc.editor.mark_saved();
+                                            changes
+                                        })
+                                        .unwrap_or_default();
+                                    docs.changed(handle, changes);
+                                }
+                            });
+                        }),
+                );
+                return;
+            }
+            let changes = handle
+                .update(|doc| {
+                    let changes = doc.editor.set_text(&file.text);
+                    doc.editor.mark_saved();
+                    doc.eol = file.eol;
+                    changes
+                })
+                .unwrap_or_default();
+            docs.changed(handle, changes);
+        });
+    }
+
+    /// The focused document and its selection, for other parts of the
+    /// interface (the assistant's attachments, for instance).
+    fn active_document(&self) -> Option<ActiveDocument> {
+        let path = self.app.active_path_untracked()?;
+        let handle = self.get(&path)?;
+        handle.with(|doc| {
+            let primary = doc.editor.primary();
+            let selection = (!primary.is_empty()).then(|| (primary.range(), doc.editor.slice(primary.range())));
+            ActiveDocument { path: doc.path.clone(), text: doc.editor.text(), selection }
+        })
+    }
+}
+
+/// Ask how the buffer differs from the committed file, for the gutter.
+fn refresh_changes(app: App, handle: DocHandle, path: String) {
+    if !app.settings.with_untracked(|settings| settings.git.gutter) || !app.git.with_untracked(|git| git.is_repo) {
+        return;
+    }
+    let Some(text) = handle.with(|doc| doc.editor.text()) else { return };
+    spawn(async move {
+        if let Ok(changes) = api::git_line_changes(&path, &text).await {
+            let changed = handle.update(|doc| {
+                let changed = doc.changes != changes;
+                doc.changes = changes;
+                changed
+            });
+            if changed == Some(true) {
+                handle.touch();
+            }
+        }
+    });
+}

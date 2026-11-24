@@ -15,6 +15,8 @@ use serde_json::Value;
 mod backend;
 mod data;
 
+pub use data::ROOT;
+
 type Handler = Rc<dyn Fn(&Value)>;
 
 thread_local! {

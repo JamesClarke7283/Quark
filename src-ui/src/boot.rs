@@ -60,6 +60,8 @@ pub fn start(app: App) {
                 app.open_tab(TabKind::Welcome, false);
             }
         }
+        #[cfg(feature = "demo")]
+        crate::demo::apply(app);
     });
 }
 

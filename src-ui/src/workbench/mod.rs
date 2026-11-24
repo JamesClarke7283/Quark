@@ -4,7 +4,6 @@
 //! The editor island: tabs, the run controls, and whatever the active tab
 //! shows.
 
-mod file;
 mod run;
 pub mod tabs;
 mod welcome;
@@ -36,7 +35,7 @@ pub fn EditorArea() -> impl IntoView {
                 {move || match active.get() {
                     None => view! { <welcome::Welcome /> }.into_any(),
                     Some((_, TabKind::Welcome)) => view! { <welcome::Welcome /> }.into_any(),
-                    Some((id, TabKind::File { path })) => view! { <file::FileView tab=id path=path /> }.into_any(),
+                    Some((_, TabKind::File { path })) => view! { <crate::editor::FileView path=path /> }.into_any(),
                     Some((_, TabKind::Diff { path, .. })) => {
                         view! { <EmptyState icon="difference" title="Changes" hint=path /> }.into_any()
                     }

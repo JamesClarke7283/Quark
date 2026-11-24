@@ -13,6 +13,10 @@
 
 mod boot;
 mod commands;
+#[cfg(feature = "demo")]
+mod demo;
+mod editor;
+mod markdown;
 mod overlays;
 mod panels;
 mod shell;
@@ -36,6 +40,7 @@ pub fn Root() -> impl IntoView {
     Effect::new(move |_| app.settings.with(|settings| theme::apply_editor(&settings.editor)));
 
     commands::register(app);
+    editor::docs::Docs::provide(app);
     boot::start(app);
 
     view! {

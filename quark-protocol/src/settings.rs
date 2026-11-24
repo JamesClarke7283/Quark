@@ -66,6 +66,37 @@ impl Contrast {
     }
 }
 
+/// How strongly the accent colours the interface. These are the scheme
+/// variants of Material's dynamic colour system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorStyle {
+    /// Saturated accents on clearly tinted surfaces.
+    #[default]
+    Vibrant,
+    /// Calm, muted accents on faintly tinted surfaces.
+    Tonal,
+    /// Playful: secondary and tertiary colours move away from the accent.
+    Expressive,
+    /// Nearly grey; the accent only touches controls.
+    Neutral,
+}
+
+impl ColorStyle {
+    pub const ALL: [ColorStyle; 4] =
+        [ColorStyle::Vibrant, ColorStyle::Tonal, ColorStyle::Expressive, ColorStyle::Neutral];
+
+    /// Name shown in the settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorStyle::Vibrant => "Vibrant",
+            ColorStyle::Tonal => "Tonal",
+            ColorStyle::Expressive => "Expressive",
+            ColorStyle::Neutral => "Neutral",
+        }
+    }
+}
+
 /// The default accent: "Strange", the violet quarks wear on the Standard
 /// Model chart.
 pub const DEFAULT_ACCENT: &str = "#6750F0";
@@ -76,6 +107,7 @@ pub struct ThemeSettings {
     pub mode: ThemeMode,
     /// Seed colour of the Material colour scheme, `#RRGGBB`.
     pub accent: String,
+    pub style: ColorStyle,
     pub contrast: Contrast,
     /// Interface zoom factor.
     pub zoom: f32,
@@ -91,6 +123,7 @@ impl Default for ThemeSettings {
         Self {
             mode: ThemeMode::System,
             accent: DEFAULT_ACCENT.to_owned(),
+            style: ColorStyle::default(),
             contrast: Contrast::Standard,
             zoom: 1.0,
             ui_font: String::new(),

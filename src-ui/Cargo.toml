@@ -13,23 +13,26 @@ repository.workspace = true
 homepage.workspace = true
 publish = false
 
+[features]
+# Replace the Tauri backend with an in-browser mock so the interface can be
+# developed and reviewed with `trunk serve --features demo`.
+demo = ["quark-ui-kit/demo"]
+
 [dependencies]
 quark-protocol = { workspace = true }
-leptos = { version = "0.9.0-rc1", features = ["csr"] }
+quark-theme = { workspace = true }
+quark-ui-kit = { workspace = true }
+leptos = { workspace = true }
 console_error_panic_hook = "0.1.7"
 console_log = "1.1.0"
 log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde-wasm-bindgen = "0.6.5"
-wasm-bindgen = "0.2.130"
-wasm-bindgen-futures = "0.4.80"
-js-sys = "0.3.107"
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true }
 futures = { workspace = true }
-
-[dependencies.web-sys]
-version = "0.3.107"
-features = ["Window", "Document", "Element", "HtmlElement"]
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3.80"

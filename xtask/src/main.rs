@@ -7,6 +7,7 @@ mod android_signing;
 mod build;
 mod icons;
 mod presets;
+mod theme;
 
 use std::{env, path::Path, process::Command};
 
@@ -22,7 +23,9 @@ Commands:
   icons                             Regenerate the Material Symbols subset font
                                     from src-ui/assets/icons.txt
   import-presets <path>             Regenerate the AI provider presets from an
-                                    opencode checkout or models snapshot";
+                                    opencode checkout or models snapshot
+  theme                             Regenerate src-ui/styles/tokens.css, the
+                                    default colour tokens";
 
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -34,6 +37,7 @@ fn main() -> Result<()> {
         (Some("android-signing"), Some("configure"), None) => android_signing::configure(root),
         (Some("icons"), None, None) => icons::generate(root),
         (Some("import-presets"), Some(source), None) => presets::import(root, Path::new(source)),
+        (Some("theme"), None, None) => theme::generate(root),
         _ => bail!("{USAGE}"),
     }
 }

@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+//! Opening and closing folders, and remembering what was open in them.
+
+use std::collections::BTreeSet;
+
+use leptos::prelude::*;
+use quark_protocol::{
+    Pos, Range,
+    settings::{TabState, WorkspaceSession},
+};
+use quark_ui_kit::{prelude::*, state::Diagnostics, util};
+
+/// State of the workspace that only the workbench needs.
+#[derive(Clone, Copy)]
+pub struct Session {
+    /// Directories expanded in the explorer.
+    pub expanded: RwSignal<BTreeSet<String>>,
+    /// Set while a session is being restored, so that restoring does not
+    /// trigger a save of the half-restored state.
+    restoring: RwSignal<bool>,
+}
+
+impl Session {
+    pub fn provide() -> Session {
+        let session = Session { expanded: RwSignal::new(BTreeSet::new()), restoring: RwSignal::new(false) };
+        provide_context(session);
+        session
+    }
+}
+
+pub fn use_session() -> Session {
+    expect_context::<Session>()
+}
+
+/// Let the user pick a folder and open it.
+pub fn pick_and_open(app: App) {
+    spawn(async move {
+        match api::dialog_pick_folder().await {
+            Ok(Some(path)) => open(app, path, false).await,
+            Ok(None) => {}
+            Err(error) => app.error("Could not show the folder picker", &error),
+        }
+    });
+}
+
+/// Open a folder as the workspace. `quiet` is for start-up: a folder that
+/// no longer exists then just leads to the start page.
+pub async fn open(app: App, path: String, quiet: bool) {
+    let info = match api::workspace_open(&path).await {
+        Ok(info) => info,
+        Err(error) => {
+            if quiet {
+                log::warn!("Could not reopen {path}: {error}");
+            } else {
+                app.error("Could not open the folder", &error);
+            }
+            if app.tabs.with_untracked(Vec::is_empty) {
+                app.open_tab(TabKind::Welcome, false);
+            }
+            return;
+        }
+    };
+    let session = use_session_untracked();
+
+    // Start from a clean slate.
+    app.tabs.set(Vec::new());
+    app.active_tab.set(None);
+    app.cursor.set(None);
+    app.diagnostics.set(Diagnostics::default());
+    app.breakpoints.set(Default::default());
+    app.selected_run.set(None);
+    app.selected_build.set(None);
+    _ = api::window_set_title(&format!("{} — Quark", info.name)).await;
+    let root = info.root.clone();
+    app.workspace.set(Some(info));
+
+    if let Some(session) = session {
+        session.restoring.set(true);
+        session.expanded.set(BTreeSet::new());
+    }
+    match api::session_load().await {
+        Ok(stored) => restore(app, session, &root, stored),
+        Err(error) => log::warn!("Could not load the workspace session: {error}"),
+    }
+    if app.tabs.with_untracked(Vec::is_empty) {
+        app.open_tab(TabKind::Welcome, false);
+    }
+    if let Some(session) = session {
+        session.restoring.set(false);
+    }
+
+    app.refresh_git();
+    app.refresh_run_targets();
+    if let Ok(recent) = api::workspace_recent().await {
+        app.recent.set(recent);
+    }
+    if let Ok(reports) = api::lang_diagnostics().await {
+        app.diagnostics.update(|store| store.replace_all(reports));
+    }
+    if let Ok(servers) = api::lang_servers().await {
+        app.servers.set(servers);
+    }
+}
+
+fn use_session_untracked() -> Option<Session> {
+    use_context::<Session>()
+}
+
+fn restore(app: App, session: Option<Session>, root: &str, stored: WorkspaceSession) {
+    if let Some(session) = session {
+        session.expanded.set(stored.expanded.into_iter().filter(|path| util::is_within(root, path)).collect());
+    }
+    app.breakpoints.set(stored.breakpoints);
+    app.selected_run.set(stored.last_run);
+    app.selected_build.set(stored.last_build);
+    let mut ids = Vec::new();
+    for tab in &stored.tabs {
+        let id = app.open_tab(TabKind::File { path: tab.path.clone() }, false);
+        app.tabs.update(|tabs| {
+            if let Some(open) = tabs.iter_mut().find(|open| open.id == id) {
+                open.pinned = tab.pinned;
+            }
+        });
+        ids.push((id, tab));
+    }
+    let active = stored.active.and_then(|index| ids.get(index)).or(ids.last());
+    if let Some((id, tab)) = active {
+        app.active_tab.set(Some(*id));
+        let nonce = app.next_id();
+        app.reveal.set(Some(quark_ui_kit::state::Reveal {
+            path: tab.path.clone(),
+            range: Range::point(tab.cursor),
+            focus: true,
+            nonce,
+        }));
+    }
+}
+
+/// Close the folder and return to the start page.
+pub fn close(app: App) {
+    spawn(async move {
+        save_now(app).await;
+        if let Err(error) = api::workspace_close().await {
+            app.error("Could not close the folder", &error);
+            return;
+        }
+        app.workspace.set(None);
+        app.tabs.set(Vec::new());
+        app.active_tab.set(None);
+        app.cursor.set(None);
+        app.diagnostics.set(Diagnostics::default());
+        app.git.set(Default::default());
+        app.run_targets.set(Default::default());
+        app.open_tab(TabKind::Welcome, false);
+        _ = api::window_set_title("Quark").await;
+    });
+}
+
+fn snapshot(app: App, session: Session) -> WorkspaceSession {
+    let active = app.active_tab.get();
+    let cursor = app.cursor.get();
+    let mut active_index = None;
+    let tabs: Vec<TabState> = app.tabs.with(|tabs| {
+        tabs.iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::File { path } if !tab.preview => Some((tab, path)),
+                _ => None,
+            })
+            .enumerate()
+            .map(|(index, (tab, path))| {
+                if Some(tab.id) == active {
+                    active_index = Some(index);
+                }
+                let position = cursor
+                    .as_ref()
+                    .filter(|cursor| cursor.path == *path)
+                    .map(|cursor| Pos::new(cursor.line, cursor.col))
+                    .unwrap_or_default();
+                TabState { path: path.clone(), cursor: position, scroll_top: 0.0, preview: false, pinned: tab.pinned }
+            })
+            .collect()
+    });
+    WorkspaceSession {
+        tabs,
+        active: active_index,
+        expanded: session.expanded.get().into_iter().collect(),
+        breakpoints: app.breakpoints.get(),
+        last_run: app.selected_run.get(),
+        last_build: app.selected_build.get(),
+        browser_url: None,
+    }
+}
+
+async fn save_now(app: App) {
+    let Some(session) = use_session_untracked() else { return };
+    if app.workspace.with_untracked(Option::is_none) {
+        return;
+    }
+    let stored = untrack(|| snapshot(app, session));
+    if let Err(error) = api::session_save(&stored).await {
+        log::warn!("Could not save the workspace session: {error}");
+    }
+}
+
+/// Save the session a moment after anything in it changes.
+pub fn autosave(app: App, session: Session) {
+    let pending = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        // Track everything the snapshot reads.
+        let stored = snapshot(app, session);
+        if app.workspace.with(Option::is_none) || session.restoring.get() {
+            return;
+        }
+        let ticket = pending.get_value().wrapping_add(1);
+        pending.set_value(ticket);
+        _ = set_timeout(
+            move || {
+                if pending.get_value() != ticket {
+                    return;
+                }
+                spawn(async move {
+                    if let Err(error) = api::session_save(&stored).await {
+                        log::warn!("Could not save the workspace session: {error}");
+                    }
+                });
+            },
+            std::time::Duration::from_millis(900),
+        );
+    });
+}

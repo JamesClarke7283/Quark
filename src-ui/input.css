@@ -1,5 +1,26 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com> */
+
+/*
+ * The stylesheet of the Quark interface.
+ *
+ * Tailwind CSS v4 builds it: Trunk runs the standalone `tailwindcss` program
+ * on this file, no Node.js involved. Class names are collected from the Rust
+ * sources below.
+ *
+ * Colours are never written here as literals. They are design tokens
+ * (`--color-primary`, `--color-pane` …) generated from the user's accent by
+ * the `quark-theme` crate; `styles/tokens.css` holds the defaults.
+ */
+
 @import "tailwindcss";
 
-/* Tailwind v4 scans these for class names (replaces tailwind.config.js `content`). */
-@source "./*.html";
+@source "./index.html";
 @source "./src/**/*.rs";
+
+@import "./styles/tokens.css";
+@import "./styles/theme.css";
+@import "./styles/base.css";
+@import "./styles/components.css";
+@import "./styles/code.css";
+@import "./styles/prose.css";

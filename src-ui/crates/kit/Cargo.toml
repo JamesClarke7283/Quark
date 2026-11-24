@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+[package]
+name = "quark-ui-kit"
+description = "Foundations of the Quark interface: the backend bridge, shared state and Material components."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Replace the Tauri backend with an in-browser mock (see `src/demo`).
+demo = []
+
+[dependencies]
+quark-protocol = { workspace = true }
+quark-theme = { workspace = true }
+leptos = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde-wasm-bindgen = { workspace = true }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true }
+futures = { workspace = true }

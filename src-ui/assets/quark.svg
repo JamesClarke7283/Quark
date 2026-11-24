@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Quark logo.
+  SPDX-License-Identifier: GPL-3.0-or-later
+  Copyright (C) 2026 James David Clarke
+
+  A letter Q drawn as a storage ring with a particle track leaving it. Inside
+  are three quarks carrying the three colour charges, which is what every
+  proton and neutron is made of.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">Quark</title>
+  <defs>
+    <radialGradient id="field" cx="42%" cy="36%" r="85%">
+      <stop offset="0" stop-color="#34207a"/>
+      <stop offset="0.55" stop-color="#1e1250"/>
+      <stop offset="1" stop-color="#120a33"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="96" y1="84" x2="424" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f1ecff"/>
+      <stop offset="1" stop-color="#b3a2ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="118" fill="url(#field)"/>
+  <g fill="none" stroke="url(#ring)" stroke-width="36" stroke-linecap="round">
+    <circle cx="252" cy="244" r="146"/>
+    <path d="M316 308 416 408"/>
+  </g>
+  <circle cx="246.0" cy="183.0" r="27" fill="#ff6b81"/>
+  <circle cx="200.1" cy="262.5" r="27" fill="#3fdca0"/>
+  <circle cx="291.9" cy="262.5" r="27" fill="#5c9dff"/>
+</svg>

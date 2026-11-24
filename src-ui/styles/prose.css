@@ -1,0 +1,211 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com> */
+
+/*
+ * Rendered Markdown: the preview, hover documentation and assistant
+ * messages. `.prose` is the reading size, `.prose-compact` the size used
+ * inside panels and popups.
+ */
+
+@layer components {
+  .prose {
+    color: var(--color-on-surface);
+    font-size: var(--text-base);
+    line-height: 1.65;
+    font-weight: 430;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: auto;
+  }
+  .prose > :first-child {
+    margin-top: 0;
+  }
+  .prose > :last-child {
+    margin-bottom: 0;
+  }
+  .prose :where(p, ul, ol, pre, table, blockquote, figure, details) {
+    margin: 0.85em 0;
+  }
+  .prose :where(h1, h2, h3, h4, h5, h6) {
+    margin: 1.6em 0 0.5em;
+    color: var(--color-on-surface);
+    font-weight: 720;
+    line-height: 1.25;
+    font-variation-settings: "MONO" 0, "CASL" 0.6, "CRSV" 0.5;
+    text-wrap: balance;
+  }
+  .prose h1 {
+    font-size: 2em;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    font-variation-settings: "MONO" 0, "CASL" 1, "CRSV" 0.5;
+  }
+  .prose h2 {
+    font-size: 1.45em;
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--color-hairline);
+  }
+  .prose h3 {
+    font-size: 1.2em;
+  }
+  .prose h4 {
+    font-size: 1.05em;
+  }
+  .prose :where(h5, h6) {
+    font-size: 0.95em;
+    color: var(--color-on-surface-variant);
+  }
+  .prose a {
+    color: var(--color-primary);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--color-primary) 40%, transparent);
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .prose a:hover {
+    text-decoration-color: var(--color-primary);
+  }
+  .prose strong {
+    font-weight: 700;
+  }
+  .prose :where(ul, ol) {
+    padding-left: 1.5em;
+  }
+  .prose ul {
+    list-style: disc;
+  }
+  .prose ul ul {
+    list-style: circle;
+  }
+  .prose ol {
+    list-style: decimal;
+  }
+  .prose li {
+    margin: 0.2em 0;
+  }
+  .prose li::marker {
+    color: var(--color-primary);
+  }
+  .prose li > :where(p) {
+    margin: 0.3em 0;
+  }
+  .prose :where(ul, ol) :where(ul, ol) {
+    margin: 0.2em 0;
+  }
+  .prose li:has(> input[type="checkbox"]) {
+    list-style: none;
+    margin-left: -1.4em;
+  }
+  .prose input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 1em;
+    height: 1em;
+    margin-right: 0.45em;
+    border-radius: 0.28em;
+    box-shadow: inset 0 0 0 2px var(--color-outline);
+    vertical-align: -0.12em;
+  }
+  .prose input[type="checkbox"]:checked {
+    background: var(--color-primary);
+    box-shadow: none;
+    -webkit-mask: none;
+  }
+  .prose blockquote {
+    padding: 0.1em 1em;
+    border-left: 3px solid var(--color-primary);
+    border-radius: 0 0.75rem 0.75rem 0;
+    background: color-mix(in oklab, var(--color-primary) 6%, transparent);
+    color: var(--color-on-surface-variant);
+  }
+  .prose hr {
+    margin: 1.6em 0;
+    border: 0;
+    height: 1px;
+    background: var(--color-outline-variant);
+  }
+  .prose :where(code, kbd, samp) {
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1, "CASL" 0, "CRSV" 0.5;
+    font-size: 0.9em;
+  }
+  .prose :not(pre) > code {
+    padding: 0.12em 0.36em;
+    border-radius: 0.4em;
+    background: color-mix(in oklab, var(--color-on-surface) 8%, transparent);
+  }
+  .prose pre {
+    position: relative;
+    overflow-x: auto;
+    padding: 0.8em 1em;
+    border-radius: 0.875rem;
+    background: var(--color-surface-container);
+    line-height: 1.55;
+    tab-size: 4;
+  }
+  .prose pre > code {
+    font-size: 0.875em;
+    white-space: pre;
+  }
+  .prose table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  .prose :where(th, td) {
+    padding: 0.4em 0.8em;
+    border-bottom: 1px solid var(--color-hairline);
+    text-align: left;
+  }
+  .prose th {
+    font-weight: 680;
+    color: var(--color-on-surface-variant);
+    border-bottom-color: var(--color-outline-variant);
+  }
+  .prose img {
+    display: inline-block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 0.75rem;
+  }
+  .prose del {
+    color: var(--color-on-surface-variant);
+  }
+  .prose sup {
+    font-size: 0.75em;
+  }
+  .prose details {
+    padding: 0.5em 0.9em;
+    border-radius: 0.75rem;
+    background: var(--color-surface-container);
+  }
+  .prose summary {
+    font-weight: 620;
+  }
+
+  .prose-compact {
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+  .prose-compact :where(p, ul, ol, pre, table, blockquote) {
+    margin: 0.55em 0;
+  }
+  .prose-compact :where(h1, h2, h3, h4, h5, h6) {
+    margin: 1em 0 0.35em;
+    font-size: 1.05em;
+    font-variation-settings: "MONO" 0, "CASL" 0.3, "CRSV" 0.5;
+    letter-spacing: 0;
+    border: 0;
+    padding: 0;
+  }
+  .prose-compact h1 {
+    font-size: 1.2em;
+  }
+  .prose-compact pre {
+    padding: 0.6em 0.75em;
+    border-radius: 0.625rem;
+  }
+}

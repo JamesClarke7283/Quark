@@ -1,0 +1,972 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+//! The state every part of the interface shares, and the actions on it.
+//!
+//! [`App`] is a bundle of signals handed around by context. It holds only
+//! plain data from `quark-protocol`; the feature crates keep their own
+//! detailed state (text buffers, terminal screens, chat transcripts) and
+//! plug into the shared one through commands and hooks.
+
+use std::collections::BTreeMap;
+
+use leptos::prelude::*;
+use quark_protocol::{
+    Error, Range, Severity,
+    debug::{DebugSessionId, DebugSessionInfo, SessionState, SourceBreakpoint, StackFrame},
+    fs::{AppInfo, Eol, RecentWorkspace, WorkspaceInfo},
+    git::{DiffTarget, GitStatus},
+    lang::{Diagnostic, FileDiagnostics, ServerStatus},
+    settings::{DockSide, Layout, PanelId, Settings},
+    task::{RunTargets, TaskRun, TaskSpec},
+};
+
+use crate::{
+    api,
+    keys::Chord,
+    ui::{dialog::DialogState, menu::MenuState, toast::Toast},
+    util::{file_name, spawn},
+};
+
+// ---------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------
+
+/// Identifies an editor tab for as long as it is open.
+pub type TabId = u32;
+
+/// What an editor tab shows.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TabKind {
+    /// The start page.
+    Welcome,
+    /// A file: text editor, image viewer or a notice for binary files.
+    File { path: String },
+    /// Working-tree or index changes of a file.
+    Diff { path: String, target: DiffTarget },
+    /// What a commit did to a file.
+    CommitDiff { commit: String, short_id: String, rel_path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub id: TabId,
+    pub kind: TabKind,
+    /// A preview tab is replaced by the next file opened with a single click.
+    pub preview: bool,
+    pub pinned: bool,
+    /// Has unsaved changes.
+    pub dirty: bool,
+}
+
+impl Tab {
+    /// The file this tab is about, if any.
+    pub fn path(&self) -> Option<&str> {
+        match &self.kind {
+            TabKind::File { path } | TabKind::Diff { path, .. } => Some(path),
+            TabKind::Welcome | TabKind::CommitDiff { .. } => None,
+        }
+    }
+
+    /// The label on the tab.
+    pub fn title(&self) -> String {
+        match &self.kind {
+            TabKind::Welcome => "Welcome".to_owned(),
+            TabKind::File { path } => file_name(path).to_owned(),
+            TabKind::Diff { path, target } => {
+                let which = match target {
+                    DiffTarget::Staged => "staged",
+                    DiffTarget::Unstaged => "changes",
+                    DiffTarget::Head => "since last commit",
+                };
+                format!("{} ({which})", file_name(path))
+            }
+            TabKind::CommitDiff { short_id, rel_path, .. } => format!("{} ({short_id})", file_name(rel_path)),
+        }
+    }
+}
+
+/// A request to show part of a file, consumed by the editor once the file's
+/// tab is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reveal {
+    pub path: String,
+    pub range: Range,
+    /// Take keyboard focus as well.
+    pub focus: bool,
+    /// Distinguishes repeated requests for the same place.
+    pub nonce: u32,
+}
+
+/// What the status bar shows about the focused editor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CursorInfo {
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+    /// Number of selected characters (0 when nothing is selected).
+    pub selected: u32,
+    pub cursors: u32,
+    pub language: String,
+    pub eol: Eol,
+    pub encoding: String,
+    pub insert_spaces: bool,
+    pub tab_size: u8,
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics
+// ---------------------------------------------------------------------------
+
+/// Every problem the backend has reported, by file and producer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Diagnostics {
+    files: BTreeMap<String, Vec<FileDiagnostics>>,
+}
+
+impl Diagnostics {
+    /// Replace what one producer says about one file.
+    pub fn update(&mut self, report: FileDiagnostics) {
+        let path = report.path.clone();
+        let entry = self.files.entry(path.clone()).or_default();
+        entry.retain(|existing| existing.producer != report.producer);
+        if !report.diagnostics.is_empty() {
+            entry.push(report);
+        }
+        if entry.is_empty() {
+            self.files.remove(&path);
+        }
+    }
+
+    pub fn replace_all(&mut self, reports: Vec<FileDiagnostics>) {
+        self.files.clear();
+        for report in reports {
+            self.update(report);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.files.clear();
+    }
+
+    /// The problems of one file, all producers merged, in document order.
+    pub fn of(&self, path: &str) -> Vec<Diagnostic> {
+        let mut all: Vec<Diagnostic> =
+            self.files.get(path).into_iter().flatten().flat_map(|report| report.diagnostics.iter().cloned()).collect();
+        all.sort_by(|a, b| (a.range.start, a.severity as u8).cmp(&(b.range.start, b.severity as u8)));
+        all.dedup_by(|a, b| a.range == b.range && a.message == b.message);
+        all
+    }
+
+    /// Files that have problems, with them, sorted by path.
+    pub fn files(&self) -> Vec<(String, Vec<Diagnostic>)> {
+        self.files.keys().map(|path| (path.clone(), self.of(path))).filter(|(_, list)| !list.is_empty()).collect()
+    }
+
+    /// `(errors, warnings)` in one file.
+    pub fn counts_of(&self, path: &str) -> (usize, usize) {
+        count(self.files.get(path).into_iter().flatten())
+    }
+
+    /// `(errors, warnings)` in the whole workspace.
+    pub fn counts(&self) -> (usize, usize) {
+        count(self.files.values().flatten())
+    }
+
+    /// The worst severity at or below a directory or file path, for the
+    /// explorer's decorations.
+    pub fn worst_within(&self, path: &str) -> Option<Severity> {
+        let mut worst: Option<Severity> = None;
+        for (file, reports) in &self.files {
+            if !crate::util::is_within(path, file) {
+                continue;
+            }
+            for diagnostic in reports.iter().flat_map(|report| &report.diagnostics) {
+                match diagnostic.severity {
+                    Severity::Error => return Some(Severity::Error),
+                    Severity::Warning => worst = Some(Severity::Warning),
+                    _ => {}
+                }
+            }
+        }
+        worst
+    }
+}
+
+fn count<'a>(reports: impl Iterator<Item = &'a FileDiagnostics>) -> (usize, usize) {
+    let mut errors = 0;
+    let mut warnings = 0;
+    for diagnostic in reports.flat_map(|report| &report.diagnostics) {
+        match diagnostic.severity {
+            Severity::Error => errors += 1,
+            Severity::Warning => warnings += 1,
+            _ => {}
+        }
+    }
+    (errors, warnings)
+}
+
+// ---------------------------------------------------------------------------
+// Debugging
+// ---------------------------------------------------------------------------
+
+/// The debugger as the whole interface needs to know it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DebugState {
+    pub sessions: Vec<DebugSessionInfo>,
+    /// The session the toolbar and panels act on.
+    pub active: Option<DebugSessionId>,
+    /// Where the active session is stopped.
+    pub stopped: Option<StoppedAt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoppedAt {
+    pub session: DebugSessionId,
+    pub thread: Option<i64>,
+    pub reason: String,
+    pub description: Option<String>,
+    /// The frame selected in the call stack; the editor marks its line.
+    pub frame: Option<StackFrame>,
+}
+
+impl DebugState {
+    pub fn active_session(&self) -> Option<&DebugSessionInfo> {
+        let id = self.active?;
+        self.sessions.iter().find(|session| session.id == id)
+    }
+
+    /// Whether a debug session is alive.
+    pub fn is_active(&self) -> bool {
+        self.active_session().is_some_and(|session| session.state != SessionState::Ended)
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.active_session().is_some_and(|session| session.state == SessionState::Stopped)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Overlays, commands, drag state
+// ---------------------------------------------------------------------------
+
+/// The modal surface currently open above the workbench.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Overlay {
+    #[default]
+    None,
+    /// The command palette and its modes.
+    Palette(PaletteMode),
+    Settings(SettingsSection),
+    About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PaletteMode {
+    /// Go to file.
+    Files,
+    /// Run a command (`>`).
+    Commands,
+    /// Go to a symbol in the workspace (`#`).
+    Symbols,
+    /// Go to a symbol in the file (`@`).
+    Outline,
+    /// Go to a line (`:`).
+    Line,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SettingsSection {
+    #[default]
+    Appearance,
+    Editor,
+    Terminal,
+    Files,
+    Languages,
+    SourceControl,
+    Assistant,
+    Providers,
+    Keyboard,
+}
+
+/// Where a command may be triggered from the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum When {
+    /// Anywhere.
+    #[default]
+    Always,
+    /// Only while a code editor has focus.
+    EditorFocus,
+    /// Only while a file tab is active.
+    EditorOpen,
+    /// Only while a debug session is alive.
+    Debugging,
+}
+
+/// Something the user can do: shown in the command palette, bound to a key,
+/// run from menus.
+#[derive(Clone)]
+pub struct Command {
+    /// Stable identifier, also the key in the settings' keymap: `file.save`.
+    pub id: &'static str,
+    /// Sentence-case title for the palette: "Save file".
+    pub title: &'static str,
+    /// Group shown before the title in the palette: "File".
+    pub category: &'static str,
+    pub icon: &'static str,
+    /// Default key chord(s) in keymap notation, separated by `|`; empty for none.
+    pub keys: &'static str,
+    pub when: When,
+    /// Hidden from the palette (still bindable).
+    pub hidden: bool,
+    pub run: Callback<()>,
+}
+
+impl Command {
+    pub fn new(id: &'static str, category: &'static str, title: &'static str, run: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            id,
+            title,
+            category,
+            icon: "",
+            keys: "",
+            when: When::Always,
+            hidden: false,
+            run: Callback::new(move |()| run()),
+        }
+    }
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = icon;
+        self
+    }
+    pub fn keys(mut self, keys: &'static str) -> Self {
+        self.keys = keys;
+        self
+    }
+    pub fn when(mut self, when: When) -> Self {
+        self.when = when;
+        self
+    }
+    pub fn hidden(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+}
+
+/// A panel being dragged to another dock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelDrag {
+    pub panel: PanelId,
+    /// Pointer position in viewport pixels.
+    pub x: f64,
+    pub y: f64,
+    /// The dock and index it would land in if released now.
+    pub target: Option<(DockSide, usize)>,
+}
+
+/// What the editor crate tells the rest of the interface about the focused
+/// document on request.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ActiveDocument {
+    pub path: String,
+    pub text: String,
+    /// The primary selection, when it is not empty.
+    pub selection: Option<(Range, String)>,
+}
+
+/// Functions the feature crates install so that shared code can reach them.
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    /// The focused document and selection (installed by the editor).
+    pub active_document: Callback<(), Option<ActiveDocument>>,
+    /// Save every modified document (installed by the editor).
+    pub save_all: Callback<(), ()>,
+    /// Save the document at this path, then report whether it worked
+    /// (installed by the editor).
+    pub save: Callback<(String, Callback<bool>), ()>,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            active_document: Callback::new(|()| None),
+            save_all: Callback::new(|()| ()),
+            save: Callback::new(|(_, done): (String, Callback<bool>)| done.run(true)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App
+// ---------------------------------------------------------------------------
+
+/// The shared state. Cheap to copy; get it with [`use_app`].
+#[derive(Clone, Copy)]
+pub struct App {
+    pub info: RwSignal<AppInfo>,
+    pub settings: RwSignal<Settings>,
+    /// Whether the system asks for a dark appearance.
+    pub system_dark: RwSignal<bool>,
+    pub workspace: RwSignal<Option<WorkspaceInfo>>,
+    pub recent: RwSignal<Vec<RecentWorkspace>>,
+    pub layout: RwSignal<Layout>,
+
+    pub tabs: RwSignal<Vec<Tab>>,
+    pub active_tab: RwSignal<Option<TabId>>,
+    pub reveal: RwSignal<Option<Reveal>>,
+    pub cursor: RwSignal<Option<CursorInfo>>,
+
+    pub git: RwSignal<GitStatus>,
+    pub diagnostics: RwSignal<Diagnostics>,
+    pub servers: RwSignal<Vec<ServerStatus>>,
+
+    pub run_targets: RwSignal<RunTargets>,
+    /// Tasks that are running now.
+    pub tasks: RwSignal<Vec<TaskRun>>,
+    /// The run target the Run button uses (its `TaskSpec::id`).
+    pub selected_run: RwSignal<Option<String>>,
+    pub selected_build: RwSignal<Option<String>>,
+    pub breakpoints: RwSignal<BTreeMap<String, Vec<SourceBreakpoint>>>,
+    pub debug: RwSignal<DebugState>,
+
+    /// Paths reported changed on disk, most recent batch.
+    pub fs_changed: RwSignal<Vec<String>>,
+
+    pub overlay: RwSignal<Overlay>,
+    pub toasts: RwSignal<Vec<Toast>>,
+    pub menu: RwSignal<Option<MenuState>>,
+    pub dialog: RwSignal<Option<DialogState>>,
+    pub panel_drag: RwSignal<Option<PanelDrag>>,
+    /// Which part of the interface has keyboard focus, for `When`.
+    pub editor_focused: RwSignal<bool>,
+
+    commands: RwSignal<Vec<Command>>,
+    hooks: RwSignal<Hooks>,
+    next_id: StoredValue<u32>,
+}
+
+/// The shared state of the running application.
+pub fn use_app() -> App {
+    expect_context::<App>()
+}
+
+impl App {
+    /// Create the state with defaults and provide it to the component tree.
+    pub fn provide() -> App {
+        let app = App {
+            info: RwSignal::new(AppInfo {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                os: String::new(),
+                arch: String::new(),
+                home_dir: String::new(),
+                desktop: true,
+                startup_path: None,
+            }),
+            settings: RwSignal::new(Settings::default()),
+            system_dark: RwSignal::new(crate::theme::system_prefers_dark()),
+            workspace: RwSignal::new(None),
+            recent: RwSignal::new(Vec::new()),
+            layout: RwSignal::new(Layout::default()),
+            tabs: RwSignal::new(Vec::new()),
+            active_tab: RwSignal::new(None),
+            reveal: RwSignal::new(None),
+            cursor: RwSignal::new(None),
+            git: RwSignal::new(GitStatus::default()),
+            diagnostics: RwSignal::new(Diagnostics::default()),
+            servers: RwSignal::new(Vec::new()),
+            run_targets: RwSignal::new(RunTargets::default()),
+            tasks: RwSignal::new(Vec::new()),
+            selected_run: RwSignal::new(None),
+            selected_build: RwSignal::new(None),
+            breakpoints: RwSignal::new(BTreeMap::new()),
+            debug: RwSignal::new(DebugState::default()),
+            fs_changed: RwSignal::new(Vec::new()),
+            overlay: RwSignal::new(Overlay::None),
+            toasts: RwSignal::new(Vec::new()),
+            menu: RwSignal::new(None),
+            dialog: RwSignal::new(None),
+            panel_drag: RwSignal::new(None),
+            editor_focused: RwSignal::new(false),
+            commands: RwSignal::new(Vec::new()),
+            hooks: RwSignal::new(Hooks::default()),
+            next_id: StoredValue::new(1),
+        };
+        provide_context(app);
+        app
+    }
+
+    /// A number unique within this run of the application.
+    pub fn next_id(&self) -> u32 {
+        let id = self.next_id.get_value();
+        self.next_id.set_value(id.wrapping_add(1).max(1));
+        id
+    }
+
+    // ---- Hooks -------------------------------------------------------------
+
+    pub fn hooks(&self) -> Hooks {
+        self.hooks.get_untracked()
+    }
+
+    pub fn install_hooks(&self, update: impl FnOnce(&mut Hooks)) {
+        self.hooks.update(update);
+    }
+
+    // ---- Settings ----------------------------------------------------------
+
+    /// Change the settings and store them.
+    pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) {
+        self.settings.update(change);
+        self.save_settings();
+    }
+
+    /// Write the current settings (including the panel layout) to disk.
+    pub fn save_settings(&self) {
+        let mut settings = self.settings.get_untracked();
+        settings.layout = self.layout.get_untracked();
+        spawn(async move {
+            if let Err(error) = api::settings_save(&settings).await {
+                log::error!("Could not save the settings: {error}");
+            }
+        });
+    }
+
+    // ---- Layout ------------------------------------------------------------
+
+    /// Change the panel layout and remember it.
+    pub fn update_layout(&self, change: impl FnOnce(&mut Layout)) {
+        self.layout.update(|layout| {
+            change(layout);
+            layout.sanitize();
+        });
+        self.save_settings();
+    }
+
+    /// Show a panel, opening its dock if needed.
+    pub fn reveal_panel(&self, panel: PanelId) {
+        let already = self.layout.with_untracked(|layout| {
+            layout.side_of(panel).is_some_and(|side| {
+                let dock = layout.dock(side);
+                dock.visible && dock.active == Some(panel)
+            })
+        });
+        if !already {
+            self.update_layout(|layout| layout.reveal(panel));
+        }
+    }
+
+    /// Show a panel, or hide its dock when it is already showing.
+    pub fn toggle_panel(&self, panel: PanelId) {
+        self.update_layout(|layout| {
+            let side = layout.side_of(panel);
+            match side {
+                Some(side) if layout.dock(side).visible && layout.dock(side).active == Some(panel) => {
+                    layout.dock_mut(side).visible = false;
+                }
+                _ => layout.reveal(panel),
+            }
+        });
+    }
+
+    pub fn toggle_dock(&self, side: DockSide) {
+        self.update_layout(|layout| {
+            let dock = layout.dock_mut(side);
+            if !dock.panels.is_empty() {
+                dock.visible = !dock.visible;
+            }
+        });
+    }
+
+    pub fn reset_layout(&self) {
+        self.update_layout(|layout| *layout = Layout::default());
+    }
+
+    /// Whether a panel is showing right now.
+    pub fn panel_visible(&self, panel: PanelId) -> bool {
+        self.layout.with(|layout| {
+            layout.side_of(panel).is_some_and(|side| {
+                let dock = layout.dock(side);
+                dock.visible && dock.active == Some(panel)
+            })
+        })
+    }
+
+    // ---- Tabs --------------------------------------------------------------
+
+    pub fn active(&self) -> Option<Tab> {
+        let id = self.active_tab.get()?;
+        self.tabs.with(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
+    }
+
+    pub fn active_untracked(&self) -> Option<Tab> {
+        let id = self.active_tab.get_untracked()?;
+        self.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.id == id).cloned())
+    }
+
+    /// The path of the file in the active tab.
+    pub fn active_path(&self) -> Option<String> {
+        self.active().and_then(|tab| match tab.kind {
+            TabKind::File { path } => Some(path),
+            _ => None,
+        })
+    }
+
+    pub fn active_path_untracked(&self) -> Option<String> {
+        self.active_untracked().and_then(|tab| match tab.kind {
+            TabKind::File { path } => Some(path),
+            _ => None,
+        })
+    }
+
+    /// Open (or switch to) a tab. A `preview` tab reuses the existing
+    /// preview tab; opening the same thing again keeps it permanently.
+    pub fn open_tab(&self, kind: TabKind, preview: bool) -> TabId {
+        let existing = self.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
+        if let Some(id) = existing {
+            if !preview {
+                self.tabs.update(|tabs| {
+                    if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+                        tab.preview = false;
+                    }
+                });
+            }
+            self.active_tab.set(Some(id));
+            return id;
+        }
+        let id = self.next_id();
+        let active = self.active_tab.get_untracked();
+        self.tabs.update(|tabs| {
+            let tab = Tab { id, kind, preview, pinned: false, dirty: false };
+            let reusable = tabs.iter().position(|tab| tab.preview && !tab.dirty && !tab.pinned);
+            match reusable {
+                Some(index) if preview => tabs[index] = tab,
+                _ => {
+                    // New tabs open next to the active one.
+                    let at = active
+                        .and_then(|active| tabs.iter().position(|tab| tab.id == active))
+                        .map_or(tabs.len(), |index| index + 1);
+                    tabs.insert(at, tab);
+                }
+            }
+        });
+        self.active_tab.set(Some(id));
+        id
+    }
+
+    /// Open a file, optionally selecting a range in it.
+    pub fn open_file(&self, path: impl Into<String>, range: Option<Range>) {
+        self.open_file_with(path, range, false, true);
+    }
+
+    pub fn open_file_with(&self, path: impl Into<String>, range: Option<Range>, preview: bool, focus: bool) {
+        let path = path.into();
+        self.open_tab(TabKind::File { path: path.clone() }, preview);
+        if range.is_some() || focus {
+            let nonce = self.next_id();
+            self.reveal.set(Some(Reveal { path, range: range.unwrap_or_default(), focus, nonce }));
+        }
+    }
+
+    /// Close a tab without asking (the caller has dealt with unsaved changes).
+    pub fn close_tab(&self, id: TabId) {
+        let mut next_active = self.active_tab.get_untracked();
+        self.tabs.update(|tabs| {
+            let Some(index) = tabs.iter().position(|tab| tab.id == id) else { return };
+            tabs.remove(index);
+            if next_active == Some(id) {
+                next_active = tabs.get(index).or_else(|| tabs.get(index.wrapping_sub(1))).map(|tab| tab.id);
+            }
+        });
+        self.active_tab.set(next_active);
+    }
+
+    pub fn set_dirty(&self, id: TabId, dirty: bool) {
+        let changed = self.tabs.with_untracked(|tabs| tabs.iter().any(|tab| tab.id == id && tab.dirty != dirty));
+        if changed {
+            self.tabs.update(|tabs| {
+                if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.dirty = dirty;
+                    if dirty {
+                        tab.preview = false;
+                    }
+                }
+            });
+        }
+    }
+
+    /// Switch to the next (`step = 1`) or previous (`-1`) tab.
+    pub fn cycle_tab(&self, step: isize) {
+        let active = self.active_tab.get_untracked();
+        let next = self.tabs.with_untracked(|tabs| {
+            if tabs.is_empty() {
+                return None;
+            }
+            let index = active.and_then(|id| tabs.iter().position(|tab| tab.id == id)).unwrap_or(0) as isize;
+            let count = tabs.len() as isize;
+            Some(tabs[(index + step).rem_euclid(count) as usize].id)
+        });
+        if next.is_some() {
+            self.active_tab.set(next);
+        }
+    }
+
+    // ---- Commands ----------------------------------------------------------
+
+    pub fn register(&self, command: Command) {
+        self.commands.update(|commands| {
+            commands.retain(|existing| existing.id != command.id);
+            commands.push(command);
+        });
+    }
+
+    pub fn register_all(&self, list: impl IntoIterator<Item = Command>) {
+        self.commands.update(|commands| {
+            for command in list {
+                commands.retain(|existing| existing.id != command.id);
+                commands.push(command);
+            }
+        });
+    }
+
+    pub fn commands(&self) -> Vec<Command> {
+        self.commands.get()
+    }
+
+    /// Run a command by id. Returns whether it exists.
+    pub fn exec(&self, id: &str) -> bool {
+        let run = self.commands.with_untracked(|commands| commands.iter().find(|command| command.id == id).map(|c| c.run));
+        match run {
+            Some(run) => {
+                run.run(());
+                true
+            }
+            None => {
+                log::warn!("Unknown command `{id}`");
+                false
+            }
+        }
+    }
+
+    /// The key chords bound to a command: the user's keymap entry if there
+    /// is one, otherwise the defaults.
+    pub fn chords_of(&self, command: &Command) -> Vec<Chord> {
+        let custom = self.settings.with(|settings| settings.keymap.get(command.id).cloned());
+        let notation = custom.as_deref().unwrap_or(command.keys);
+        notation.split('|').filter_map(Chord::parse).collect()
+    }
+
+    /// How the first key chord of a command is written, for menus and tooltips.
+    pub fn key_label(&self, id: &str) -> Option<String> {
+        let command = self.commands.with(|commands| commands.iter().find(|command| command.id == id).cloned())?;
+        self.chords_of(&command).first().map(Chord::display)
+    }
+
+    /// The command a key chord triggers in the current focus context.
+    pub fn command_for(&self, chord: &Chord) -> Option<Command> {
+        let editor_focused = self.editor_focused.get_untracked();
+        let editor_open = self.active_path_untracked().is_some();
+        let debugging = self.debug.with_untracked(DebugState::is_active);
+        self.commands.with_untracked(|commands| {
+            commands
+                .iter()
+                .filter(|command| match command.when {
+                    When::Always => true,
+                    When::EditorFocus => editor_focused,
+                    When::EditorOpen => editor_open,
+                    When::Debugging => debugging,
+                })
+                .find(|command| self.chords_of_untracked(command).contains(chord))
+                .cloned()
+        })
+    }
+
+    fn chords_of_untracked(&self, command: &Command) -> Vec<Chord> {
+        let custom = self.settings.with_untracked(|settings| settings.keymap.get(command.id).cloned());
+        let notation = custom.as_deref().unwrap_or(command.keys);
+        notation.split('|').filter_map(Chord::parse).collect()
+    }
+
+    // ---- Feedback ----------------------------------------------------------
+
+    /// Tell the user something briefly.
+    pub fn toast(&self, toast: Toast) {
+        let id = self.next_id();
+        let toasts = self.toasts;
+        let duration = toast.duration_ms;
+        toasts.update(|list| {
+            list.push(Toast { id, ..toast });
+            if list.len() > 4 {
+                list.remove(0);
+            }
+        });
+        if duration > 0 {
+            _ = set_timeout(
+                move || toasts.update(|list| list.retain(|toast| toast.id != id)),
+                std::time::Duration::from_millis(u64::from(duration)),
+            );
+        }
+    }
+
+    pub fn info(&self, message: impl Into<String>) {
+        self.toast(Toast::info(message));
+    }
+
+    pub fn success(&self, message: impl Into<String>) {
+        self.toast(Toast::success(message));
+    }
+
+    /// Report a failed action. Cancelled operations are not reported.
+    pub fn error(&self, context: &str, error: &Error) {
+        if error.kind == quark_protocol::ErrorKind::Cancelled {
+            return;
+        }
+        log::error!("{context}: {error}");
+        let message = if context.is_empty() { error.message.clone() } else { format!("{context}: {}", error.message) };
+        self.toast(Toast::error(message));
+    }
+
+    // ---- Running -----------------------------------------------------------
+
+    /// The task the Run button would start.
+    pub fn current_run_target(&self) -> Option<TaskSpec> {
+        let selected = self.selected_run.get();
+        self.run_targets.with(|targets| {
+            let all = targets.run.iter().chain(&targets.custom);
+            selected
+                .and_then(|id| all.clone().find(|task| task.id == id).cloned())
+                .or_else(|| targets.run.first().cloned())
+        })
+    }
+
+    /// The task the Build button would start.
+    pub fn current_build_target(&self) -> Option<TaskSpec> {
+        let selected = self.selected_build.get();
+        self.run_targets.with(|targets| {
+            selected
+                .and_then(|id| targets.build.iter().find(|task| task.id == id).cloned())
+                .or_else(|| targets.build.first().cloned())
+        })
+    }
+
+    /// Ask the backend again what can be built and run.
+    pub fn refresh_run_targets(&self) {
+        let app = *self;
+        if app.workspace.with_untracked(Option::is_none) {
+            app.run_targets.set(RunTargets::default());
+            return;
+        }
+        let active = app.active_path_untracked();
+        spawn(async move {
+            match api::run_targets(active.as_deref()).await {
+                Ok(targets) => app.run_targets.set(targets),
+                Err(error) => log::warn!("Could not detect run targets: {error}"),
+            }
+        });
+    }
+
+    /// Start a task in the run log, saving modified files first.
+    pub fn run_task(&self, task: TaskSpec) {
+        let app = *self;
+        app.hooks().save_all.run(());
+        app.reveal_panel(PanelId::RunLog);
+        spawn(async move {
+            // Give the saves a moment to reach the disk before the build reads it.
+            crate::util::sleep(60).await;
+            match api::task_run(&task, 120, 30).await {
+                Ok(_) => {}
+                Err(error) => app.error(&format!("Could not start “{}”", task.label), &error),
+            }
+        });
+    }
+
+    pub fn stop_task(&self, run_id: u32) {
+        let app = *self;
+        spawn(async move {
+            if let Err(error) = api::task_stop(run_id).await {
+                app.error("Could not stop the task", &error);
+            }
+        });
+    }
+
+    // ---- Source control ----------------------------------------------------
+
+    pub fn refresh_git(&self) {
+        let app = *self;
+        if app.workspace.with_untracked(Option::is_none) {
+            app.git.set(GitStatus::default());
+            return;
+        }
+        spawn(async move {
+            match api::git_status().await {
+                Ok(status) => {
+                    if app.git.with_untracked(|current| *current != status) {
+                        app.git.set(status);
+                    }
+                }
+                Err(error) => log::warn!("Could not read the repository status: {error}"),
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quark_protocol::Pos;
+
+    fn diagnostic(line: u32, severity: Severity, message: &str) -> Diagnostic {
+        Diagnostic {
+            range: Range::on_line(line, 0, 3),
+            severity,
+            message: message.to_owned(),
+            source: String::new(),
+            code: None,
+            code_href: None,
+            tags: Vec::new(),
+            related: Vec::new(),
+        }
+    }
+
+    fn report(path: &str, producer: &str, diagnostics: Vec<Diagnostic>) -> FileDiagnostics {
+        FileDiagnostics { path: path.to_owned(), producer: producer.to_owned(), version: None, diagnostics }
+    }
+
+    #[test]
+    fn diagnostics_merge_producers_and_count() {
+        let mut store = Diagnostics::default();
+        store.update(report("/w/a.rs", "rust-analyzer", vec![diagnostic(4, Severity::Error, "mismatched types")]));
+        store.update(report("/w/a.rs", "native", vec![diagnostic(1, Severity::Warning, "unused")]));
+        store.update(report("/w/src/b.py", "native", vec![diagnostic(0, Severity::Warning, "unused import")]));
+        assert_eq!(store.counts(), (1, 2));
+        assert_eq!(store.counts_of("/w/a.rs"), (1, 1));
+        let merged = store.of("/w/a.rs");
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].range.start, Pos::new(1, 0), "sorted by position");
+        assert_eq!(store.worst_within("/w"), Some(Severity::Error));
+        assert_eq!(store.worst_within("/w/src"), Some(Severity::Warning));
+        assert_eq!(store.worst_within("/elsewhere"), None);
+
+        // A producer replacing its report with nothing clears its part only.
+        store.update(report("/w/a.rs", "rust-analyzer", Vec::new()));
+        assert_eq!(store.counts_of("/w/a.rs"), (0, 1));
+        store.update(report("/w/a.rs", "native", Vec::new()));
+        assert_eq!(store.files().len(), 1);
+    }
+
+    #[test]
+    fn identical_reports_from_two_producers_show_once() {
+        let mut store = Diagnostics::default();
+        store.update(report("/w/a.py", "native", vec![diagnostic(2, Severity::Error, "undefined name")]));
+        store.update(report("/w/a.py", "pyright", vec![diagnostic(2, Severity::Error, "undefined name")]));
+        assert_eq!(store.of("/w/a.py").len(), 1);
+    }
+
+    #[test]
+    fn tab_titles() {
+        let file = Tab { id: 1, kind: TabKind::File { path: "/w/src/main.rs".into() }, preview: false, pinned: false, dirty: false };
+        assert_eq!(file.title(), "main.rs");
+        assert_eq!(file.path(), Some("/w/src/main.rs"));
+        let diff = Tab { kind: TabKind::Diff { path: "/w/a.rs".into(), target: DiffTarget::Staged }, ..file.clone() };
+        assert_eq!(diff.title(), "a.rs (staged)");
+    }
+}

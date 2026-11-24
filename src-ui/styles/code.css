@@ -1,0 +1,479 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com> */
+
+/*
+ * Code: the syntax palette (classes come from quark_syntax::TokenKind), the
+ * editor's layers, and the terminal's cell grid.
+ */
+
+@layer components {
+  /* ---- Syntax ---- */
+  .tok-comment {
+    color: var(--color-tok-comment);
+  }
+  .tok-doc-comment {
+    color: var(--color-tok-doc-comment);
+  }
+  /* Recursive's cursive italic makes comments read as handwriting in the margin. */
+  .cursive-comments .tok-comment,
+  .cursive-comments .tok-doc-comment {
+    font-style: italic;
+    font-variation-settings: "MONO" 1, "CASL" 0.4, "CRSV" 1;
+  }
+  .tok-keyword {
+    color: var(--color-tok-keyword);
+  }
+  .tok-control-keyword {
+    color: var(--color-tok-control-keyword);
+  }
+  .tok-operator {
+    color: var(--color-tok-operator);
+  }
+  .tok-punctuation {
+    color: var(--color-tok-punctuation);
+  }
+  .tok-string {
+    color: var(--color-tok-string);
+  }
+  .tok-string-escape {
+    color: var(--color-tok-string-escape);
+  }
+  .tok-regex {
+    color: var(--color-tok-regex);
+  }
+  .tok-number {
+    color: var(--color-tok-number);
+  }
+  .tok-constant {
+    color: var(--color-tok-constant);
+  }
+  .tok-type {
+    color: var(--color-tok-type);
+  }
+  .tok-function {
+    color: var(--color-tok-function);
+  }
+  .tok-macro {
+    color: var(--color-tok-macro);
+  }
+  .tok-attribute {
+    color: var(--color-tok-attribute);
+  }
+  .tok-property {
+    color: var(--color-tok-property);
+  }
+  .tok-namespace {
+    color: var(--color-tok-namespace);
+  }
+  .tok-variable {
+    color: var(--color-tok-variable);
+    font-style: italic;
+  }
+  .tok-lifetime {
+    color: var(--color-tok-lifetime);
+    font-style: italic;
+  }
+  .tok-label {
+    color: var(--color-tok-label);
+  }
+  .tok-tag {
+    color: var(--color-tok-tag);
+  }
+  .tok-attribute-name {
+    color: var(--color-tok-attribute-name);
+  }
+  .tok-heading {
+    color: var(--color-tok-heading);
+    font-weight: 700;
+  }
+  .tok-emphasis {
+    font-style: italic;
+  }
+  .tok-strong {
+    font-weight: 700;
+  }
+  .tok-link {
+    color: var(--color-tok-link);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+    text-underline-offset: 2px;
+  }
+  .tok-inline-code {
+    color: var(--color-tok-inline-code);
+  }
+  .tok-quote {
+    color: var(--color-tok-quote);
+    font-style: italic;
+  }
+  .tok-list-marker {
+    color: var(--color-tok-list-marker);
+  }
+  .tok-inserted {
+    color: var(--color-tok-inserted);
+  }
+  .tok-deleted {
+    color: var(--color-tok-deleted);
+  }
+  .tok-meta {
+    color: var(--color-tok-meta);
+  }
+  .tok-invalid {
+    color: var(--color-tok-invalid);
+    text-decoration: underline wavy;
+  }
+
+  /* ---- Monospace text blocks (editor, terminal, diffs, code in chat) ---- */
+  .code {
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1, "CASL" 0, "CRSV" 0.5;
+    font-size: var(--editor-font-size);
+    line-height: var(--editor-line-height);
+    font-weight: 420;
+    font-feature-settings: "liga" var(--editor-ligatures, 0), "calt" var(--editor-ligatures, 0), "ss01", "ss05";
+    font-variant-ligatures: none;
+    tab-size: var(--editor-tab-size, 4);
+    white-space: pre;
+    font-kerning: none;
+  }
+  :root[data-theme="dark"] .code {
+    font-weight: 400;
+  }
+
+  /* ---- The editor ---- */
+  .ed {
+    position: relative;
+    overflow: hidden;
+    background: var(--color-editor);
+    color: var(--color-on-surface);
+    cursor: text;
+    contain: strict;
+  }
+  .ed-scroll {
+    position: absolute;
+    inset: 0;
+    overflow: auto;
+    overflow-anchor: none;
+    outline: none;
+  }
+  .ed-sizer {
+    position: relative;
+  }
+  .ed-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    white-space: pre;
+    pointer-events: none;
+  }
+  .ed-line > .w {
+    /* A character that is not one cell wide, pinned to its cell count. */
+    display: inline-block;
+    overflow: hidden;
+    text-align: center;
+    vertical-align: bottom;
+  }
+  .ed-ws {
+    color: color-mix(in oklab, var(--color-on-surface-variant) 40%, transparent);
+  }
+  .ed-gutter {
+    position: sticky;
+    left: 0;
+    z-index: 3;
+    background: var(--color-editor);
+    color: color-mix(in oklab, var(--color-on-surface-variant) 70%, transparent);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+  .ed-ln {
+    position: absolute;
+    right: 0;
+    text-align: right;
+    white-space: pre;
+  }
+  .ed-ln[data-current] {
+    color: var(--color-on-surface);
+    font-weight: 620;
+  }
+  .ed-cursor {
+    position: absolute;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--color-primary);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .ed[data-focused] .ed-cursor[data-blink] {
+    animation: var(--animate-caret);
+  }
+  .ed:not([data-focused]) .ed-cursor {
+    opacity: 0.4;
+  }
+  .ed-sel {
+    position: absolute;
+    background: var(--color-selection-inactive);
+    pointer-events: none;
+  }
+  .ed[data-focused] .ed-sel {
+    background: var(--color-selection);
+  }
+  .ed-current-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: var(--color-line-highlight);
+    pointer-events: none;
+  }
+  .ed-match {
+    position: absolute;
+    border-radius: 3px;
+    background: var(--color-find-match);
+    pointer-events: none;
+  }
+  .ed-match[data-current] {
+    background: var(--color-find-current);
+    box-shadow: 0 0 0 1px var(--color-tertiary);
+  }
+  .ed-word {
+    position: absolute;
+    border-radius: 3px;
+    background: var(--color-word-highlight);
+    pointer-events: none;
+  }
+  .ed-bracket {
+    position: absolute;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px var(--color-outline);
+    background: color-mix(in oklab, var(--color-primary) 16%, transparent);
+    pointer-events: none;
+  }
+  .ed-guide {
+    position: absolute;
+    width: 1px;
+    background: var(--color-hairline);
+    pointer-events: none;
+  }
+  /* Diagnostics: wavy underlines drawn as a repeating gradient mask. */
+  .ed-squiggle {
+    position: absolute;
+    height: 3px;
+    pointer-events: none;
+    background: var(--squiggle, var(--color-error));
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='3'%3E%3Cpath d='M0 2.5 Q1.5 0 3 1.5 T6 0.5' fill='none' stroke='%23000' stroke-width='1.1'/%3E%3C/svg%3E")
+      repeat-x left bottom / 6px 3px;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='3'%3E%3Cpath d='M0 2.5 Q1.5 0 3 1.5 T6 0.5' fill='none' stroke='%23000' stroke-width='1.1'/%3E%3C/svg%3E")
+      repeat-x left bottom / 6px 3px;
+  }
+  .ed-squiggle[data-severity="warning"] {
+    --squiggle: var(--color-warning);
+  }
+  .ed-squiggle[data-severity="info"] {
+    --squiggle: var(--color-info);
+  }
+  .ed-squiggle[data-severity="hint"] {
+    --squiggle: var(--color-outline);
+    height: 2px;
+    -webkit-mask: none;
+    mask: none;
+    background: repeating-linear-gradient(to right, var(--color-outline) 0 2px, transparent 2px 5px);
+  }
+  .ed-unused {
+    opacity: 0.55;
+  }
+  .ed-inlay {
+    display: inline-block;
+    margin: 0 1px;
+    padding: 0 0.3em;
+    border-radius: 0.375em;
+    background: color-mix(in oklab, var(--color-on-surface) 7%, transparent);
+    color: var(--color-on-surface-variant);
+    font-size: 0.86em;
+    font-family: var(--font-sans);
+    font-variation-settings: "MONO" 0.5, "CASL" 0;
+    vertical-align: baseline;
+  }
+  .ed-lens {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-family: var(--font-sans);
+    font-variation-settings: "MONO" 0, "CASL" 0;
+    font-size: 0.8em;
+    color: var(--color-on-surface-variant);
+    pointer-events: auto;
+    cursor: default;
+  }
+  .ed-lens > button:hover {
+    color: var(--color-primary);
+  }
+  /* Gutter decorations. */
+  .ed-breakpoint {
+    position: absolute;
+    border-radius: 50%;
+    background: var(--color-error);
+    cursor: pointer;
+  }
+  .ed-breakpoint[data-state="hover"] {
+    opacity: 0.35;
+  }
+  .ed-breakpoint[data-state="disabled"] {
+    background: var(--color-outline);
+  }
+  .ed-breakpoint[data-state="unverified"] {
+    background: transparent;
+    box-shadow: inset 0 0 0 2px var(--color-error);
+  }
+  .ed-breakpoint[data-state="conditional"] {
+    border-radius: 3px;
+    transform: rotate(45deg) scale(0.8);
+  }
+  .ed-exec-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: color-mix(in oklab, var(--color-warning) 22%, transparent);
+    box-shadow: inset 3px 0 0 var(--color-warning);
+    pointer-events: none;
+  }
+  .ed-change {
+    position: absolute;
+    width: 3px;
+    border-radius: 2px;
+  }
+  .ed-change[data-kind="added"] {
+    background: var(--color-git-added);
+  }
+  .ed-change[data-kind="modified"] {
+    background: var(--color-git-modified);
+  }
+  .ed-change[data-kind="deleted"] {
+    height: 0 !important;
+    width: 0;
+    border-left: 5px solid var(--color-git-deleted);
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    border-radius: 0;
+    background: none;
+  }
+  /* The hidden input that receives typing, composition and clipboard events. */
+  .ed-input {
+    position: absolute;
+    width: 1px;
+    height: 1em;
+    padding: 0;
+    border: 0;
+    outline: none;
+    resize: none;
+    overflow: hidden;
+    opacity: 0;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
+    white-space: pre;
+    pointer-events: none;
+    z-index: -1;
+  }
+  .ed-input[data-composing] {
+    /* During IME composition the text is shown in place, underlined. */
+    opacity: 1;
+    width: auto;
+    min-width: 1ch;
+    color: var(--color-on-surface);
+    background: var(--color-editor);
+    text-decoration: underline;
+    z-index: 4;
+  }
+  .ed-minimap {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 3;
+    cursor: default;
+    background: var(--color-editor);
+  }
+  .ed-minimap-view {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-radius: 4px;
+    background: color-mix(in oklab, var(--color-on-surface) 10%, transparent);
+  }
+
+  /* ---- The terminal ---- */
+  .term {
+    position: relative;
+    overflow: hidden;
+    cursor: text;
+    font-weight: 420;
+    color: var(--color-on-surface);
+  }
+  .term-row {
+    display: block;
+    white-space: pre;
+    overflow: hidden;
+  }
+  .term-row > .w {
+    display: inline-block;
+    overflow: hidden;
+    text-align: center;
+    vertical-align: bottom;
+  }
+  .term-cursor {
+    position: absolute;
+    background: var(--color-primary);
+    mix-blend-mode: normal;
+    opacity: 0.85;
+    pointer-events: none;
+    border-radius: 2px;
+  }
+  .term:not([data-focused]) .term-cursor {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--color-primary);
+  }
+  .term-sel {
+    position: absolute;
+    background: var(--color-selection);
+    pointer-events: none;
+  }
+  .fg-0 { color: var(--color-ansi-black); }
+  .fg-1 { color: var(--color-ansi-red); }
+  .fg-2 { color: var(--color-ansi-green); }
+  .fg-3 { color: var(--color-ansi-yellow); }
+  .fg-4 { color: var(--color-ansi-blue); }
+  .fg-5 { color: var(--color-ansi-magenta); }
+  .fg-6 { color: var(--color-ansi-cyan); }
+  .fg-7 { color: var(--color-ansi-white); }
+  .fg-8 { color: var(--color-ansi-bright-black); }
+  .fg-9 { color: var(--color-ansi-bright-red); }
+  .fg-10 { color: var(--color-ansi-bright-green); }
+  .fg-11 { color: var(--color-ansi-bright-yellow); }
+  .fg-12 { color: var(--color-ansi-bright-blue); }
+  .fg-13 { color: var(--color-ansi-bright-magenta); }
+  .fg-14 { color: var(--color-ansi-bright-cyan); }
+  .fg-15 { color: var(--color-ansi-bright-white); }
+  .bg-0 { background: var(--color-ansi-black); }
+  .bg-1 { background: var(--color-ansi-red); }
+  .bg-2 { background: var(--color-ansi-green); }
+  .bg-3 { background: var(--color-ansi-yellow); }
+  .bg-4 { background: var(--color-ansi-blue); }
+  .bg-5 { background: var(--color-ansi-magenta); }
+  .bg-6 { background: var(--color-ansi-cyan); }
+  .bg-7 { background: var(--color-ansi-white); }
+  .bg-8 { background: var(--color-ansi-bright-black); }
+  .bg-9 { background: var(--color-ansi-bright-red); }
+  .bg-10 { background: var(--color-ansi-bright-green); }
+  .bg-11 { background: var(--color-ansi-bright-yellow); }
+  .bg-12 { background: var(--color-ansi-bright-blue); }
+  .bg-13 { background: var(--color-ansi-bright-magenta); }
+  .bg-14 { background: var(--color-ansi-bright-cyan); }
+  .bg-15 { background: var(--color-ansi-bright-white); }
+  .t-b { font-weight: 700; }
+  .t-d { opacity: 0.62; }
+  .t-i { font-style: italic; }
+  .t-u { text-decoration: underline; }
+  .t-s { text-decoration: line-through; }
+  .t-inv { background: var(--color-on-surface); color: var(--color-pane); }
+}

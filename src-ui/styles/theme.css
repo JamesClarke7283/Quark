@@ -1,0 +1,149 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com> */
+
+/*
+ * Design tokens that do not depend on the accent: type, shape, elevation and
+ * motion, following Material Design 3 Expressive at IDE density.
+ */
+
+@theme {
+  /* One typeface, Recursive, in three voices. */
+  --font-sans: "Recursive", ui-sans-serif, system-ui, sans-serif;
+  --font-sans--font-variation-settings: "MONO" 0, "CASL" 0, "CRSV" 0.5;
+  --font-mono: "Recursive", ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", monospace;
+  --font-mono--font-variation-settings: "MONO" 1, "CASL" 0, "CRSV" 0.5;
+  --font-display: "Recursive", ui-sans-serif, system-ui, sans-serif;
+  --font-display--font-variation-settings: "MONO" 0, "CASL" 1, "CRSV" 1;
+
+  /* Type scale (rem, so the zoom setting scales it). */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.25rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.125rem;
+  --text-3xl: 2.5rem;
+  --text-3xl--line-height: 2.75rem;
+  --text-4xl: 3.5rem;
+  --text-4xl--line-height: 3.5rem;
+
+  /* Shape: Material's corner scale. */
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.25rem;
+  --radius-2xl: 1.75rem;
+  --radius-3xl: 2.25rem;
+
+  /* Elevation. Shadows are tinted by the scheme's shadow colour. */
+  --shadow-1: 0 1px 2px color-mix(in srgb, var(--color-shadow) 24%, transparent),
+    0 1px 3px 1px color-mix(in srgb, var(--color-shadow) 10%, transparent);
+  --shadow-2: 0 1px 2px color-mix(in srgb, var(--color-shadow) 24%, transparent),
+    0 2px 6px 2px color-mix(in srgb, var(--color-shadow) 12%, transparent);
+  --shadow-3: 0 4px 8px 3px color-mix(in srgb, var(--color-shadow) 12%, transparent),
+    0 1px 3px color-mix(in srgb, var(--color-shadow) 24%, transparent);
+  --shadow-4: 0 8px 24px 6px color-mix(in srgb, var(--color-shadow) 14%, transparent),
+    0 2px 6px color-mix(in srgb, var(--color-shadow) 22%, transparent);
+
+  /* Motion: Material's expressive springs, sampled into CSS easings. */
+  --ease-spring-fast: linear(
+    0, 0.13, 0.397, 0.672, 0.886, 1.02, 1.082, 1.094, 1.078, 1.052, 1.027, 1.008, 0.997, 0.992, 0.991, 0.993, 0.996,
+    0.998, 0.999, 1, 1
+  );
+  --ease-spring: linear(
+    0, 0.074, 0.234, 0.415, 0.584, 0.723, 0.83, 0.906, 0.957, 0.988, 1.005, 1.013, 1.015, 1.014, 1.012, 1.009, 1.007,
+    1.004, 1.003, 1.002, 1
+  );
+  --ease-effect: linear(
+    0, 0.08, 0.239, 0.408, 0.556, 0.676, 0.769, 0.837, 0.887, 0.922, 0.947, 0.964, 0.975, 0.984, 0.989, 0.993, 0.995,
+    0.997, 0.998, 0.999, 1
+  );
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  --animate-pop-in: pop-in 220ms var(--ease-spring-fast) both;
+  --animate-fade-in: fade-in 150ms var(--ease-effect) both;
+  --animate-slide-up: slide-up 320ms var(--ease-spring) both;
+  --animate-slide-down: slide-down 320ms var(--ease-spring) both;
+  --animate-sheet-in: sheet-in 420ms var(--ease-spring) both;
+  --animate-spin: spin 0.9s linear infinite;
+  --animate-orbit: orbit 1.2s linear infinite;
+  --animate-pulse-soft: pulse-soft 1.6s ease-in-out infinite;
+  --animate-caret: caret 1.06s steps(1, end) infinite;
+
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: scale(0.92);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes slide-up {
+    from {
+      opacity: 0;
+      transform: translateY(0.75rem);
+    }
+  }
+  @keyframes slide-down {
+    from {
+      opacity: 0;
+      transform: translateY(-0.75rem);
+    }
+  }
+  @keyframes sheet-in {
+    from {
+      opacity: 0;
+      transform: translateY(1.5rem) scale(0.97);
+    }
+  }
+  @keyframes orbit {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes pulse-soft {
+    50% {
+      opacity: 0.45;
+    }
+  }
+  @keyframes caret {
+    50% {
+      opacity: 0;
+    }
+  }
+}
+
+:root {
+  /* Durations paired with the springs above. */
+  --duration-spring-fast: 407ms;
+  --duration-spring: 443ms;
+  --duration-effect: 200ms;
+
+  /* Derived colours. They follow the tokens automatically. */
+  --color-selection: color-mix(in oklab, var(--color-primary) 30%, transparent);
+  --color-selection-inactive: color-mix(in oklab, var(--color-on-surface) 14%, transparent);
+  --color-hairline: color-mix(in oklab, var(--color-outline-variant) 60%, transparent);
+  --color-line-highlight: color-mix(in oklab, var(--color-on-surface) 5%, transparent);
+  --color-find-match: color-mix(in oklab, var(--color-tertiary) 34%, transparent);
+  --color-find-current: color-mix(in oklab, var(--color-tertiary) 70%, transparent);
+  --color-word-highlight: color-mix(in oklab, var(--color-on-surface) 12%, transparent);
+  --color-scrollbar: color-mix(in oklab, var(--color-on-surface-variant) 34%, transparent);
+  --color-scrollbar-hover: color-mix(in oklab, var(--color-on-surface-variant) 60%, transparent);
+
+  /* Set from the settings by the interface. */
+  --zoom: 1;
+  --editor-font-size: 13.5px;
+  --editor-line-height: 1.55;
+}

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+[package]
+name = "quark-theme"
+description = "Quark's Material colour system: every interface colour derived from one accent."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+quark-protocol = { workspace = true }
+material-colors = { version = "0.5.0", default-features = false, features = ["std"] }

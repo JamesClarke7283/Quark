@@ -35,14 +35,22 @@ quark-term = { workspace = true }
 quark-run = { workspace = true }
 quark-lang = { workspace = true }
 quark-debug = { workspace = true }
+quark-ai = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 parking_lot = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
 tauri = { version = "2.12.7", features = [] }
 tauri-plugin-dialog = "2.8.4"
 tauri-plugin-opener = "2.7.3"
 tauri-plugin-clipboard-manager = "2.5.0"
+
+# The browser pane is a second webview inside the main window, which Tauri
+# offers on desktop behind its `unstable` feature.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2.12.7", features = ["unstable"] }
 
 [features]
 # By default Tauri runs in production mode. When `tauri dev` runs it is

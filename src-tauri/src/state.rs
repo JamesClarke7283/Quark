@@ -10,6 +10,7 @@ use std::{
 
 use parking_lot::{Mutex, RwLock};
 use quark_core::{store::Store, workspace::Workspace};
+use quark_ai::{AiPaths, AiService};
 use quark_debug::DebugService;
 use quark_lang::LangService;
 use quark_protocol::{
@@ -22,6 +23,8 @@ use quark_protocol::{
 use quark_run::{RunContext, Tasks, TestRunner};
 use quark_term::Terminals;
 use tauri::{AppHandle, Emitter};
+
+use crate::{browser::Browser, host::Host};
 
 
 /// Delivers backend events to the webview. File changes are also passed to
@@ -60,6 +63,10 @@ pub struct AppState {
     /// Language intelligence: documents, language servers, native analysis.
     pub lang: Arc<LangService>,
     pub debug: Arc<DebugService>,
+    /// The assistant: providers, conversations and the agent loop.
+    pub ai: Arc<AiService>,
+    /// The embedded browser pane.
+    pub browser: Browser,
     /// Build and run tasks, each in a terminal of its own.
     pub tasks: Tasks,
     pub tests: TestRunner,
@@ -78,7 +85,17 @@ impl AppState {
         let settings = store.load_settings().settings;
         let runtime = tauri::async_runtime::handle().inner().clone();
         let lang = LangService::new(Arc::clone(&events), runtime.clone());
-        let debug = DebugService::new(Arc::clone(&events), runtime);
+        let debug = DebugService::new(Arc::clone(&events), runtime.clone());
+        let ai = AiService::new(
+            AiPaths {
+                config_dir: store.config_dir().join("assistant"),
+                data_dir: store.data_dir().join("assistant"),
+            },
+            Arc::clone(&events),
+            Arc::new(Host(app.clone())),
+            runtime,
+        );
+        ai.set_instructions(settings.ai.instructions.clone());
         // The sink was created just above; nothing else can have set this.
         let _ = sink.lang.set(Arc::clone(&lang));
         let terminals = Terminals::new(Arc::clone(&events));
@@ -88,6 +105,8 @@ impl AppState {
             test_tree: Mutex::new(Vec::new()),
             lang,
             debug,
+            ai,
+            browser: Browser::default(),
             terminals,
             events,
             store,

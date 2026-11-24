@@ -6822,8 +6822,10 @@ dependencies = [
 name = "quark"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "log",
  "parking_lot 0.13.0",
+ "quark-ai",
  "quark-core",
  "quark-debug",
  "quark-git",
@@ -6839,6 +6841,7 @@ dependencies = [
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tokio",
 ]
 
 [[package]]

@@ -7,13 +7,15 @@
 //! state the commands share ([`state::AppState`]) and forwards every command
 //! to the crate that implements it.
 
+mod browser;
 mod commands;
+mod host;
 mod state;
 
 use quark_protocol::events;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
-use commands::{app, debug, files, git, lang, run, term, workspace};
+use commands::{ai, app, browser as pane, debug, files, git, lang, run, term, workspace};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -149,6 +151,33 @@ pub fn run() {
             debug::debug_evaluate,
             debug::debug_send_input,
             debug::debug_sessions,
+            ai::ai_presets,
+            ai::ai_providers,
+            ai::ai_save_provider,
+            ai::ai_delete_provider,
+            ai::ai_probe_provider,
+            ai::ai_models,
+            ai::ai_sign_in,
+            ai::ai_cancel_sign_in,
+            ai::ai_sign_out,
+            ai::ai_sessions,
+            ai::ai_session,
+            ai::ai_create_session,
+            ai::ai_delete_session,
+            ai::ai_rename_session,
+            ai::ai_send,
+            ai::ai_cancel,
+            ai::ai_decide,
+            ai::ai_tools,
+            pane::browser_show,
+            pane::browser_hide,
+            pane::browser_set_bounds,
+            pane::browser_navigate,
+            pane::browser_back,
+            pane::browser_forward,
+            pane::browser_reload,
+            pane::browser_state,
+            pane::browser_console,
         ])
         .build(tauri::generate_context!())
         .expect("Quark could not start");

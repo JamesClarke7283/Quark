@@ -7,7 +7,9 @@
 //! names and argument names are mirrored by
 //! `src-ui/crates/kit/src/api.rs`; keep the two in step.
 
+pub mod ai;
 pub mod app;
+pub mod browser;
 pub mod debug;
 pub mod files;
 pub mod git;

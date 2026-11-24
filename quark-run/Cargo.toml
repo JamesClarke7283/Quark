@@ -14,3 +14,20 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
+quark-protocol = { workspace = true }
+quark-proc = { workspace = true }
+quark-term = { workspace = true }
+quark-analysis = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+parking_lot = { workspace = true }
+# Result files of the test runners (JUnit XML, Jest JSON) are written to a
+# temporary directory that is removed when the run ends.
+tempfile = { workspace = true }
+
+# Gitignore-aware walking for test discovery.
+ignore = "0.4.35"
+
+[dev-dependencies]
+base64 = { workspace = true }

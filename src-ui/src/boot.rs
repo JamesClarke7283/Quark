@@ -51,20 +51,66 @@ pub fn start(app: App) {
             app.recent.set(recent);
         }
         // A folder given on the command line wins; otherwise pick up where
-        // the user left off.
+        // the user left off. A file opens together with its folder.
         let startup = app.info.with_untracked(|info| info.startup_path.clone());
         let last = app
             .recent
             .with_untracked(|recent| recent.first().map(|recent| recent.path.clone()));
-        match startup.or(last) {
-            Some(path) => workspace::open(app, path, true).await,
-            None => {
+        let file = match &startup {
+            Some(path) if api::fs_read_dir(path).await.is_err() => {
+                let home = app.info.with_untracked(|info| info.home_dir.clone());
+                Some((project_folder(path, &home).await, path.clone()))
+            }
+            _ => None,
+        };
+        match (file, startup.or(last)) {
+            (Some((folder, file)), _) => {
+                workspace::open(app, folder, true).await;
+                app.open_file(file, None);
+            }
+            (None, Some(path)) => workspace::open(app, path, true).await,
+            (None, None) => {
                 app.open_tab(TabKind::Welcome, false);
             }
         }
         #[cfg(feature = "demo")]
         crate::demo::apply(app);
     });
+}
+
+/// The folder to open for a file given on the command line: the nearest
+/// folder above it that is a repository or holds a project manifest, else
+/// the folder the file is in. The home folder is never chosen for its
+/// dotfiles' sake.
+async fn project_folder(file: &str, home: &str) -> String {
+    let own = util::parent_dir(file).unwrap_or(file).to_owned();
+    let mut folders = vec![own.clone()];
+    while let Some(up) = folders
+        .last()
+        .and_then(|folder| util::parent_dir(folder))
+        .map(str::to_owned)
+    {
+        if up == home || util::parent_dir(&up).is_none() || folders.len() >= 12 {
+            break;
+        }
+        folders.push(up);
+    }
+    for markers in [
+        &[".git"][..],
+        &["Cargo.toml", "pyproject.toml", "package.json"][..],
+    ] {
+        for folder in &folders {
+            for marker in markers {
+                let candidate = util::join_path(folder, marker);
+                if api::fs_stat(&candidate).await.is_ok()
+                    || api::fs_read_dir(&candidate).await.is_ok()
+                {
+                    return folder.clone();
+                }
+            }
+        }
+    }
+    own
 }
 
 fn subscribe(app: App) {

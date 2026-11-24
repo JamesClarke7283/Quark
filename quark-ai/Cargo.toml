@@ -21,7 +21,6 @@ serde_json = { workspace = true }
 log = { workspace = true }
 futures = { workspace = true }
 base64 = { workspace = true }
-regex = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 async-trait = { workspace = true }
@@ -88,5 +87,5 @@ rustls-platform-verifier = "0.7.1"
 
 [dev-dependencies]
 # Mints the throw-away RSA key that signs ID tokens for the mock issuer.
-rsa = "0.10.0"
+rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 rand = "0.10.4"

@@ -3,7 +3,7 @@
 
 [package]
 name = "quark-core"
-description = "Workspace services for Quark: files, search, Git, terminals, tasks and tests."
+description = "Workspace services for Quark: files, project detection, file watching, search and settings."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

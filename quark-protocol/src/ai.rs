@@ -79,7 +79,11 @@ fn yes() -> bool {
 
 impl ModelInfo {
     pub fn display(&self) -> &str {
-        if self.name.is_empty() { &self.id } else { &self.name }
+        if self.name.is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
     }
 }
 
@@ -206,8 +210,15 @@ pub struct ProviderProbe {
 pub enum OAuthProgress {
     /// The browser was opened on `url`; waiting for the user.
     Waiting { provider_id: String, url: String },
-    Success { provider_id: String, #[serde(default)] account: Option<String> },
-    Failed { provider_id: String, message: String },
+    Success {
+        provider_id: String,
+        #[serde(default)]
+        account: Option<String>,
+    },
+    Failed {
+        provider_id: String,
+        message: String,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -276,7 +287,11 @@ pub enum AiAttachment {
     /// A whole file, read by the backend when the message is sent.
     File { path: String },
     /// A selection from an editor.
-    Selection { path: String, range: Range, text: String },
+    Selection {
+        path: String,
+        range: Range,
+        text: String,
+    },
     /// The current problems of a file.
     Diagnostics { path: String, text: String },
     /// Arbitrary pasted text with a label (terminal output, a stack trace …).
@@ -297,7 +312,10 @@ pub enum ToolStatus {
 
 impl ToolStatus {
     pub fn is_final(self) -> bool {
-        matches!(self, ToolStatus::Done | ToolStatus::Failed | ToolStatus::Denied)
+        matches!(
+            self,
+            ToolStatus::Done | ToolStatus::Failed | ToolStatus::Denied
+        )
     }
 }
 
@@ -443,14 +461,29 @@ pub struct AiEventEnvelope {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AiEvent {
     /// The user's message was recorded.
-    UserMessage { message: AiMessage },
+    UserMessage {
+        message: AiMessage,
+    },
     /// A new assistant message begins. One user turn can produce several
     /// (one per model round-trip while tools are being called).
-    MessageStarted { message_id: String, model: String },
-    TextDelta { message_id: String, text: String },
-    ReasoningDelta { message_id: String, text: String },
+    MessageStarted {
+        message_id: String,
+        model: String,
+    },
+    TextDelta {
+        message_id: String,
+        text: String,
+    },
+    ReasoningDelta {
+        message_id: String,
+        text: String,
+    },
     /// The model started calling a tool; arguments follow.
-    ToolCallStarted { message_id: String, call_id: String, name: String },
+    ToolCallStarted {
+        message_id: String,
+        call_id: String,
+        name: String,
+    },
     /// The complete call. `status` says whether it waits for approval.
     ToolCall {
         message_id: String,
@@ -460,14 +493,23 @@ pub enum AiEvent {
         summary: String,
         status: ToolStatus,
     },
-    ToolStatus { call_id: String, status: ToolStatus },
-    ToolResult { call_id: String, status: ToolStatus, result: ToolResult },
+    ToolStatus {
+        call_id: String,
+        status: ToolStatus,
+    },
+    ToolResult {
+        call_id: String,
+        status: ToolStatus,
+        result: ToolResult,
+    },
     MessageFinished {
         message_id: String,
         #[serde(default)]
         usage: Option<TokenUsage>,
     },
-    TitleChanged { title: String },
+    TitleChanged {
+        title: String,
+    },
     /// The whole turn is over; the session is idle again.
     TurnFinished {
         reason: StopReason,

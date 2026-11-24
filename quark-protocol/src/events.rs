@@ -1,7 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-//! Names of the events the backend pushes to the UI, with their payloads.
+//! Names of the events the backend pushes to the UI, with their payloads,
+//! and the sink the backend crates emit them through.
+
+use serde::Serialize;
+
+/// Where backend services send events. The Tauri shell implements this by
+/// forwarding to the webview; tests collect events in memory.
+pub trait EventSink: Send + Sync + 'static {
+    fn emit(&self, event: &str, payload: serde_json::Value);
+}
+
+/// Serialise `payload` and send it through `sink`.
+///
+/// Serialisation of protocol types cannot fail; should a custom payload fail
+/// to serialise the event is dropped rather than panicking a service thread.
+pub fn emit<T: Serialize + ?Sized>(sink: &dyn EventSink, event: &str, payload: &T) {
+    if let Ok(value) = serde_json::to_value(payload) {
+        sink.emit(event, value);
+    }
+}
+
+/// An [`EventSink`] that drops everything.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NullSink;
+
+impl EventSink for NullSink {
+    fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+}
 
 /// Files changed on disk. Payload: [`crate::fs::FsChanged`].
 pub const FS_CHANGED: &str = "fs:changed";

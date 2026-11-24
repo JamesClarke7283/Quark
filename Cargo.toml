@@ -7,7 +7,12 @@ members = [
     "quark-protocol",
     "quark-syntax",
     "quark-editor",
+    "quark-proc",
     "quark-core",
+    "quark-term",
+    "quark-run",
+    "quark-git",
+    "quark-analysis",
     "quark-lang",
     "quark-debug",
     "quark-ai",
@@ -31,7 +36,12 @@ homepage = "https://github.com/JamesClarke7283/Quark"
 quark-protocol = { path = "quark-protocol" }
 quark-syntax = { path = "quark-syntax" }
 quark-editor = { path = "quark-editor" }
+quark-proc = { path = "quark-proc" }
 quark-core = { path = "quark-core" }
+quark-term = { path = "quark-term" }
+quark-run = { path = "quark-run" }
+quark-git = { path = "quark-git" }
+quark-analysis = { path = "quark-analysis" }
 quark-lang = { path = "quark-lang" }
 quark-debug = { path = "quark-debug" }
 quark-ai = { path = "quark-ai" }

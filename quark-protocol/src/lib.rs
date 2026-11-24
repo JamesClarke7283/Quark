@@ -32,5 +32,6 @@ pub mod settings;
 pub mod task;
 pub mod term;
 pub mod testing;
+pub mod text;
 
 pub use common::*;

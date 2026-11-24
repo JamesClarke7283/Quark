@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 /// A zero-based position in a text document.
 ///
 /// `col` counts Unicode scalar values from the start of the line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 pub struct Pos {
     pub line: u32,
     pub col: u32,
@@ -36,7 +38,10 @@ impl Range {
 
     /// A zero-width range at `pos`.
     pub const fn point(pos: Pos) -> Self {
-        Self { start: pos, end: pos }
+        Self {
+            start: pos,
+            end: pos,
+        }
     }
 
     /// A range covering columns `[start_col, end_col)` of one line.
@@ -152,7 +157,10 @@ pub enum ErrorKind {
 
 impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into() }
+        Self {
+            kind,
+            message: message.into(),
+        }
     }
     pub fn other(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Other, message)
@@ -249,7 +257,8 @@ impl Language {
             }
             ".gitignore" | ".gitattributes" | ".dockerignore" | ".npmrc" | ".editorconfig"
             | ".taurignore" | ".prettierignore" => return Language::Ini,
-            "bun.lock" | ".babelrc" | ".eslintrc" | ".prettierrc" | "tsconfig.json" | "jsconfig.json" => {
+            "bun.lock" | ".babelrc" | ".eslintrc" | ".prettierrc" | "tsconfig.json"
+            | "jsconfig.json" => {
                 return Language::Json;
             }
             _ => {}

@@ -288,7 +288,12 @@ pub struct GitSettings {
 
 impl Default for GitSettings {
     fn default() -> Self {
-        Self { gutter: true, auto_fetch: false, confirm_discard: true, sign_off: false }
+        Self {
+            gutter: true,
+            auto_fetch: false,
+            confirm_discard: true,
+            sign_off: false,
+        }
     }
 }
 
@@ -478,7 +483,10 @@ impl Layout {
             if let Some(i) = dock.panels.iter().position(|p| *p == panel) {
                 dock.panels.remove(i);
                 if dock.active == Some(panel) {
-                    dock.active = dock.panels.get(i.min(dock.panels.len().saturating_sub(1))).copied();
+                    dock.active = dock
+                        .panels
+                        .get(i.min(dock.panels.len().saturating_sub(1)))
+                        .copied();
                 }
                 if dock.panels.is_empty() {
                     dock.visible = false;
@@ -596,7 +604,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
         let partial: Settings = serde_json::from_str(r#"{"editor":{"tab_size":2}}"#).unwrap();
         assert_eq!(partial.editor.tab_size, 2);
-        assert_eq!(partial.editor.font_size, EditorSettings::default().font_size);
+        assert_eq!(
+            partial.editor.font_size,
+            EditorSettings::default().font_size
+        );
         assert_eq!(partial.layout, Layout::default());
     }
 

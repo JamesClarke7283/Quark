@@ -3,7 +3,7 @@
 
 [package]
 name = "quark-lang"
-description = "Language intelligence for Quark: LSP client plus native Python and JavaScript/TypeScript analysis."
+description = "Language intelligence for Quark: document store, LSP client and the facade over native analysis."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

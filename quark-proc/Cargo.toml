@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+[package]
+name = "quark-proc"
+description = "Child-process plumbing shared by Quark's backend crates: tool lookup, a sane environment and command builders."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[features]
+# Adds `tokio_command` for crates that drive children asynchronously.
+tokio = ["dep:tokio"]
+
+[dependencies]
+which = { workspace = true }
+dirs = { workspace = true }
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+[package]
+name = "quark-term"
+description = "Pseudo-terminal sessions for Quark's integrated terminals and task runner."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+quark-protocol = { workspace = true }
+quark-proc = { workspace = true }
+base64 = { workspace = true }
+parking_lot = { workspace = true }
+portable-pty = "0.9.0"
+serde_json = { workspace = true }

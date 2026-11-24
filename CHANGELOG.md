@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to Quark are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Versions below 1.0
+are alpha quality.
+
+## 0.1.0 — 2026-11-24
+
+The first tagged release.
+
+### Added
+
+- The workbench: an activity rail with tooltips, panels that can be dragged
+  between the left, right and bottom docks, a command palette, tabs, a status
+  bar, and settings with a "Reset panel layout" button.
+- Material Design 3 Expressive theming: light and dark following the system,
+  six accent "flavours", a colour picker, four colour styles and three
+  contrast levels.
+- A code editor written in Rust: multiple cursors, find and replace, snippets,
+  bracket matching, comment toggling, syntax highlighting for some twenty
+  languages, Git change markers and breakpoints in the gutter.
+- Language intelligence for Rust (rust-analyzer), Python (built on Ruff) and
+  JavaScript/TypeScript (built on oxc), with optional external language
+  servers for Python and TypeScript: diagnostics, completion, hover, signature
+  help, definitions, references, rename, formatting, code actions, outline.
+- Build and Run buttons that detect Cargo, Python and `package.json` targets;
+  run markers beside `main` functions and tests; `.quark/tasks.toml` for
+  custom build, run, test and debug tasks.
+- A debugger for Rust and other native programs (gdb, lldb-dap, CodeLLDB),
+  Python (debugpy) and JavaScript/TypeScript (Node.js and Bun): breakpoints,
+  stepping, call stack, variables, watches and a debug console.
+- A test explorer for `cargo test`, pytest, unittest, `bun test`,
+  `node --test`, Vitest and Jest.
+- Source control: status, staging, discarding, commits, branches, fetch, pull,
+  push, stash, history and a diff view.
+- Integrated terminals, a run log, a Problems panel and project-wide search
+  and replace.
+- Markdown preview and an image viewer.
+- An assistant with its own harness: any number of OpenAI-compatible and
+  Ollama providers, a catalogue of provider presets imported from opencode,
+  "Sign in with ChatGPT", conversations kept per folder, and an agent mode
+  with file, search, command, diagnostics and browser tools behind approvals.
+- An embedded browser pane for the application under test, which the
+  assistant can drive.
+- Continuous integration for Linux, Windows and macOS, and a release workflow
+  that also attempts Android and iOS.
+
+### Known limitations
+
+- Developed and exercised on Linux. Windows and macOS builds come from CI and
+  have not been used day to day; Android and iOS builds are experimental.
+- Edits that span files (rename, some code actions) do not create, rename or
+  delete files yet.
+- The debugger for Bun follows the documented protocol but has not been run
+  against Bun itself.
+- The installers are not signed.

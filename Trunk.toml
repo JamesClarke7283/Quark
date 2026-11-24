@@ -1,0 +1,12 @@
+[build]
+target = "./src-ui/index.html"
+dist = "./src-ui/dist"
+minify = "on_release"
+
+[watch]
+ignore = ["./src-tauri"]
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 1420
+open = false

@@ -7,6 +7,7 @@
 //! with [`context_menu`], [`open_menu_for`] or [`open_menu_at`]; the
 //! [`MenuHost`] mounted at the root renders it.
 
+use crate::util::Handler;
 use leptos::{html, prelude::*};
 use wasm_bindgen::JsCast;
 
@@ -27,7 +28,7 @@ pub enum MenuItem {
         disabled: bool,
         /// A destructive action.
         danger: bool,
-        run: Callback<()>,
+        run: Handler<()>,
     },
     Separator,
     /// A quiet heading for the items below it.
@@ -43,7 +44,7 @@ impl MenuItem {
             checked: None,
             disabled: false,
             danger: false,
-            run: Callback::new(move |()| run()),
+            run: Handler::new(move |()| run()),
         }
     }
 
@@ -63,7 +64,7 @@ impl MenuItem {
             checked: None,
             disabled: false,
             danger: false,
-            run: Callback::new(move |()| {
+            run: Handler::new(move |()| {
                 app.exec(id);
             }),
         }
@@ -255,7 +256,7 @@ fn OpenMenu(menu: MenuState) -> impl IntoView {
                 run,
                 disabled: false,
                 ..
-            }) => Some(*run),
+            }) => Some(run.clone()),
             _ => None,
         });
         if let Some(action) = action {

@@ -7,6 +7,7 @@
 //! undone (deleting, discarding) and for input that an action needs (a new
 //! file's name). Everything else uses inline UI or a snackbar.
 
+use crate::util::Handler;
 use leptos::{html, prelude::*};
 
 use super::button::ButtonKind;
@@ -18,7 +19,7 @@ pub struct DialogInput {
     pub value: RwSignal<String>,
     pub placeholder: String,
     /// Returns a message when the value is not acceptable.
-    pub validate: Option<Callback<String, Option<String>>>,
+    pub validate: Option<Handler<String, Option<String>>>,
     /// Select only the part before the extension when the dialog opens
     /// (renaming files).
     pub select_stem: bool,
@@ -31,7 +32,7 @@ pub struct DialogButton {
     /// The button Enter activates; it is disabled while the input is invalid.
     pub primary: bool,
     /// Receives the input's value (empty when there is no input).
-    pub run: Callback<String>,
+    pub run: Handler<String>,
 }
 
 #[derive(Clone)]
@@ -54,7 +55,7 @@ impl DialogButton {
             label: label.into(),
             kind,
             primary: false,
-            run: Callback::new(run),
+            run: Handler::new(run),
         }
     }
     pub fn primary(mut self) -> Self {
@@ -101,7 +102,7 @@ pub fn prompt(
     label: impl Into<String>,
     initial: impl Into<String>,
     confirm_label: impl Into<String>,
-    validate: Option<Callback<String, Option<String>>>,
+    validate: Option<Handler<String, Option<String>>>,
     on_submit: impl Fn(String) + Send + Sync + 'static,
 ) {
     let initial = initial.into();
@@ -112,7 +113,9 @@ pub fn prompt(
         input: Some(DialogInput {
             label: label.into(),
             select_stem: initial.contains('.'),
-            value: RwSignal::new(initial),
+            // Prompts are often opened from a menu, whose scope ends as it
+            // closes; the dialog's text must outlive it.
+            value: app.lasting(|| RwSignal::new(initial)),
             placeholder: String::new(),
             validate,
         }),
@@ -141,9 +144,13 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
 
     let input = dialog.input.clone();
     let value = input.as_ref().map(|input| input.value);
-    let validate = input.as_ref().and_then(|input| input.validate);
+    // The handlers are kept in this view's own scope while it is shown.
+    let validate = input
+        .as_ref()
+        .and_then(|input| input.validate.clone())
+        .map(StoredValue::new);
     let problem = Memo::new(move |_| match (value, validate) {
-        (Some(value), Some(validate)) => validate.run(value.get()),
+        (Some(value), Some(validate)) => validate.with_value(|validate| validate.run(value.get())),
         _ => None,
     });
     let blocked = Memo::new(move |_| {
@@ -175,13 +182,15 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
         .buttons
         .iter()
         .find(|button| button.primary)
-        .map(|button| button.run);
+        .map(|button| StoredValue::new(button.run.clone()));
     let submit = move || {
         if blocked.get_untracked() {
             return;
         }
         if let Some(run) = primary {
             let text = value.map(|value| value.get_untracked()).unwrap_or_default();
+            // Closing ends this view's scope: take the handler out first.
+            let run = run.get_value();
             close();
             run.run(text);
         }
@@ -191,7 +200,7 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
         .buttons
         .iter()
         .map(|button| {
-            let run = button.run;
+            let run = StoredValue::new(button.run.clone());
             let is_primary = button.primary;
             let class = match button.kind {
                 ButtonKind::Filled => "btn btn-filled",
@@ -214,6 +223,7 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
                     disabled=move || is_primary && blocked.get()
                     on:click=move |_| {
                         let text = value.map(|value| value.get_untracked()).unwrap_or_default();
+                        let run = run.get_value();
                         close();
                         run.run(text);
                     }

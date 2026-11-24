@@ -3,6 +3,7 @@
 
 //! Snackbars: brief messages about something that just happened.
 
+use crate::util::Handler;
 use leptos::prelude::*;
 
 use crate::state::use_app;
@@ -22,7 +23,7 @@ pub struct Toast {
     pub kind: ToastKind,
     pub message: String,
     /// An optional action: its label and what it does.
-    pub action: Option<(String, Callback<()>)>,
+    pub action: Option<(String, Handler<()>)>,
     /// How long it stays; 0 keeps it until dismissed.
     pub duration_ms: u32,
 }
@@ -63,7 +64,7 @@ impl Toast {
         label: impl Into<String>,
         run: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        self.action = Some((label.into(), Callback::new(move |()| run())));
+        self.action = Some((label.into(), Handler::new(move |()| run())));
         self.duration_ms = self.duration_ms.max(8000);
         self
     }

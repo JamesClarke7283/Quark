@@ -467,6 +467,8 @@ pub struct App {
     commands: RwSignal<Vec<Command>>,
     hooks: RwSignal<Hooks>,
     next_id: StoredValue<u32>,
+    /// The owner of everything that lives as long as the application.
+    root: StoredValue<Owner>,
 }
 
 /// The shared state of the running application.
@@ -514,12 +516,20 @@ impl App {
             commands: RwSignal::new(Vec::new()),
             hooks: RwSignal::new(Hooks::default()),
             next_id: StoredValue::new(1),
+            root: StoredValue::new(Owner::current().unwrap_or_default()),
         };
         provide_context(app);
         app
     }
 
     /// A number unique within this run of the application.
+    /// Run `create` under the application's own reactive owner, so that the
+    /// signals it makes are not disposed with the component, menu or dialog
+    /// that happened to ask for them.
+    pub fn lasting<T>(&self, create: impl FnOnce() -> T) -> T {
+        self.root.get_value().with(create)
+    }
+
     pub fn next_id(&self) -> u32 {
         let id = self.next_id.get_value();
         self.next_id.set_value(id.wrapping_add(1).max(1));

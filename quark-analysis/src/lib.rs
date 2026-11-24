@@ -21,6 +21,7 @@ use std::{
 mod data;
 mod index;
 mod js;
+mod js_format;
 mod python;
 mod util;
 
@@ -190,6 +191,7 @@ pub fn format(source: &Source<'_>) -> Result<Option<String>> {
         Language::Python => python::format::format(source),
         Language::Json => data::json::format(source.path, source.text),
         Language::Toml => data::toml::format(source.text),
+        language if is_js(language) => js_format::format(source),
         _ => Ok(None),
     }
 }

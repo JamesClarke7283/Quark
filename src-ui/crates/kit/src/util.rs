@@ -323,6 +323,30 @@ pub fn query_param(name: &str) -> Option<String> {
         .get(name)
 }
 
+/// A callback that belongs to whoever holds it.
+///
+/// Leptos' own `Callback` lives in the reactive scope that created it and
+/// dies with that scope. Menus, dialogs and toasts are described in one
+/// scope (often a menu item being clicked) and used after it has ended, so
+/// their actions are kept in this type instead.
+pub struct Handler<A, R = ()>(std::sync::Arc<dyn Fn(A) -> R + Send + Sync>);
+
+impl<A, R> Handler<A, R> {
+    pub fn new(run: impl Fn(A) -> R + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(run))
+    }
+
+    pub fn run(&self, argument: A) -> R {
+        (self.0)(argument)
+    }
+}
+
+impl<A, R> Clone for Handler<A, R> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

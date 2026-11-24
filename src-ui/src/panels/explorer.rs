@@ -151,7 +151,9 @@ impl Tree {
                     .map(|entries| entries.iter().map(|entry| entry.name.clone()).collect())
             })
             .unwrap_or_default();
-        let validate = Callback::new(move |name: String| validate_name(&name, &siblings, true));
+        let validate = quark_ui_kit::util::Handler::new(move |name: String| {
+            validate_name(&name, &siblings, true)
+        });
         let root = self.root().unwrap_or_default();
         let location = relative_path(&root, &dir);
         let label = if location.is_empty() {
@@ -229,7 +231,7 @@ impl Tree {
             .unwrap_or_default();
         let validate = {
             let current = current.clone();
-            Callback::new(move |name: String| {
+            quark_ui_kit::util::Handler::new(move |name: String| {
                 if name.trim() == current {
                     None
                 } else {

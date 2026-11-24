@@ -1357,6 +1357,22 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 on:pointerup=on_pointer_up
                 on:pointercancel=on_pointer_up
                 on:contextmenu=move |event| {
+                    // In the gutter the menu is about breakpoints.
+                    if let Some(Hit::Gutter { line, .. }) = hit(&event) {
+                        let target = path.get_value();
+                        let (toggle, condition, log) = (target.clone(), target.clone(), target);
+                        context_menu(
+                            app,
+                            &event,
+                            vec![
+                                MenuItem::action("Toggle breakpoint", move || toggle_breakpoint(app, &toggle, line))
+                                    .icon("radio_button_checked"),
+                                MenuItem::action("Pause here only when\u{2026}", move || edit_breakpoint(app, &condition, line, false)),
+                                MenuItem::action("Log a message here\u{2026}", move || edit_breakpoint(app, &log, line, true)),
+                            ],
+                        );
+                        return;
+                    }
                     let items = vec![
                         MenuItem::command(app, "editor.goToDefinition"),
                         MenuItem::command(app, "editor.format"),
@@ -1615,6 +1631,85 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
 }
 
 /// Add or remove the breakpoint on a line, and tell the debugger.
+/// Ask for the condition under which the breakpoint on `line` pauses the
+/// program, or for the message it logs instead of pausing (`log`). The
+/// breakpoint is created when the line has none; an empty answer makes it
+/// an ordinary breakpoint again.
+pub fn edit_breakpoint(app: App, path: &str, line: u32, log: bool) {
+    let current = app.breakpoints.with_untracked(|all| {
+        all.get(path).and_then(|list| {
+            list.iter()
+                .find(|breakpoint| breakpoint.line == line)
+                .cloned()
+        })
+    });
+    let initial = current
+        .as_ref()
+        .and_then(|breakpoint| {
+            if log {
+                breakpoint.log_message.clone()
+            } else {
+                breakpoint.condition.clone()
+            }
+        })
+        .unwrap_or_default();
+    let path = path.to_owned();
+    let (title, label) = if log {
+        (
+            "Log a message instead of pausing",
+            "Message; put expressions in {braces}",
+        )
+    } else {
+        (
+            "Pause only when this is true",
+            "Expression in the program's language",
+        )
+    };
+    quark_ui_kit::ui::dialog::prompt(
+        app,
+        title,
+        label,
+        initial,
+        "Set breakpoint",
+        None,
+        move |text| {
+            let text = text.trim().to_owned();
+            let value = (!text.is_empty()).then_some(text);
+            let mut list: Vec<SourceBreakpoint> = app
+                .breakpoints
+                .with_untracked(|all| all.get(&path).cloned().unwrap_or_default());
+            let at = match list.iter().position(|breakpoint| breakpoint.line == line) {
+                Some(at) => at,
+                None => {
+                    list.push(SourceBreakpoint {
+                        line,
+                        enabled: true,
+                        ..SourceBreakpoint::default()
+                    });
+                    list.sort_by_key(|breakpoint| breakpoint.line);
+                    list.iter()
+                        .position(|breakpoint| breakpoint.line == line)
+                        .unwrap_or(0)
+                }
+            };
+            if log {
+                list[at].log_message = value;
+            } else {
+                list[at].condition = value;
+            }
+            let path = path.clone();
+            app.breakpoints.update(|all| {
+                all.insert(path.clone(), list.clone());
+            });
+            spawn(async move {
+                if let Err(error) = api::debug_set_breakpoints(&path, &list).await {
+                    app.error("Could not set the breakpoint", &error);
+                }
+            });
+        },
+    );
+}
+
 pub fn toggle_breakpoint(app: App, path: &str, line: u32) {
     let mut list: Vec<SourceBreakpoint> = app
         .breakpoints

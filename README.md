@@ -65,7 +65,7 @@ not an editor component, not a single npm package.
 | ------------------------ | ------------------------------------------------- | ------------------- | ------------------------------------ | --------------------- |
 | Rust                     | [rust-analyzer]                                   | rustfmt (through rust-analyzer) | Cargo                    | gdb, lldb-dap, CodeLLDB |
 | Python                   | Built in ([Ruff]'s parser, linter and type model); optionally ty, basedpyright, Pyright or python-lsp-server | Built in (Ruff's formatter) | The interpreter of your virtual environment, uv, pytest, unittest | debugpy |
-| JavaScript and TypeScript | Built in ([oxc]'s parser and semantic analysis); optionally typescript-language-server, vtsls or tsgo | Built in | Node.js and Bun, `package.json` scripts, Vitest, Jest | Built in (the runtimes' inspector protocol) |
+| JavaScript and TypeScript | Built in ([oxc]'s parser and semantic analysis); optionally typescript-language-server, vtsls or tsgo | Built in ([Biome]'s formatter) | Node.js and Bun, `package.json` scripts, Vitest, Jest | Built in (the runtimes' inspector protocol) |
 | JSON, TOML               | Built in                                          | Built in            |                                      |                       |
 
 Wherever a Rust library does the job, Quark uses it in-process instead of
@@ -241,7 +241,7 @@ repository's Actions secrets for release builds.
 - The "official" Rust libraries for the model APIs are the community's:
   [async-openai] and [ollama-rs]. Neither OpenAI nor Ollama publishes a Rust
   SDK of its own.
-- Quark stands on [Tauri], [Leptos], [Ruff], [oxc], [gitoxide], ripgrep's
+- Quark stands on [Tauri], [Leptos], [Ruff], [oxc], [Biome], [gitoxide], ripgrep's
   crates, `ropey`, `vt100`, `pulldown-cmark`, `material-colors` and many more.
   Thank you.
 
@@ -260,6 +260,7 @@ Copyright (C) 2026 James David Clarke
 [rust-analyzer]: https://rust-analyzer.github.io/
 [Ruff]: https://docs.astral.sh/ruff/
 [oxc]: https://oxc.rs/
+[Biome]: https://biomejs.dev/
 [gitoxide]: https://github.com/GitoxideLabs/gitoxide
 [uv]: https://docs.astral.sh/uv/
 [Ollama]: https://ollama.com/

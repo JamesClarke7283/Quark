@@ -39,8 +39,10 @@ struct Draft {
 }
 
 impl Draft {
-    fn new(kind: ProviderKind) -> Draft {
-        Draft {
+    /// A blank draft. Its signals belong to the application, not to the
+    /// button that asked for it: that button is gone once the form shows.
+    fn new(app: App, kind: ProviderKind) -> Draft {
+        app.lasting(|| Draft {
             id: StoredValue::new(None),
             preset: StoredValue::new(None),
             kind: StoredValue::new(kind),
@@ -54,11 +56,11 @@ impl Draft {
             models: RwSignal::new(String::new()),
             default_model: RwSignal::new(String::new()),
             saving: RwSignal::new(false),
-        }
+        })
     }
 
-    fn from_preset(preset: &ProviderPreset) -> Draft {
-        let draft = Draft::new(preset.kind);
+    fn from_preset(app: App, preset: &ProviderPreset) -> Draft {
+        let draft = Draft::new(app, preset.kind);
         draft.preset.set_value(Some(preset.id.clone()));
         draft.env_names.set_value(preset.env.clone());
         draft.name.set(preset.name.clone());
@@ -67,8 +69,8 @@ impl Draft {
         draft
     }
 
-    fn from_config(provider: &ProviderConfig) -> Draft {
-        let draft = Draft::new(provider.kind);
+    fn from_config(app: App, provider: &ProviderConfig) -> Draft {
+        let draft = Draft::new(app, provider.kind);
         draft.id.set_value(Some(provider.id.clone()));
         draft.preset.set_value(provider.preset_id.clone());
         draft.has_key.set_value(
@@ -328,7 +330,7 @@ fn ProviderCard(
                                 kind=ButtonKind::Text
                                 small=true
                                 icon="edit"
-                                on_click=move |_| mode.set(Mode::Editing(Draft::from_config(&config.get_value())))
+                                on_click=move |_| mode.set(Mode::Editing(Draft::from_config(app, &config.get_value())))
                             />
                         }
                     })}
@@ -356,7 +358,7 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
         }
     });
     let custom = move |kind: ProviderKind, name: &'static str, url: &'static str| {
-        let draft = Draft::new(kind);
+        let draft = Draft::new(app, kind);
         draft.name.set(name.to_owned());
         draft.base_url.set(url.to_owned());
         mode.set(Mode::Editing(draft));
@@ -429,7 +431,7 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
                             .map(|preset| {
                                 let chosen = preset.clone();
                                 view! {
-                                    <button type="button" class="row state h-auto w-full gap-3 py-1.5 text-left" on:click=move |_| mode.set(Mode::Editing(Draft::from_preset(&chosen)))>
+                                    <button type="button" class="row state h-auto w-full gap-3 py-1.5 text-left" on:click=move |_| mode.set(Mode::Editing(Draft::from_preset(app, &chosen)))>
                                         <span class="min-w-0 flex-1">
                                             <span class="block truncate">{preset.name.clone()}</span>
                                             <span class="block truncate font-mono text-xs text-on-surface-variant">{preset.base_url.clone()}</span>

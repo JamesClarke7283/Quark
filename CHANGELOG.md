@@ -21,7 +21,7 @@ The first tagged release.
   bracket matching, comment toggling, syntax highlighting for some twenty
   languages, Git change markers and breakpoints in the gutter.
 - Language intelligence for Rust (rust-analyzer), Python (built on Ruff) and
-  JavaScript/TypeScript (built on oxc), with optional external language
+  JavaScript/TypeScript (built on oxc and Biome), with optional external language
   servers for Python and TypeScript: diagnostics, completion, hover, signature
   help, definitions, references, rename, formatting, code actions, outline.
 - Build and Run buttons that detect Cargo, Python and `package.json` targets;
@@ -54,4 +54,6 @@ The first tagged release.
   delete files yet.
 - The debugger for Bun follows the documented protocol but has not been run
   against Bun itself.
+- JavaScript and TypeScript are formatted in one fixed style (two spaces,
+  double quotes, semicolons); project formatter settings are not read yet.
 - The installers are not signed.

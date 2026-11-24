@@ -3,6 +3,7 @@
 
 //! The panels that live in the docks.
 
+mod browser;
 mod explorer;
 mod outline;
 pub mod problems;
@@ -12,7 +13,6 @@ pub mod testing;
 
 use leptos::prelude::*;
 use quark_protocol::settings::PanelId;
-use quark_ui_kit::prelude::*;
 
 /// The view of a panel.
 pub fn view(panel: PanelId) -> AnyView {
@@ -24,20 +24,11 @@ pub fn view(panel: PanelId) -> AnyView {
         PanelId::Outline => view! { <outline::OutlinePanel /> }.into_any(),
         PanelId::Debug => view! { <crate::debugger::DebugPanel /> }.into_any(),
         PanelId::Assistant => view! { <crate::assistant::AssistantPanel /> }.into_any(),
+        PanelId::Browser => view! { <browser::BrowserPanel /> }.into_any(),
         PanelId::DebugConsole => view! { <crate::debugger::DebugConsolePanel /> }.into_any(),
         PanelId::Problems => view! { <problems::ProblemsPanel /> }.into_any(),
         PanelId::Terminal => view! { <crate::terminal::TerminalPanel /> }.into_any(),
         PanelId::RunLog => view! { <crate::terminal::RunLogPanel /> }.into_any(),
-        other => view! { <Placeholder panel=other /> }.into_any(),
-    }
-}
-
-/// Stands in for a panel whose view is not linked in.
-#[component]
-fn Placeholder(panel: PanelId) -> impl IntoView {
-    view! {
-        <PanelHeader title=panel.title() />
-        <EmptyState icon=panel.icon() title=panel.title() hint="This panel is not available in this build." />
     }
 }
 

@@ -30,6 +30,9 @@ use tauri::{AppHandle, Emitter, Manager};
 /// The label of the pane's webview.
 const LABEL: &str = "browser";
 const BLANK: &str = "about:blank";
+/// What the pane shows before an address is entered: a page in the
+/// system's colours that says what to do. It has no scripts.
+const START_PAGE: &str = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Cmeta%20name%3D%22color-scheme%22%20content%3D%22light%20dark%22%3E%3Ctitle%3ENew%20page%3C%2Ftitle%3E%3Cbody%20style%3D%22margin%3A0%3Bheight%3A100vh%3Bdisplay%3Agrid%3Bplace-items%3Acenter%3Bfont%3A15px%20system-ui%2Csans-serif%3Bopacity%3A.7%22%3E%3Cp%3EEnter%20an%20address%20above%20to%20open%20a%20page.%3C%2Fp%3E";
 /// How long a script in the page may take.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Console entries kept for the interface and the assistant.
@@ -244,7 +247,7 @@ mod pane {
                         .window();
                     let start = match target {
                         Some(target) => target,
-                        None => normalize_url(BLANK)?,
+                        None => START_PAGE.parse().map_err(|error| failed("be created", error))?,
                     };
                     let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(start))
                         .initialization_script(CONSOLE_HOOK)
@@ -257,7 +260,7 @@ mod pane {
                             let url = payload.url().to_string();
                             let loading = matches!(payload.event(), PageLoadEvent::Started);
                             state.browser.changed(&app, |data| {
-                                data.url = if url == BLANK { String::new() } else { url };
+                                data.url = if url == BLANK || url.starts_with("data:") { String::new() } else { url };
                                 data.loading = loading;
                                 if loading {
                                     data.title.clear();

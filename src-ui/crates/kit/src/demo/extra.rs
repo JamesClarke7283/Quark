@@ -7,6 +7,10 @@
 use leptos::prelude::set_timeout;
 use quark_protocol::{
     Pos, Range, Result,
+    ai::{
+        AiEvent, AiEventEnvelope, AiMessage, AiMode, AiPart, AiRole, AiSession, AiSessionSummary, AuthState, ModelInfo,
+        ProviderConfig, ProviderKind, ProviderPreset, ProviderProbe, TokenUsage, ToolResult, ToolStatus, WireApi,
+    },
     debug::{
         DebugEvent, DebugEventEnvelope, DebugSessionInfo, DebugThread, EvalResult, OutputCategory, Scope, SessionState,
         StackFrame, Variable,
@@ -182,6 +186,177 @@ fn variable(name: &str, value: &str, kind: &str, reference: i64) -> Variable {
         variables_ref: reference,
         evaluate_name: Some(name.to_owned()),
     }
+}
+
+const CHAT: &str = "demo-chat";
+
+fn ai(event: AiEvent) {
+    emit(events::AI_EVENT, &AiEventEnvelope { session_id: CHAT.to_owned(), event });
+}
+
+fn model(id: &str, name: &str, efforts: &[&str]) -> ModelInfo {
+    ModelInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        context_window: Some(400_000),
+        max_output: Some(32_000),
+        tools: true,
+        reasoning: !efforts.is_empty(),
+        vision: true,
+        efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+    }
+}
+
+fn providers() -> Vec<ProviderConfig> {
+    let provider = |id: &str, name: &str, kind: ProviderKind, url: &str, auth: AuthState, models: Vec<ModelInfo>| ProviderConfig {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind,
+        base_url: url.to_owned(),
+        wire_api: WireApi::ChatCompletions,
+        api_key_env: None,
+        auth,
+        headers: Default::default(),
+        preset_id: None,
+        enabled: true,
+        default_model: models.first().map(|model| model.id.clone()),
+        models,
+    };
+    vec![
+        provider(
+            "moonshot",
+            "Moonshot AI",
+            ProviderKind::OpenAiCompatible,
+            "https://api.moonshot.ai/v1",
+            AuthState::ApiKey { source: "stored".to_owned() },
+            vec![model("kimi-k3", "Kimi K3", &["low", "medium", "high"]), model("kimi-k3-turbo", "Kimi K3 Turbo", &[])],
+        ),
+        provider(
+            "ollama",
+            "Ollama",
+            ProviderKind::Ollama,
+            "http://localhost:11434",
+            AuthState::None,
+            vec![model("qwen3-coder:30b", "qwen3-coder:30b", &[]), model("devstral:24b", "devstral:24b", &[])],
+        ),
+        provider(
+            "chatgpt",
+            "ChatGPT",
+            ProviderKind::ChatGpt,
+            "",
+            AuthState::SignedIn { account: Some("ada@example.org".to_owned()), expires_ms: None },
+            vec![model("gpt-6.2-sol", "GPT-6.2 Sol", &["low", "medium", "high"])],
+        ),
+    ]
+}
+
+fn presets() -> Vec<ProviderPreset> {
+    let preset = |id: &str, name: &str, url: &str, local: bool, models: usize| ProviderPreset {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind: if id == "ollama" { ProviderKind::Ollama } else { ProviderKind::OpenAiCompatible },
+        base_url: url.to_owned(),
+        env: vec![format!("{}_API_KEY", id.to_uppercase())],
+        doc: None,
+        wire_api: WireApi::ChatCompletions,
+        local,
+        rank: None,
+        models: (0..models).map(|n| model(&format!("model-{n}"), "", &[])).collect(),
+    };
+    vec![
+        preset("openai", "OpenAI", "https://api.openai.com/v1", false, 24),
+        preset("ollama", "Ollama (local)", "http://localhost:11434", true, 0),
+        preset("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", true, 0),
+        preset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", false, 40),
+        preset("moonshotai", "Moonshot AI", "https://api.moonshot.ai/v1", false, 9),
+        preset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", false, 4),
+        preset("google", "Google", "https://generativelanguage.googleapis.com/v1beta/openai", false, 18),
+        preset("anthropic", "Anthropic", "https://api.anthropic.com/v1", false, 12),
+        preset("xai", "xAI", "https://api.x.ai/v1", false, 10),
+        preset("mistral", "Mistral", "https://api.mistral.ai/v1", false, 16),
+        preset("groq", "Groq", "https://api.groq.com/openai/v1", false, 14),
+    ]
+}
+
+/// Stream `text` into message `id` in small pieces starting at `at` ms;
+/// returns when the last piece has been sent.
+fn stream_text(id: &'static str, text: &'static str, at: u64) -> u64 {
+    let mut when = at;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let cut = rest.char_indices().nth(14).map_or(rest.len(), |(index, _)| index);
+        let (piece, tail) = rest.split_at(cut);
+        rest = tail;
+        later(when, move || ai(AiEvent::TextDelta { message_id: id.to_owned(), text: piece.to_owned() }));
+        when += 24;
+    }
+    when
+}
+
+const EDIT_DIFF: &str = "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -20,5 +20,6 @@\n     /// Electric charge in units of e, times three.\n     fn charge_thirds(&self) -> i32 {\n-        self.quarks.iter().map(|quark| quark.charge_thirds()).sum()\n+        let thirds: i32 = self.quarks.iter().map(|quark| quark.charge_thirds()).sum();\n+        debug_assert_eq!(thirds % 3, 0, \"hadrons have whole charges\");\n+        thirds\n     }\n";
+
+/// Play the assistant's side of the demo conversation.
+fn play_chat(text: String) {
+    ai(AiEvent::UserMessage {
+        message: AiMessage {
+            id: "u1".to_owned(),
+            role: AiRole::User,
+            parts: vec![AiPart::Text { text }],
+            created_ms: 0,
+            model: None,
+            usage: None,
+            error: None,
+        },
+    });
+    ai(AiEvent::TitleChanged { title: "Check the charge calculation".to_owned() });
+    later(250, || {
+        ai(AiEvent::MessageStarted { message_id: "a1".to_owned(), model: "kimi-k3".to_owned() });
+        ai(AiEvent::ReasoningDelta {
+            message_id: "a1".to_owned(),
+            text: "The charge is computed in src/main.rs. I should read it before saying anything.".to_owned(),
+        });
+    });
+    let done = stream_text("a1", "I'll look at how the charge is worked out.", 500);
+    later(done + 60, || {
+        ai(AiEvent::ToolCall {
+            message_id: "a1".to_owned(),
+            call_id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            args: "{\"path\":\"src/main.rs\"}".to_owned(),
+            summary: "Read src/main.rs".to_owned(),
+            status: ToolStatus::Running,
+        });
+    });
+    later(done + 420, || {
+        ai(AiEvent::ToolResult {
+            call_id: "c1".to_owned(),
+            status: ToolStatus::Done,
+            result: ToolResult {
+                ok: true,
+                output: "    21\t    /// Electric charge in units of e, times three.\n    22\t    fn charge_thirds(&self) -> i32 {\n    23\t        self.quarks.iter().map(|quark| quark.charge_thirds()).sum()\n    24\t    }".to_owned(),
+                diff: None,
+                paths: Vec::new(),
+            },
+        });
+        ai(AiEvent::MessageFinished { message_id: "a1".to_owned(), usage: Some(TokenUsage { input: 2140, output: 96, cached: 0, reasoning: 31 }) });
+        ai(AiEvent::MessageStarted { message_id: "a2".to_owned(), model: "kimi-k3".to_owned() });
+    });
+    let done = stream_text(
+        "a2",
+        "`Hadron::charge_thirds` sums the charge of each quark in thirds of *e*:\n\n```rust\nself.quarks.iter().map(|quark| quark.charge_thirds()).sum()\n```\n\nThat is right for baryons and mesons alike. Two things are worth tightening:\n\n- nothing checks that the total is a **whole** charge;\n- `main` prints `{}/3` even when the thirds divide evenly.\n\nI'll add the check first.",
+        done + 520,
+    );
+    later(done + 80, || {
+        ai(AiEvent::ToolCall {
+            message_id: "a2".to_owned(),
+            call_id: "c2".to_owned(),
+            name: "edit_file".to_owned(),
+            args: "{\"path\":\"src/main.rs\"}".to_owned(),
+            summary: "Edit src/main.rs".to_owned(),
+            status: ToolStatus::Pending,
+        });
+        ai(AiEvent::ToolStatus { call_id: "c2".to_owned(), status: ToolStatus::AwaitingApproval });
+    });
 }
 
 fn symbols() -> Vec<DocSymbol> {
@@ -492,6 +667,76 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
             ok(())
         }
         "debug_pause" | "debug_send_input" => ok(()),
+        "ai_providers" => ok(providers()),
+        "ai_presets" => ok(presets()),
+        "ai_models" => ok(providers().into_iter().find(|provider| provider.id == text(args, "id")).map(|provider| provider.models).unwrap_or_default()),
+        "ai_probe_provider" => ok(ProviderProbe {
+            ok: true,
+            message: "Connected. 2 models are available.".to_owned(),
+            models: Vec::new(),
+            latency_ms: Some(182),
+        }),
+        "ai_sessions" => ok(vec![
+            AiSessionSummary {
+                id: "older-1".to_owned(),
+                title: "Plot the masses on a log scale".to_owned(),
+                updated_ms: (js_sys::Date::now() - 5.0 * 3_600_000.0) as u64,
+                message_count: 6,
+                provider_id: Some("ollama".to_owned()),
+                model: Some("qwen3-coder:30b".to_owned()),
+            },
+            AiSessionSummary {
+                id: "older-2".to_owned(),
+                title: "Why does the census miss strange quarks?".to_owned(),
+                updated_ms: (js_sys::Date::now() - 30.0 * 3_600_000.0) as u64,
+                message_count: 11,
+                provider_id: Some("moonshot".to_owned()),
+                model: Some("kimi-k3".to_owned()),
+            },
+        ]),
+        "ai_create_session" | "ai_session" => ok(AiSession {
+            id: CHAT.to_owned(),
+            title: "New chat".to_owned(),
+            created_ms: 0,
+            updated_ms: 0,
+            workspace: None,
+            provider_id: None,
+            model: None,
+            mode: AiMode::Agent,
+            messages: Vec::new(),
+            usage: TokenUsage::default(),
+        }),
+        "ai_send" => {
+            let said = args.get("request").and_then(|request| request.get("text")).and_then(Value::as_str).unwrap_or("").to_owned();
+            play_chat(said);
+            ok(())
+        }
+        "ai_decide" => {
+            ai(AiEvent::ToolStatus { call_id: "c2".to_owned(), status: ToolStatus::Running });
+            later(300, || {
+                ai(AiEvent::ToolResult {
+                    call_id: "c2".to_owned(),
+                    status: ToolStatus::Done,
+                    result: ToolResult {
+                        ok: true,
+                        output: "Edited src/main.rs (+3 \u{2212}1).".to_owned(),
+                        diff: Some(EDIT_DIFF.replace("\\n", "\n").replace("\\\"", "\"")),
+                        paths: vec![format!("{}/src/main.rs", data::ROOT)],
+                    },
+                });
+                ai(AiEvent::MessageFinished { message_id: "a2".to_owned(), usage: Some(TokenUsage { input: 2480, output: 212, cached: 2140, reasoning: 0 }) });
+                ai(AiEvent::MessageStarted { message_id: "a3".to_owned(), model: "kimi-k3".to_owned() });
+            });
+            let done = stream_text("a3", "Done. The check runs in debug builds only, so release builds pay nothing for it. Run the tests to confirm nothing else changed.", 420);
+            later(done + 40, || {
+                ai(AiEvent::MessageFinished { message_id: "a3".to_owned(), usage: Some(TokenUsage { input: 2710, output: 41, cached: 2480, reasoning: 0 }) });
+                ai(AiEvent::TurnFinished { reason: quark_protocol::ai::StopReason::Complete, error: None });
+            });
+            ok(())
+        }
+        "ai_save_provider" => ok(providers().remove(0)),
+        "ai_delete_provider" | "ai_delete_session" | "ai_rename_session" | "ai_sign_out" | "ai_cancel" | "ai_cancel_sign_in" => ok(()),
+        "ai_sign_in" => ok("https://auth.openai.com/api/accounts/authorize".to_owned()),
         "lang_document_symbols" => {
             if text(args, "path").ends_with(".rs") {
                 ok(symbols())

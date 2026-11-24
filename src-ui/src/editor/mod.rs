@@ -6,7 +6,7 @@
 pub mod docs;
 mod find;
 mod image;
-mod preview;
+pub mod preview;
 mod render;
 pub mod view;
 

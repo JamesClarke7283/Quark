@@ -11,6 +11,7 @@
 //!
 //! No JavaScript: HTML, CSS and this WebAssembly module. See `AGENTS.md`.
 
+mod assistant;
 mod boot;
 mod commands;
 #[cfg(feature = "demo")]
@@ -46,6 +47,7 @@ pub fn Root() -> impl IntoView {
     terminal::Terms::provide(app);
     panels::testing::Tests::provide(app);
     debugger::Debugger::provide(app);
+    assistant::Assistant::provide(app);
     boot::start(app);
 
     view! {

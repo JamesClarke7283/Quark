@@ -23,6 +23,7 @@ pub fn view(panel: PanelId) -> AnyView {
         PanelId::Testing => view! { <testing::TestingPanel /> }.into_any(),
         PanelId::Outline => view! { <outline::OutlinePanel /> }.into_any(),
         PanelId::Debug => view! { <crate::debugger::DebugPanel /> }.into_any(),
+        PanelId::Assistant => view! { <crate::assistant::AssistantPanel /> }.into_any(),
         PanelId::DebugConsole => view! { <crate::debugger::DebugConsolePanel /> }.into_any(),
         PanelId::Problems => view! { <problems::ProblemsPanel /> }.into_any(),
         PanelId::Terminal => view! { <crate::terminal::TerminalPanel /> }.into_any(),
@@ -42,12 +43,5 @@ fn Placeholder(panel: PanelId) -> impl IntoView {
 
 /// The "Providers" page of the settings.
 pub fn providers_view() -> AnyView {
-    view! {
-        <EmptyState
-            icon="hub"
-            title="Providers"
-            hint="Assistant providers are not available in this build."
-        />
-    }
-    .into_any()
+    view! { <crate::assistant::ProvidersPage /> }.into_any()
 }

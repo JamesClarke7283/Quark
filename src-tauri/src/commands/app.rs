@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
+//! Application-level commands: settings, dialogs, the clipboard, the window.
+
+use quark_protocol::{Error, Result, fs::AppInfo, settings::Settings};
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+use super::App;
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn app_info(state: App<'_>) -> AppInfo {
+    quark_core::app_info(env!("CARGO_PKG_VERSION"), state.startup_path.clone())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn settings_load(state: App<'_>) -> (Settings, Option<String>) {
+    let loaded = state.store.load_settings();
+    *state.settings.write() = loaded.settings.clone();
+    (loaded.settings, loaded.warning)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn settings_save(state: App<'_>, settings: Settings) -> Result<()> {
+    state.store.save_settings(&settings)?;
+    *state.settings.write() = settings;
+    Ok(())
+}
+
+fn path_string(path: tauri_plugin_dialog::FilePath) -> Option<String> {
+    path.into_path().ok().map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn dialog_pick_folder(app: AppHandle, window: WebviewWindow) -> Option<String> {
+    app.dialog().file().set_parent(&window).set_title("Open folder").blocking_pick_folder().and_then(path_string)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn dialog_pick_file(app: AppHandle, window: WebviewWindow) -> Option<String> {
+    app.dialog().file().set_parent(&window).set_title("Open file").blocking_pick_file().and_then(path_string)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn dialog_save_file(app: AppHandle, window: WebviewWindow, default_path: String) -> Option<String> {
+    let path = std::path::Path::new(&default_path);
+    let mut dialog = app.dialog().file().set_parent(&window).set_title("Save as");
+    if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+        dialog = dialog.set_directory(parent);
+    }
+    if let Some(name) = path.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+    dialog.blocking_save_file().and_then(path_string)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn open_external(app: AppHandle, target: String) -> Result<()> {
+    let opener = app.opener();
+    let opened = if target.contains("://") || target.starts_with("mailto:") {
+        opener.open_url(&target, None::<&str>)
+    } else {
+        opener.open_path(&target, None::<&str>)
+    };
+    opened.map_err(|error| Error::other(format!("Could not open {target}: {error}")))
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<()> {
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|error| Error::other(format!("Could not show {path} in the file manager: {error}")))
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn clipboard_read(app: AppHandle) -> Result<String> {
+    // An empty or non-text clipboard is not an error for the caller.
+    Ok(app.clipboard().read_text().unwrap_or_default())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn clipboard_write(app: AppHandle, text: String) -> Result<()> {
+    app.clipboard().write_text(text).map_err(|error| Error::other(format!("Could not copy to the clipboard: {error}")))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn window_set_title(window: WebviewWindow, title: String) -> Result<()> {
+    window.set_title(&title).map_err(|error| Error::other(error.to_string()))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn window_toggle_fullscreen(window: WebviewWindow) -> Result<()> {
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    window.set_fullscreen(!fullscreen).map_err(|error| Error::other(error.to_string()))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn app_quit(app: AppHandle) {
+    app.state::<crate::state::AppState>().terminals.kill_all();
+    app.exit(0);
+}

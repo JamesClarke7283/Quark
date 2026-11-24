@@ -29,9 +29,18 @@ tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
 quark-protocol = { workspace = true }
+quark-proc = { workspace = true }
+quark-core = { workspace = true }
+quark-git = { workspace = true }
+quark-term = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+log = { workspace = true }
+parking_lot = { workspace = true }
 tauri = { version = "2.12.7", features = [] }
+tauri-plugin-dialog = "2.8.4"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-clipboard-manager = "2.5.0"
 
 [features]
 # By default Tauri runs in production mode. When `tauri dev` runs it is

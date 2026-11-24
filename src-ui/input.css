@@ -24,3 +24,10 @@
 @import "./styles/components.css";
 @import "./styles/code.css";
 @import "./styles/prose.css";
+
+/* Derived colours that views use as utilities (`bg-find-match` …). */
+@theme inline {
+  --color-hairline: var(--color-hairline);
+  --color-find-match: var(--color-find-match);
+  --color-selection: var(--color-selection);
+}

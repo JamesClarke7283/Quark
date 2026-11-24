@@ -79,6 +79,9 @@ impl DocHandle {
 pub struct Docs {
     app: App,
     map: StoredValue<HashMap<String, DocHandle>, LocalStorage>,
+    /// Documents outlive the views that show them, so their signals belong
+    /// to the application rather than to the view that opened them.
+    owner: StoredValue<Owner>,
 }
 
 pub fn use_docs() -> Docs {
@@ -103,7 +106,11 @@ fn edit_options(app: App, text: &str) -> EditOptions {
 impl Docs {
     /// Create the store, provide it, and connect it to the shared state.
     pub fn provide(app: App) -> Docs {
-        let docs = Docs { app, map: StoredValue::new_local(HashMap::new()) };
+        let docs = Docs {
+            app,
+            map: StoredValue::new_local(HashMap::new()),
+            owner: StoredValue::new(Owner::current().unwrap_or_default()),
+        };
         provide_context(docs);
 
         app.install_hooks(|hooks| {
@@ -161,12 +168,12 @@ impl Docs {
         if let Some(handle) = self.get(path) {
             return handle;
         }
-        let handle = DocHandle {
+        let handle = self.owner.get_value().with(|| DocHandle {
             model: StoredValue::new_local(None),
             load: RwSignal::new(Load::Loading),
             rev: RwSignal::new(0),
             text_rev: RwSignal::new(0),
-        };
+        });
         self.map.update_value(|map| {
             map.insert(path.to_owned(), handle);
         });

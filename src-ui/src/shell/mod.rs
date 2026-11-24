@@ -16,6 +16,8 @@
 
 mod dnd;
 mod dock;
+
+pub use dock::PanelVisible;
 mod rail;
 mod statusbar;
 mod topbar;

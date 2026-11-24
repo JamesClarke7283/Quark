@@ -20,6 +20,7 @@ mod markdown;
 mod overlays;
 mod panels;
 mod shell;
+mod terminal;
 mod workbench;
 mod workspace;
 
@@ -41,6 +42,7 @@ pub fn Root() -> impl IntoView {
 
     commands::register(app);
     editor::docs::Docs::provide(app);
+    terminal::Terms::provide(app);
     boot::start(app);
 
     view! {

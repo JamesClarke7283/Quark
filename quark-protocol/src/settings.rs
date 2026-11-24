@@ -409,7 +409,7 @@ impl PanelId {
             PanelId::Terminal => "terminal",
             PanelId::Problems => "error",
             PanelId::RunLog => "receipt_long",
-            PanelId::DebugConsole => "adb",
+            PanelId::DebugConsole => "pest_control",
             PanelId::Assistant => "auto_awesome",
             PanelId::Browser => "language",
         }

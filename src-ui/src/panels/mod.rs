@@ -4,6 +4,8 @@
 //! The panels that live in the docks.
 
 mod explorer;
+pub mod problems;
+mod search;
 
 use leptos::prelude::*;
 use quark_protocol::settings::PanelId;
@@ -13,6 +15,10 @@ use quark_ui_kit::prelude::*;
 pub fn view(panel: PanelId) -> AnyView {
     match panel {
         PanelId::Explorer => view! { <explorer::Explorer /> }.into_any(),
+        PanelId::Search => view! { <search::SearchPanel /> }.into_any(),
+        PanelId::Problems => view! { <problems::ProblemsPanel /> }.into_any(),
+        PanelId::Terminal => view! { <crate::terminal::TerminalPanel /> }.into_any(),
+        PanelId::RunLog => view! { <crate::terminal::RunLogPanel /> }.into_any(),
         other => view! { <Placeholder panel=other /> }.into_any(),
     }
 }

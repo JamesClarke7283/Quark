@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
+
 use std::{env, path::Path, process::Command};
 
 use anyhow::{Context, Result};
 
 use crate::{android_signing, run};
 
-const FRONTEND_READY: &str = "TAURI_TEMPLATE_FRONTEND_READY";
+const FRONTEND_READY: &str = "QUARK_FRONTEND_READY";
 
 struct Build {
     platform: String,
@@ -24,7 +27,8 @@ pub fn before_build(root: &Path) -> Result<()> {
         platform: env::var("TAURI_ENV_PLATFORM").unwrap_or_default(),
         debug: env::var("TAURI_ENV_DEBUG").as_deref() == Ok("true"),
         frontend_ready: env::var(FRONTEND_READY).as_deref() == Ok("1"),
-        build_android: mobile.is_none() || all_mobile,
+        // Quark is a desktop application first: mobile bundles are opt-in.
+        build_android: all_mobile,
         build_ios: all_mobile && env::consts::OS == "macos",
     };
     build.run(root, run, android_signing::configure)

@@ -544,3 +544,93 @@
     font-size: var(--text-xs);
     white-space: pre;
 }
+
+/* Editor popups ------------------------------------------------------------ */
+
+.ed-run {
+    position: absolute;
+    color: var(--color-success);
+    cursor: pointer;
+    opacity: 0.85;
+    transition: transform 120ms var(--ease-standard);
+}
+
+.ed-run:hover {
+    opacity: 1;
+    transform: scale(1.15);
+}
+
+.ed-popup {
+    position: absolute;
+    z-index: 6;
+    max-width: min(38rem, 72vw);
+    border-radius: 0.75rem;
+    background: var(--color-surface-container-highest);
+    color: var(--color-on-surface);
+    box-shadow: var(--shadow-3);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    animation: pop-in 120ms var(--ease-standard);
+}
+
+.ed-suggest {
+    min-width: 18rem;
+    padding: 0.25rem;
+    font-family: var(--font-mono);
+}
+
+.ed-suggest-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 1.625rem;
+    padding: 0 0.5rem;
+    border-radius: 0.5rem;
+    cursor: pointer;
+    white-space: pre;
+}
+
+.ed-suggest-row[data-selected] {
+    background: var(--color-secondary-container);
+    color: var(--color-on-secondary-container);
+}
+
+.ed-suggest-row:hover:not([data-selected]) {
+    background: color-mix(in oklab, var(--color-on-surface) 8%, transparent);
+}
+
+.ed-suggest-doc {
+    max-height: 9rem;
+    margin-top: 0.25rem;
+    padding: 0.5rem 0.625rem;
+    overflow-y: auto;
+    border-top: 1px solid var(--color-hairline);
+    font-family: var(--font-sans);
+    white-space: normal;
+}
+
+.ed-hover {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-height: 18rem;
+    padding: 0.625rem 0.75rem;
+    overflow: auto;
+}
+
+.ed-signature {
+    padding: 0.375rem 0.625rem;
+    font-family: var(--font-mono);
+    white-space: pre-wrap;
+}
+
+.ed-hover .prose > :first-child,
+.ed-suggest-doc > :first-child {
+    margin-top: 0;
+}
+
+.ed-hover .prose > :last-child,
+.ed-suggest-doc > :last-child {
+    margin-bottom: 0;
+}

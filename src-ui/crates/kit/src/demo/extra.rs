@@ -737,6 +737,34 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
         "ai_save_provider" => ok(providers().remove(0)),
         "ai_delete_provider" | "ai_delete_session" | "ai_rename_session" | "ai_sign_out" | "ai_cancel" | "ai_cancel_sign_in" => ok(()),
         "ai_sign_in" => ok("https://auth.openai.com/api/accounts/authorize".to_owned()),
+        "lang_runnables" => {
+            if !text(args, "path").ends_with("src/main.rs") {
+                return ok(Vec::<Value>::new());
+            }
+            let runnable = |label: &str, kind: &str, line: u32, cargo: &[&str], debug: bool| {
+                serde_json::json!({
+                    "label": label,
+                    "kind": kind,
+                    "range": { "start": { "line": line, "col": 0 }, "end": { "line": line, "col": 0 } },
+                    "task": {
+                        "id": format!("lens:{line}"),
+                        "label": label,
+                        "detail": format!("cargo {}", cargo.join(" ")),
+                        "kind": if kind == "test" { "test" } else { "run" },
+                        "program": "cargo",
+                        "args": cargo,
+                        "cwd": data::ROOT,
+                        "source": "cargo",
+                        "debug": debug.then(|| serde_json::json!({ "name": label, "program": "hadron" })),
+                    },
+                })
+            };
+            ok(vec![
+                runnable("hadron", "run", 34, &["run", "--bin", "hadron"], true),
+                runnable("tests", "test", 42, &["test", "tests::"], false),
+                runnable("a_proton_has_charge_one", "test", 46, &["test", "tests::a_proton_has_charge_one"], true),
+            ])
+        }
         "lang_document_symbols" => {
             if text(args, "path").ends_with(".rs") {
                 ok(symbols())

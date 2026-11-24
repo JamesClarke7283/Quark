@@ -6,6 +6,7 @@
 pub mod docs;
 mod find;
 mod image;
+mod intel;
 pub mod preview;
 mod render;
 pub mod view;

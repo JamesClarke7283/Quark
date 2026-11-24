@@ -14,3 +14,29 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
+quark-protocol = { workspace = true }
+quark-proc = { workspace = true }
+
+# Every read goes through gitoxide, in process. Only what the Source Control
+# panel needs is enabled: no network transports, no curl, no OpenSSL.
+# 0.90 is the newest release that builds with the workspace's `rust-version`
+# (0.91 needs Rust 1.95).
+gix = { version = "0.90.0", default-features = false, features = [
+    "status",
+    "blame",
+    "revision",
+    "sha1",
+    "sha256",
+    "parallel",
+    "auto-chain-error",
+] }
+
+# Line diffs for the gutter and the diff view.
+similar = "3.2.1"
+
+# The system trash (desktop platforms only).
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+trash = "5.4.0"
+
+[dev-dependencies]
+tempfile = { workspace = true }

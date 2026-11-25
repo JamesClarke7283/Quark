@@ -6,7 +6,9 @@
 pub mod docs;
 mod find;
 mod image;
+mod inlay;
 mod intel;
+mod minimap;
 pub mod preview;
 mod render;
 pub mod view;

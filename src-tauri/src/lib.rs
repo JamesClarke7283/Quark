@@ -9,6 +9,7 @@
 
 mod browser;
 mod commands;
+mod display;
 mod host;
 mod state;
 
@@ -22,6 +23,7 @@ pub fn run() {
     // Make the tools the user has in their shell available to child
     // processes even when Quark was started from a launcher.
     quark_proc::init();
+    display::prepare();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -32,10 +34,33 @@ pub fn run() {
             app.manage(state);
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::ThemeChanged(theme) = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::ThemeChanged(theme) => {
                 let _ = window.emit(events::SYSTEM_THEME, matches!(theme, tauri::Theme::Dark));
             }
+            // With unsaved changes the window stays, and the interface asks
+            // what to do with them; it quits when that is settled. Asking
+            // twice in a row closes regardless, in case the interface is
+            // not answering.
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                let Some(state) = window.try_state::<state::AppState>() else {
+                    return;
+                };
+                if !state.unsaved.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                let now = std::time::Instant::now();
+                let again = state
+                    .close_asked
+                    .lock()
+                    .replace(now)
+                    .is_some_and(|before| now.duration_since(before).as_secs() < 4);
+                if !again {
+                    api.prevent_close();
+                    let _ = window.emit(events::UI_CLOSE_REQUESTED, ());
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             app::app_info,
@@ -50,6 +75,7 @@ pub fn run() {
             app::clipboard_write,
             app::window_set_title,
             app::window_toggle_fullscreen,
+            app::app_set_unsaved,
             app::app_quit,
             workspace::workspace_open,
             workspace::workspace_close,

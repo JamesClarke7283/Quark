@@ -141,6 +141,47 @@ fn diff_view(diff: &str) -> impl IntoView + use<> {
     view! { <div class="max-h-72 overflow-auto rounded-md bg-surface-container-lowest py-1 font-mono text-xs">{rows}</div> }
 }
 
+/// What a tool call is about to do, shown in place of its raw arguments
+/// while it waits to be allowed: the change as a diff, the command as a
+/// command line. `None` for calls whose arguments say it best themselves.
+fn preview(tool: &str, args: &serde_json::Value) -> Option<String> {
+    let text = |key: &str| args.get(key).and_then(serde_json::Value::as_str);
+    /// Lines shown of what a call writes.
+    const SHOWN: usize = 60;
+    let marked = |mark: char, body: &str, out: &mut String| {
+        let total = body.lines().count();
+        for line in body.lines().take(SHOWN) {
+            out.push(mark);
+            out.push_str(line);
+            out.push('\n');
+        }
+        if total > SHOWN {
+            out.push_str(&format!("@@ and {} more lines\n", total - SHOWN));
+        }
+    };
+    match tool {
+        "edit_file" => {
+            let mut out = String::new();
+            marked('-', text("old_string")?, &mut out);
+            marked('+', text("new_string")?, &mut out);
+            Some(out)
+        }
+        "write_file" => {
+            let mut out = String::new();
+            marked('+', text("content")?, &mut out);
+            Some(out)
+        }
+        "run_command" => {
+            let mut out = format!("$ {}", text("command")?);
+            if let Some(cwd) = text("cwd").filter(|cwd| !cwd.is_empty()) {
+                out.push_str(&format!("\n@@ in {cwd}"));
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 #[component]
 fn ToolCard(
     call_id: String,
@@ -176,11 +217,17 @@ fn ToolCard(
             view! { <span class="icon text-[1.0625rem] text-on-surface-variant" aria-hidden="true">"block"</span> }.into_any()
         }
     };
-    let pretty_args = serde_json::from_str::<serde_json::Value>(&args)
-        .ok()
-        .and_then(|value| serde_json::to_string_pretty(&value).ok())
+    let parsed = serde_json::from_str::<serde_json::Value>(&args).ok();
+    let pretty_args = parsed
+        .as_ref()
+        .and_then(|value| serde_json::to_string_pretty(value).ok())
         .unwrap_or(args);
-    let diff = result.as_ref().and_then(|result| result.diff.clone());
+    // The change as it was made once the call has run; before that, what
+    // it asks to do.
+    let diff = result
+        .as_ref()
+        .and_then(|result| result.diff.clone())
+        .or_else(|| preview(&name, parsed.as_ref()?));
     let output = result
         .as_ref()
         .map(|result| result.output.clone())
@@ -190,7 +237,6 @@ fn ToolCard(
         .map(|result| result.paths.clone())
         .unwrap_or_default();
     let waiting = status == ToolStatus::AwaitingApproval;
-    let tool = name.clone();
     view! {
         <div class="overflow-hidden rounded-lg bg-surface-container-high text-sm">
             <button type="button" class="state flex w-full items-center gap-2 px-3 py-2 text-left" on:click=move |_| open.update(|open| *open = !*open)>
@@ -200,7 +246,8 @@ fn ToolCard(
             </button>
             <Show when=move || open.get()>
                 <div class="flex flex-col gap-2 px-3 pb-3">
-                    {(tool != "write_file" && tool != "edit_file" || diff.is_none())
+                    {diff
+                        .is_none()
                         .then(|| {
                             view! {
                                 <pre class="selectable max-h-40 overflow-auto rounded-md bg-surface-container-lowest px-2 py-1 font-mono text-xs whitespace-pre-wrap break-all">
@@ -316,7 +363,7 @@ fn MessageView(message: Message) -> impl IntoView {
                     .into_iter()
                     .map(|part| match part {
                         AiPart::Text { text } => {
-                            let html = crate::markdown::render(&text);
+                            let html = crate::markdown::render_chat(&text);
                             view! {
                                 <div
                                     class="prose prose-compact selectable"
@@ -620,6 +667,23 @@ pub fn AssistantPanel() -> impl IntoView {
             );
         }
         if let Some(current) = current {
+            let renamed = current.clone();
+            items.push(MenuItem::Separator);
+            items.push(
+                MenuItem::action("Rename this conversation\u{2026}", move || {
+                    let id = renamed.clone();
+                    quark_ui_kit::ui::dialog::prompt(
+                        app,
+                        "Rename conversation",
+                        "Title",
+                        assistant.title.get_untracked(),
+                        "Rename",
+                        None,
+                        move |title| assistant.rename(app, id.clone(), title),
+                    );
+                })
+                .icon("edit"),
+            );
             items.push(
                 MenuItem::action("Delete this conversation", move || {
                     let id = current.clone();

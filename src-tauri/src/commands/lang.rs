@@ -16,29 +16,39 @@ use quark_protocol::{
 
 use super::App;
 
+// The four commands that keep the backend's copy of a document in step with
+// the editor are synchronous on purpose. Tauri runs such commands one after
+// another, in the order the interface sent them; asynchronous ones start on
+// a thread pool and may overtake each other, which would apply two quick
+// edits in the wrong order and leave the copy — and everything computed
+// from it — wrong until the next save. Running them inline also means that
+// a question asked right after an edit is answered about the edited text.
+// None of them waits for anything: they update the copy and hand the rest
+// to background tasks.
+
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_did_open(state: App<'_>, doc: DocOpen) -> Result<()> {
-    state.lang.did_open(doc).await
+pub fn lang_did_open(state: App<'_>, doc: DocOpen) -> Result<()> {
+    tauri::async_runtime::block_on(state.lang.did_open(doc))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_did_change(
+pub fn lang_did_change(
     state: App<'_>,
     path: String,
     version: i32,
     changes: Vec<DocChange>,
 ) -> Result<()> {
-    state.lang.did_change(&path, version, changes).await
+    tauri::async_runtime::block_on(state.lang.did_change(&path, version, changes))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_did_save(state: App<'_>, path: String, text: Option<String>) -> Result<()> {
-    state.lang.did_save(&path, text).await
+pub fn lang_did_save(state: App<'_>, path: String, text: Option<String>) -> Result<()> {
+    tauri::async_runtime::block_on(state.lang.did_save(&path, text))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn lang_did_close(state: App<'_>, path: String) -> Result<()> {
-    state.lang.did_close(&path).await
+pub fn lang_did_close(state: App<'_>, path: String) -> Result<()> {
+    tauri::async_runtime::block_on(state.lang.did_close(&path))
 }
 
 #[tauri::command(rename_all = "snake_case")]

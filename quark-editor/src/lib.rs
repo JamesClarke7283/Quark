@@ -46,7 +46,9 @@ mod snippet;
 mod tests;
 
 pub use editor::Editor;
-pub use layout::{col_at_visual, detect_indentation, indentation_of, visual_col, visual_width};
+pub use layout::{
+    col_at_visual, detect_indentation, guide_levels, indentation_of, visual_col, visual_width,
+};
 pub use quark_protocol::{Pos, Range, TextEdit, lang::DocChange};
 pub use quark_syntax::{Language, LanguageConfig, config};
 

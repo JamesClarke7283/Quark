@@ -45,13 +45,20 @@ fn rows_html(diff: &FileDiff) -> (String, bool) {
     };
     'hunks: for hunk in &diff.hunks {
         out.push_str("<div class=\"diff-hunk\">");
-        escape_html(
-            &format!(
-                "@@ \u{2212}{},{} +{},{} @@ {}",
-                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines, hunk.header
-            ),
-            &mut out,
-        );
+        // Git's own header already says where the hunk is; one is written
+        // for diffs that come without.
+        if hunk.header.trim_start().starts_with("@@") {
+            escape_html(hunk.header.trim(), &mut out);
+        } else {
+            escape_html(
+                format!(
+                    "@@ \u{2212}{},{} +{},{} @@ {}",
+                    hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines, hunk.header
+                )
+                .trim_end(),
+                &mut out,
+            );
+        }
         out.push_str("</div>");
         for line in &hunk.lines {
             if shown == MAX_LINES {

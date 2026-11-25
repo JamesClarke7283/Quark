@@ -1071,15 +1071,38 @@ impl Inner {
         let mut uris = vec![published.uri.clone()];
         uris.extend(convert::related_uris(&published.diagnostics));
         let texts = self.texts(server.encoding(), uris).await;
+        // What the compiler found is about the file as it was last saved,
+        // and its positions are read against that text, not the current.
+        let saved = {
+            let state = self.state.lock();
+            state
+                .docs
+                .get(&key)
+                .filter(|doc| doc.unsaved.as_ref().is_some_and(|edits| !edits.is_empty()))
+                .map(|doc| texts.with_text(&published.uri, doc.saved.clone()))
+        };
         let diagnostics: Vec<_> = published
             .diagnostics
             .iter()
-            .filter_map(|raw| convert::diagnostic(raw, &published.uri, &texts, &server.spec.name))
+            .filter_map(|raw| {
+                let texts = match &saved {
+                    Some(saved)
+                        if raw
+                            .get("source")
+                            .and_then(Value::as_str)
+                            .is_some_and(about_saved_file) =>
+                    {
+                        saved
+                    }
+                    _ => &texts,
+                };
+                convert::diagnostic(raw, &published.uri, texts, &server.spec.name)
+            })
             .collect();
         let version = published
             .version
             .and_then(|version| i32::try_from(version).ok());
-        let file = FileDiagnostics {
+        let mut file = FileDiagnostics {
             path,
             producer: server.slot.id().into(),
             version,
@@ -1099,6 +1122,24 @@ impl Inner {
                 && version != doc.version
             {
                 return;
+            }
+            // What the compiler found, it found in the file as it was last
+            // saved; the server goes on reporting it at those places while
+            // the document is edited. Carry each finding through the edits
+            // made since, to the code it is about.
+            if let Some(doc) = state.docs.get(&key) {
+                file.diagnostics.retain_mut(|diagnostic| {
+                    if !about_saved_file(&diagnostic.source) {
+                        return true;
+                    }
+                    match doc.since_save(diagnostic.range) {
+                        Some(range) => {
+                            diagnostic.range = range;
+                            true
+                        }
+                        None => false,
+                    }
+                });
             }
             let slot_key = (server.slot.index(), key);
             if file.diagnostics.is_empty() {
@@ -1120,4 +1161,11 @@ impl Inner {
         }
         self.emit(events::LANG_DIAGNOSTICS, &file);
     }
+}
+
+/// Whether findings from `source` are about the file on disk rather than
+/// the document being edited: the compiler's, which rust-analyzer gets by
+/// running `cargo check` (or Clippy) when a file is saved.
+fn about_saved_file(source: &str) -> bool {
+    matches!(source, "rustc" | "clippy")
 }

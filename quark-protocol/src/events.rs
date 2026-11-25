@@ -69,6 +69,9 @@ pub const BROWSER_STATE: &str = "browser:state";
 pub const UI_REVEAL_PANEL: &str = "ui:reveal-panel";
 /// The assistant asks the UI to open a file. Payload: [`crate::Location`].
 pub const UI_OPEN_FILE: &str = "ui:open-file";
+/// The window was asked to close while there are unsaved changes: the UI
+/// asks the user what to do with them and then quits. No payload.
+pub const UI_CLOSE_REQUESTED: &str = "ui:close-requested";
 /// The operating system switched between light and dark. Payload: `bool`
 /// (true = dark).
 pub const SYSTEM_THEME: &str = "system:theme";

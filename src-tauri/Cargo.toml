@@ -52,6 +52,14 @@ tauri-plugin-clipboard-manager = "2.5.0"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2.12.7", features = ["unstable"] }
 
+# Linux only: to give the display a resolution when it reports none (see
+# `display::prepare`) and to place the browser pane, which GTK would
+# otherwise stack below the interface (see `browser`). These are the
+# versions Tauri itself links.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18.2"
+gdk = "0.18.2"
+
 [features]
 # By default Tauri runs in production mode. When `tauri dev` runs it is
 # executed with `cargo run --no-default-features` if `devUrl` is a URL.

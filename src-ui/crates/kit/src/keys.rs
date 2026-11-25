@@ -67,7 +67,7 @@ impl Chord {
 
     /// The chord a key event represents; `None` for a bare modifier press.
     pub fn from_event(event: &web_sys::KeyboardEvent) -> Option<Chord> {
-        let key = key_of(&event.key(), &event.code())?;
+        let key = key_of(&event.key(), &event.code(), event.shift_key())?;
         Some(Chord {
             ctrl: event.ctrl_key(),
             shift: event.shift_key(),
@@ -183,7 +183,15 @@ fn normalise_key(key: &str) -> String {
 }
 
 /// Normalised key name from a key event's `key` and `code`.
-fn key_of(key: &str, code: &str) -> Option<String> {
+///
+/// A chord is named by what the key says on the user's keyboard wherever
+/// that can be told: `Ctrl+S` is the key that types "s", wherever a layout
+/// puts it (Dvorak has it where QWERTY has the semicolon), and `Ctrl+,` is
+/// the key that types a comma. The position on the keyboard decides only
+/// where the produced character cannot: for digits (AZERTY types them with
+/// Shift), for punctuation while Shift is held (`~` is `` Shift+` ``) and
+/// for layouts without Latin letters.
+fn key_of(key: &str, code: &str, shift: bool) -> Option<String> {
     match key {
         "Control" | "Shift" | "Alt" | "Meta" | "AltGraph" | "CapsLock" | "NumLock"
         | "ScrollLock" | "OS" | "Hyper" | "Super" | "Fn" | "Dead" | "Unidentified" | "Process"
@@ -197,7 +205,36 @@ fn key_of(key: &str, code: &str) -> Option<String> {
         "Right" => return Some("ArrowRight".into()),
         _ => {}
     }
-    // Keys whose `key` changes with Shift or the layout are named by position.
+    let produced = {
+        let mut chars = key.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    };
+    if let Some(letter) = produced.filter(char::is_ascii_alphabetic) {
+        return Some(letter.to_ascii_uppercase().to_string());
+    }
+    if let Some(digit) = code
+        .strip_prefix("Digit")
+        .or_else(|| code.strip_prefix("Numpad"))
+        && digit.len() == 1
+        && digit.as_bytes()[0].is_ascii_digit()
+    {
+        return Some(digit.to_owned());
+    }
+    match code {
+        "NumpadAdd" => return Some("+".into()),
+        "NumpadSubtract" => return Some("-".into()),
+        _ => {}
+    }
+    if let Some(mark) = produced.filter(|c| c.is_ascii_punctuation())
+        && !shift
+    {
+        return Some(mark.to_string());
+    }
+    // Punctuation typed with Shift, or by a layout that puts something
+    // else on the key, is named by its place on the keyboard.
     let by_code = match code {
         "Backquote" => Some("`"),
         "Minus" => Some("-"),
@@ -210,37 +247,21 @@ fn key_of(key: &str, code: &str) -> Option<String> {
         "Comma" => Some(","),
         "Period" => Some("."),
         "Slash" => Some("/"),
-        "NumpadAdd" => Some("+"),
-        "NumpadSubtract" => Some("-"),
         _ => None,
     };
     if let Some(name) = by_code {
         return Some(name.to_owned());
     }
-    if let Some(digit) = code
-        .strip_prefix("Digit")
-        .or_else(|| code.strip_prefix("Numpad"))
-        && digit.len() == 1
-        && digit.as_bytes()[0].is_ascii_digit()
+    // A letter key of a layout without Latin letters.
+    if let Some(letter) = code.strip_prefix("Key")
+        && letter.len() == 1
     {
-        return Some(digit.to_owned());
-    }
-    if let Some(letter) = code.strip_prefix("Key") {
-        // Prefer the produced letter (so other layouts work), but fall back
-        // to the position when the layout produces a non-Latin character.
-        let mut chars = key.chars();
-        if let (Some(c), None) = (chars.next(), chars.next())
-            && c.is_ascii_alphabetic()
-        {
-            return Some(c.to_ascii_uppercase().to_string());
-        }
         return Some(letter.to_owned());
     }
-    let mut chars = key.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) => Some(c.to_uppercase().collect()),
-        (Some(_), Some(_)) => Some(key.to_owned()),
-        _ => None,
+    match produced {
+        Some(c) => Some(c.to_uppercase().collect()),
+        None if key.is_empty() => None,
+        None => Some(key.to_owned()),
     }
 }
 
@@ -290,18 +311,45 @@ mod tests {
 
     #[test]
     fn events() {
-        assert_eq!(key_of("p", "KeyP").as_deref(), Some("P"));
-        assert_eq!(key_of("P", "KeyP").as_deref(), Some("P"));
-        assert_eq!(key_of("з", "KeyP").as_deref(), Some("P"));
-        assert_eq!(key_of("~", "Backquote").as_deref(), Some("`"));
-        assert_eq!(key_of("!", "Digit1").as_deref(), Some("1"));
-        assert_eq!(key_of("?", "Slash").as_deref(), Some("/"));
-        assert_eq!(key_of(" ", "Space").as_deref(), Some("Space"));
-        assert_eq!(key_of("Enter", "Enter").as_deref(), Some("Enter"));
-        assert_eq!(key_of("F5", "F5").as_deref(), Some("F5"));
-        assert_eq!(key_of("ArrowUp", "ArrowUp").as_deref(), Some("ArrowUp"));
-        assert_eq!(key_of("Shift", "ShiftLeft"), None);
-        assert_eq!(key_of("Control", "ControlLeft"), None);
+        assert_eq!(key_of("p", "KeyP", false).as_deref(), Some("P"));
+        assert_eq!(key_of("P", "KeyP", true).as_deref(), Some("P"));
+        assert_eq!(key_of("з", "KeyP", false).as_deref(), Some("P"));
+        assert_eq!(key_of("~", "Backquote", true).as_deref(), Some("`"));
+        assert_eq!(key_of("!", "Digit1", true).as_deref(), Some("1"));
+        assert_eq!(key_of("?", "Slash", true).as_deref(), Some("/"));
+        assert_eq!(key_of(" ", "Space", false).as_deref(), Some("Space"));
+        assert_eq!(key_of("Enter", "Enter", false).as_deref(), Some("Enter"));
+        assert_eq!(key_of("F5", "F5", false).as_deref(), Some("F5"));
+        assert_eq!(
+            key_of("ArrowUp", "ArrowUp", false).as_deref(),
+            Some("ArrowUp")
+        );
+        assert_eq!(key_of("Shift", "ShiftLeft", true), None);
+        assert_eq!(key_of("Control", "ControlLeft", false), None);
+    }
+
+    #[test]
+    fn chords_follow_the_keyboard_layout() {
+        // Dvorak types "s" where QWERTY has the semicolon.
+        assert_eq!(key_of("s", "Semicolon", false).as_deref(), Some("S"));
+        // AZERTY: "m" on the semicolon key, a comma on the M key, digits
+        // only with Shift.
+        assert_eq!(key_of("m", "Semicolon", false).as_deref(), Some("M"));
+        assert_eq!(key_of(",", "KeyM", false).as_deref(), Some(","));
+        assert_eq!(key_of("&", "Digit1", false).as_deref(), Some("1"));
+        // QWERTZ: the minus is where QWERTY has the slash, the plus needs
+        // no Shift.
+        assert_eq!(key_of("-", "Slash", false).as_deref(), Some("-"));
+        assert_eq!(key_of("+", "BracketRight", false).as_deref(), Some("+"));
+        // US: the plus is Shift+=.
+        assert_eq!(key_of("+", "Equal", true).as_deref(), Some("="));
+        assert_eq!(key_of("=", "Equal", false).as_deref(), Some("="));
+        assert_eq!(key_of("+", "NumpadAdd", false).as_deref(), Some("+"));
+        // Option on Apple keyboards types symbols: the key keeps its name.
+        assert_eq!(key_of("∫", "KeyB", false).as_deref(), Some("B"));
+        // A key whose position is not known is named by what it types.
+        assert_eq!(key_of(".", "", false).as_deref(), Some("."));
+        assert_eq!(key_of("é", "", false).as_deref(), Some("É"));
     }
 
     #[test]

@@ -4,7 +4,6 @@
 //! The demo backend's answers for source control history and diffs, the
 //! test explorer and the outline.
 
-use leptos::prelude::set_timeout;
 use quark_protocol::{
     Pos, Range, Result,
     ai::{
@@ -18,10 +17,10 @@ use quark_protocol::{
     },
     events,
     git::{
-        DiffHunk, DiffLine, DiffLineKind, FileDiff, GitBranch, GitChange, GitCommit, GitFileStatus,
-        GitOutput,
+        BlameLine, DiffHunk, DiffLine, DiffLineKind, FileDiff, GitBranch, GitChange, GitCommit,
+        GitFileStatus, GitOutput,
     },
-    lang::{DocSymbol, SymbolKind},
+    lang::{DocSymbol, InlayHint, InlayKind, SymbolKind},
     testing::{TestEvent, TestNode, TestNodeKind, TestOutput, TestRunSummary, TestState},
 };
 use serde::Serialize;
@@ -30,7 +29,7 @@ use serde_json::Value;
 use super::{data, emit};
 
 fn later(ms: u64, run: impl FnOnce() + 'static) {
-    _ = set_timeout(run, std::time::Duration::from_millis(ms));
+    crate::util::later(u32::try_from(ms).unwrap_or(u32::MAX), run);
 }
 
 fn test(
@@ -1198,6 +1197,67 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
             } else {
                 ok(Vec::<DocSymbol>::new())
             }
+        }
+        "git_blame" => {
+            let path = text(args, "path");
+            let lines = data::FILES
+                .iter()
+                .find(|(name, _)| path.ends_with(name))
+                .map_or(0, |(_, text)| text.lines().count());
+            const DAY: u64 = 86_400_000;
+            let commits = [
+                (
+                    "9f3c2ab81d",
+                    "Ada Lovelace",
+                    3 * DAY,
+                    "Count quarks by flavour",
+                ),
+                ("41be07c2e5", "Grace Hopper", 11 * DAY, "Start hadron"),
+                (
+                    "c08d1f6a37",
+                    "Ada Lovelace",
+                    40 * DAY,
+                    "Describe charge in thirds",
+                ),
+            ];
+            let now = js_sys::Date::now() as u64;
+            let blame: Vec<BlameLine> = (0..lines)
+                .map(|line| {
+                    let (commit, author, ago, summary) = commits[(line / 9) % commits.len()];
+                    BlameLine {
+                        line: line as u32,
+                        commit: commit.to_owned(),
+                        author: author.to_owned(),
+                        time_ms: now.saturating_sub(ago),
+                        summary: summary.to_owned(),
+                    }
+                })
+                .collect();
+            ok(blame)
+        }
+        "lang_inlay_hints" => {
+            // The types rust-analyzer would write into the sample program.
+            let hints: Vec<InlayHint> = if text(args, "path").ends_with("src/main.rs") {
+                [
+                    (22, 37, ": &Flavor"),
+                    (26, 22, ": HashMap<Flavor, usize>"),
+                    (27, 17, ": &Flavor"),
+                    (35, 14, ": Hadron"),
+                    (38, 14, ": i32"),
+                ]
+                .into_iter()
+                .map(|(line, col, label)| InlayHint {
+                    pos: Pos::new(line, col),
+                    label: label.to_owned(),
+                    kind: InlayKind::Type,
+                    pad_left: false,
+                    pad_right: false,
+                })
+                .collect()
+            } else {
+                Vec::new()
+            };
+            ok(hints)
         }
         _ => None,
     }

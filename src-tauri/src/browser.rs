@@ -30,9 +30,6 @@ use tauri::{AppHandle, Emitter, Manager};
 /// The label of the pane's webview.
 const LABEL: &str = "browser";
 const BLANK: &str = "about:blank";
-/// What the pane shows before an address is entered: a page in the
-/// system's colours that says what to do. It has no scripts.
-const START_PAGE: &str = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Cmeta%20name%3D%22color-scheme%22%20content%3D%22light%20dark%22%3E%3Ctitle%3ENew%20page%3C%2Ftitle%3E%3Cbody%20style%3D%22margin%3A0%3Bheight%3A100vh%3Bdisplay%3Agrid%3Bplace-items%3Acenter%3Bfont%3A15px%20system-ui%2Csans-serif%3Bopacity%3A.7%22%3E%3Cp%3EEnter%20an%20address%20above%20to%20open%20a%20page.%3C%2Fp%3E";
 /// How long a script in the page may take.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Console entries kept for the interface and the assistant.
@@ -126,7 +123,10 @@ pub struct Browser {
 
 #[derive(Default)]
 struct Data {
+    /// The browser panel is showing and wants the pane in view.
     visible: bool,
+    /// Where the panel last asked for the pane.
+    bounds: Option<BrowserBounds>,
     url: String,
     title: String,
     loading: bool,
@@ -141,6 +141,10 @@ fn failed(what: &str, error: impl std::fmt::Display) -> Error {
 
 fn not_open() -> Error {
     Error::unsupported("The browser pane is not open. Open it from the right-hand rail.")
+}
+
+fn no_page() -> Error {
+    Error::unsupported("No page is open in the browser pane yet. Enter an address first.")
 }
 
 /// `text` as an address: bare hosts get a scheme, anything else is searched
@@ -196,8 +200,10 @@ fn now_ms() -> u64 {
 #[cfg(desktop)]
 mod pane {
     use super::*;
+    #[cfg(not(target_os = "linux"))]
+    use tauri::Rect;
     use tauri::{
-        LogicalPosition, LogicalSize, Rect, Webview, WebviewUrl,
+        LogicalPosition, LogicalSize, Webview, WebviewUrl,
         webview::{PageLoadEvent, WebviewBuilder},
     };
 
@@ -207,11 +213,70 @@ mod pane {
         app.get_webview(LABEL)
     }
 
-    fn rect(bounds: BrowserBounds) -> Rect {
-        Rect {
+    /// Put the pane at `bounds` of the window.
+    #[cfg(not(target_os = "linux"))]
+    fn place(pane: &Webview, bounds: BrowserBounds) -> Result<()> {
+        pane.set_bounds(Rect {
             position: LogicalPosition::new(bounds.x, bounds.y).into(),
             size: LogicalSize::new(bounds.width.max(1.0), bounds.height.max(1.0)).into(),
+        })
+        .map_err(|error| failed("be placed", error))
+    }
+
+    /// Put the pane at `bounds` of the window.
+    ///
+    /// GTK lays the web views of a window out one below the other, each
+    /// taking an equal share: the position and size Tauri is given for a
+    /// second web view mean nothing there. The pane is therefore moved
+    /// into a `GtkOverlay` above the interface, where margins and a size
+    /// request say where it is.
+    #[cfg(target_os = "linux")]
+    fn place(pane: &Webview, bounds: BrowserBounds) -> Result<()> {
+        use gtk::prelude::*;
+
+        /// Move `pane` out of the window's column and over the web view
+        /// beside it. Done once; afterwards its parent is the overlay.
+        fn float(pane: &gtk::Widget) {
+            let Some(parent) = pane.parent() else { return };
+            let Ok(column) = parent.downcast::<gtk::Box>() else {
+                return;
+            };
+            let children = column.children();
+            // The interface is the other web view in the column.
+            let Some(index) = children
+                .iter()
+                .position(|child| child != pane && child.type_() == pane.type_())
+            else {
+                return;
+            };
+            let interface = children[index].clone();
+            let focused = interface.has_focus();
+            let overlay = gtk::Overlay::new();
+            column.remove(pane);
+            column.remove(&interface);
+            overlay.add(&interface);
+            overlay.add_overlay(pane);
+            column.pack_start(&overlay, true, true, 0);
+            column.reorder_child(&overlay, i32::try_from(index).unwrap_or(0));
+            overlay.show();
+            if focused {
+                interface.grab_focus();
+            }
         }
+
+        pane.with_webview(move |platform| {
+            let widget: gtk::Widget = platform.inner().upcast();
+            float(&widget);
+            widget.set_halign(gtk::Align::Start);
+            widget.set_valign(gtk::Align::Start);
+            widget.set_margin_start(bounds.x.round().max(0.0) as i32);
+            widget.set_margin_top(bounds.y.round().max(0.0) as i32);
+            widget.set_size_request(
+                bounds.width.round().max(1.0) as i32,
+                bounds.height.round().max(1.0) as i32,
+            );
+        })
+        .map_err(|error| failed("be placed", error))
     }
 
     impl Browser {
@@ -230,8 +295,56 @@ mod pane {
             let _ = app.emit(events::BROWSER_STATE, self.state());
         }
 
-        /// Show the pane at `bounds` (in the window's logical pixels),
-        /// creating it on first use, and load `url` when one is given.
+        /// Create the pane's webview at `bounds`, opening `target`.
+        fn create(
+            &self,
+            app: &AppHandle,
+            target: tauri::Url,
+            bounds: BrowserBounds,
+        ) -> Result<Webview> {
+            let window = app
+                .get_webview_window("main")
+                .ok_or_else(|| failed("be created", "the main window is gone"))?
+                .as_ref()
+                .window();
+            let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(target))
+                .initialization_script(CONSOLE_HOOK)
+                .on_navigation(allowed)
+                .on_page_load(|pane, payload| {
+                    let app = pane.app_handle().clone();
+                    let Some(state) = app.try_state::<AppState>() else {
+                        return;
+                    };
+                    let url = payload.url().to_string();
+                    let loading = matches!(payload.event(), PageLoadEvent::Started);
+                    state.browser.changed(&app, |data| {
+                        data.url = if url == BLANK { String::new() } else { url };
+                        data.loading = loading;
+                        if loading {
+                            data.title.clear();
+                        }
+                    });
+                })
+                .on_document_title_changed(|pane, title| {
+                    let app = pane.app_handle().clone();
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.browser.changed(&app, |data| data.title = title);
+                    }
+                });
+            let size = LogicalSize::new(bounds.width.max(1.0), bounds.height.max(1.0));
+            let pane = window
+                .add_child(builder, LogicalPosition::new(bounds.x, bounds.y), size)
+                .map_err(|error| failed("be created", error))?;
+            #[cfg(target_os = "linux")]
+            place(&pane, bounds)?;
+            Ok(pane)
+        }
+
+        /// The browser panel is in view with room for the pane at `bounds`
+        /// (the window's logical pixels). An existing pane moves there and
+        /// shows; `url`, when given, is opened. Without a page there is no
+        /// pane yet: the panel draws its own invitation until an address
+        /// is entered.
         pub fn show(
             &self,
             app: &AppHandle,
@@ -239,63 +352,26 @@ mod pane {
             bounds: BrowserBounds,
         ) -> Result<BrowserState> {
             let target = url.as_deref().map(normalize_url).transpose()?;
-            match webview(app) {
-                Some(pane) => {
-                    pane.set_bounds(rect(bounds))
-                        .map_err(|error| failed("be placed", error))?;
+            {
+                let mut data = self.data.lock();
+                data.visible = true;
+                data.bounds = Some(bounds);
+            }
+            match (webview(app), target) {
+                (Some(pane), target) => {
+                    place(&pane, bounds)?;
                     pane.show().map_err(|error| failed("be shown", error))?;
                     if let Some(target) = target {
                         pane.navigate(target)
                             .map_err(|error| failed("open that address", error))?;
                     }
                 }
-                None => {
-                    let window = app
-                        .get_webview_window("main")
-                        .ok_or_else(|| failed("be created", "the main window is gone"))?
-                        .as_ref()
-                        .window();
-                    let start = match target {
-                        Some(target) => target,
-                        None => START_PAGE
-                            .parse()
-                            .map_err(|error| failed("be created", error))?,
-                    };
-                    let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(start))
-                        .initialization_script(CONSOLE_HOOK)
-                        .on_navigation(allowed)
-                        .on_page_load(|pane, payload| {
-                            let app = pane.app_handle().clone();
-                            let Some(state) = app.try_state::<AppState>() else {
-                                return;
-                            };
-                            let url = payload.url().to_string();
-                            let loading = matches!(payload.event(), PageLoadEvent::Started);
-                            state.browser.changed(&app, |data| {
-                                data.url = if url == BLANK || url.starts_with("data:") {
-                                    String::new()
-                                } else {
-                                    url
-                                };
-                                data.loading = loading;
-                                if loading {
-                                    data.title.clear();
-                                }
-                            });
-                        })
-                        .on_document_title_changed(|pane, title| {
-                            let app = pane.app_handle().clone();
-                            if let Some(state) = app.try_state::<AppState>() {
-                                state.browser.changed(&app, |data| data.title = title);
-                            }
-                        });
-                    let size = LogicalSize::new(bounds.width.max(1.0), bounds.height.max(1.0));
-                    window
-                        .add_child(builder, LogicalPosition::new(bounds.x, bounds.y), size)
-                        .map_err(|error| failed("be created", error))?;
+                (None, Some(target)) => {
+                    self.create(app, target, bounds)?;
                 }
+                (None, None) => {}
             }
-            self.changed(app, |data| data.visible = true);
+            let _ = app.emit(events::BROWSER_STATE, self.state());
             Ok(self.state())
         }
 
@@ -308,35 +384,48 @@ mod pane {
         }
 
         pub fn set_bounds(&self, app: &AppHandle, bounds: BrowserBounds) -> Result<()> {
+            self.data.lock().bounds = Some(bounds);
             match webview(app) {
-                Some(pane) => pane
-                    .set_bounds(rect(bounds))
-                    .map_err(|error| failed("be placed", error)),
+                Some(pane) => place(&pane, bounds),
                 None => Ok(()),
             }
         }
 
+        /// Open an address. The first one creates the pane, where the panel
+        /// last made room for it.
         pub fn navigate(&self, app: &AppHandle, url: &str) -> Result<()> {
             let target = normalize_url(url)?;
-            let pane = webview(app).ok_or_else(not_open)?;
-            pane.navigate(target)
-                .map_err(|error| failed("open that address", error))
+            if let Some(pane) = webview(app) {
+                return pane
+                    .navigate(target)
+                    .map_err(|error| failed("open that address", error));
+            }
+            let (bounds, visible) = {
+                let data = self.data.lock();
+                (data.bounds, data.visible)
+            };
+            let pane = self.create(app, target, bounds.ok_or_else(not_open)?)?;
+            if !visible {
+                // The panel was covered or closed meanwhile.
+                pane.hide().map_err(|error| failed("be hidden", error))?;
+            }
+            Ok(())
         }
 
         pub fn back(&self, app: &AppHandle) -> Result<()> {
-            let pane = webview(app).ok_or_else(not_open)?;
+            let pane = webview(app).ok_or_else(no_page)?;
             pane.eval("history.back()")
                 .map_err(|error| failed("go back", error))
         }
 
         pub fn forward(&self, app: &AppHandle) -> Result<()> {
-            let pane = webview(app).ok_or_else(not_open)?;
+            let pane = webview(app).ok_or_else(no_page)?;
             pane.eval("history.forward()")
                 .map_err(|error| failed("go forward", error))
         }
 
         pub fn reload(&self, app: &AppHandle) -> Result<()> {
-            let pane = webview(app).ok_or_else(not_open)?;
+            let pane = webview(app).ok_or_else(no_page)?;
             pane.reload().map_err(|error| failed("reload", error))
         }
 
@@ -362,7 +451,7 @@ mod pane {
         /// argument) in the page with `args` and wait for what it returns,
         /// promises included.
         async fn call(&self, app: &AppHandle, function: &str, args: Value) -> Result<Value> {
-            let pane = webview(app).ok_or_else(not_open)?;
+            let pane = webview(app).ok_or_else(no_page)?;
             let id = self.next_call.fetch_add(1, Ordering::Relaxed) + 1;
             // The result is parked on the page and fetched by polling: a
             // promise cannot be returned through script evaluation.
@@ -503,9 +592,15 @@ mod pane {
             }
         }
 
-        /// Whether the pane exists.
-        pub fn is_open(&self, app: &AppHandle) -> bool {
-            webview(app).is_some() && self.data.lock().visible
+        /// Whether the browser panel is in view, with room for the pane.
+        pub fn is_open(&self, _app: &AppHandle) -> bool {
+            let data = self.data.lock();
+            data.visible && data.bounds.is_some()
+        }
+
+        /// Whether a page has been opened in the pane.
+        pub fn has_page(&self, app: &AppHandle) -> bool {
+            webview(app).is_some()
         }
     }
 }
@@ -597,6 +692,10 @@ mod pane {
         pub async fn settle(&self, _limit: Duration) {}
 
         pub fn is_open(&self, _app: &AppHandle) -> bool {
+            false
+        }
+
+        pub fn has_page(&self, _app: &AppHandle) -> bool {
             false
         }
     }

@@ -155,6 +155,36 @@ impl Diagnostics {
         self.files.clear();
     }
 
+    /// Whether anything is reported for `path`.
+    pub fn has(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    /// The text in `replaced` of `path` became `text`: move the problems
+    /// reported there along with it, so that they stay on the code they are
+    /// about until the tools report again. A problem whose text was removed
+    /// goes with it.
+    pub fn shift(&mut self, path: &str, replaced: Range, text: &str) {
+        let Some(reports) = self.files.get_mut(path) else {
+            return;
+        };
+        for report in reports.iter_mut() {
+            report.diagnostics.retain_mut(|diagnostic| {
+                match diagnostic.range.after_edit(replaced, text) {
+                    Some(range) => {
+                        diagnostic.range = range;
+                        true
+                    }
+                    None => false,
+                }
+            });
+        }
+        reports.retain(|report| !report.diagnostics.is_empty());
+        if reports.is_empty() {
+            self.files.remove(path);
+        }
+    }
+
     /// The problems of one file, all producers merged, in document order.
     pub fn of(&self, path: &str) -> Vec<Diagnostic> {
         let mut all: Vec<Diagnostic> = self
@@ -338,6 +368,12 @@ pub struct Command {
     pub when: When,
     /// Hidden from the palette (still bindable).
     pub hidden: bool,
+    /// A shortcut the focused view handles by itself (the editor's own
+    /// keys): shown beside the command, never dispatched from here.
+    pub shown_keys: &'static str,
+    /// Which registration the command belongs to; zero for the commands
+    /// that exist as long as the application does.
+    pub scope: u32,
     pub run: Callback<()>,
 }
 
@@ -356,6 +392,8 @@ impl Command {
             keys: "",
             when: When::Always,
             hidden: false,
+            shown_keys: "",
+            scope: 0,
             run: Callback::new(move |()| run()),
         }
     }
@@ -373,6 +411,12 @@ impl Command {
     }
     pub fn hidden(mut self) -> Self {
         self.hidden = true;
+        self
+    }
+    /// Show `keys` as the command's shortcut without binding it: for keys
+    /// the view the command acts on handles itself.
+    pub fn shown_keys(mut self, keys: &'static str) -> Self {
+        self.shown_keys = keys;
         self
     }
 }
@@ -408,6 +452,9 @@ pub struct Hooks {
     /// Save the document at this path, then report whether it worked
     /// (installed by the editor).
     pub save: Callback<(String, Callback<bool>), ()>,
+    /// Put text into the focused document at its cursor, replacing the
+    /// selection; false when no document is open (installed by the editor).
+    pub insert: Callback<String, bool>,
 }
 
 impl Default for Hooks {
@@ -416,6 +463,7 @@ impl Default for Hooks {
             active_document: Callback::new(|()| None),
             save_all: Callback::new(|()| ()),
             save: Callback::new(|(_, done): (String, Callback<bool>)| done.run(true)),
+            insert: Callback::new(|_: String| false),
         }
     }
 }
@@ -428,6 +476,9 @@ impl Default for Hooks {
 #[derive(Clone, Copy)]
 pub struct App {
     pub info: RwSignal<AppInfo>,
+    /// True until start-up has loaded the settings and reopened the folder:
+    /// until then "nothing is open" is not yet a fact worth showing.
+    pub starting: RwSignal<bool>,
     pub settings: RwSignal<Settings>,
     /// Whether the system asks for a dark appearance.
     pub system_dark: RwSignal<bool>,
@@ -488,6 +539,7 @@ impl App {
                 desktop: true,
                 startup_path: None,
             }),
+            starting: RwSignal::new(true),
             settings: RwSignal::new(Settings::default()),
             system_dark: RwSignal::new(crate::theme::system_prefers_dark()),
             workspace: RwSignal::new(None),
@@ -620,6 +672,16 @@ impl App {
     /// Whether a panel is showing right now.
     pub fn panel_visible(&self, panel: PanelId) -> bool {
         self.layout.with(|layout| {
+            layout.side_of(panel).is_some_and(|side| {
+                let dock = layout.dock(side);
+                dock.visible && dock.active == Some(panel)
+            })
+        })
+    }
+
+    /// [`App::panel_visible`] for callbacks, which must not subscribe.
+    pub fn panel_visible_untracked(&self, panel: PanelId) -> bool {
+        self.layout.with_untracked(|layout| {
             layout.side_of(panel).is_some_and(|side| {
                 let dock = layout.dock(side);
                 dock.visible && dock.active == Some(panel)
@@ -796,8 +858,32 @@ impl App {
         });
     }
 
+    /// Register commands that act on the view being built: they are taken
+    /// away again when that view goes, so that nothing can run a command
+    /// whose view no longer exists. (A view of the same kind that has
+    /// meanwhile registered the same commands keeps its own.)
+    pub fn register_scoped(&self, list: impl IntoIterator<Item = Command>) {
+        let scope = self.next_id();
+        let commands = self.commands;
+        self.register_all(list.into_iter().map(|command| Command { scope, ..command }));
+        on_cleanup(move || {
+            commands.try_update(|commands| commands.retain(|command| command.scope != scope));
+        });
+    }
+
     pub fn commands(&self) -> Vec<Command> {
         self.commands.get()
+    }
+
+    /// Whether a command makes sense right now, for lists of commands.
+    /// (Asked while a palette or menu has the keyboard, so "the editor has
+    /// focus" is taken to mean that an editor is open.)
+    pub fn command_applies(&self, command: &Command) -> bool {
+        match command.when {
+            When::Always => true,
+            When::EditorOpen | When::EditorFocus => self.active_path_untracked().is_some(),
+            When::Debugging => self.debug.with_untracked(DebugState::is_active),
+        }
     }
 
     /// Run a command by id. Returns whether it exists.
@@ -835,7 +921,16 @@ impl App {
         let command = self
             .commands
             .with(|commands| commands.iter().find(|command| command.id == id).cloned())?;
-        self.chords_of(&command).first().map(Chord::display)
+        self.chords_of(&command)
+            .first()
+            .map(Chord::display)
+            .or_else(|| {
+                command
+                    .shown_keys
+                    .split('|')
+                    .find_map(Chord::parse)
+                    .map(|chord| chord.display())
+            })
     }
 
     /// The command a key chord triggers in the current focus context.
@@ -889,10 +984,11 @@ impl App {
             }
         });
         if duration > 0 {
-            _ = set_timeout(
-                move || toasts.update(|list| list.retain(|toast| toast.id != id)),
-                std::time::Duration::from_millis(u64::from(duration)),
-            );
+            // Not the scope's own timer: a toast raised from inside an
+            // effect must still go away after that effect has run again.
+            crate::util::later(duration, move || {
+                toasts.update(|list| list.retain(|toast| toast.id != id))
+            });
         }
     }
 

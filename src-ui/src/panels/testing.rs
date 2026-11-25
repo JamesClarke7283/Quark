@@ -26,6 +26,23 @@ struct Outcome {
     message: Option<String>,
 }
 
+/// Something the runner reported.
+enum Report {
+    Event(TestEvent),
+    Output(TestOutput),
+    Finished(TestRunSummary),
+}
+
+impl Report {
+    fn run_id(&self) -> u32 {
+        match self {
+            Report::Event(event) => event.run_id,
+            Report::Output(output) => output.run_id,
+            Report::Finished(summary) => summary.run_id,
+        }
+    }
+}
+
 /// The test explorer's state, kept while the panel is hidden.
 #[derive(Clone, Copy)]
 pub struct Tests {
@@ -33,6 +50,11 @@ pub struct Tests {
     outcomes: RwSignal<HashMap<String, Outcome>>,
     /// The run in progress.
     run: RwSignal<Option<u32>>,
+    /// A run has been asked for and its id is not known yet. A quick run
+    /// reports — and can even finish — before the request that started it
+    /// returns, so what arrives meanwhile is kept in `early`.
+    starting: StoredValue<bool>,
+    early: StoredValue<Vec<Report>>,
     summary: RwSignal<Option<TestRunSummary>>,
     output: RwSignal<String>,
     loading: RwSignal<bool>,
@@ -50,6 +72,8 @@ impl Tests {
             tree: RwSignal::new(Vec::new()),
             outcomes: RwSignal::new(HashMap::new()),
             run: RwSignal::new(None),
+            starting: StoredValue::new(false),
+            early: StoredValue::new(Vec::new()),
             summary: RwSignal::new(None),
             output: RwSignal::new(String::new()),
             loading: RwSignal::new(false),
@@ -60,51 +84,13 @@ impl Tests {
         };
         provide_context(tests);
         ipc::on::<TestEvent>(events::TEST_EVENT, move |event| {
-            if tests.run.get_untracked() != Some(event.run_id) {
-                return;
-            }
-            tests.outcomes.update(|outcomes| {
-                outcomes.insert(
-                    event.test_id,
-                    Outcome {
-                        state: event.state,
-                        duration_ms: event.duration_ms,
-                        message: event.message,
-                    },
-                );
-            });
+            tests.receive(app, Report::Event(event))
         });
         ipc::on::<TestOutput>(events::TEST_OUTPUT, move |output| {
-            if tests.run.get_untracked() == Some(output.run_id) {
-                tests.output.update(|text| {
-                    text.push_str(&output.text);
-                    // Keep the tail: that is where the failures are.
-                    if text.len() > 400_000 {
-                        let cut = text.len() - 300_000;
-                        let cut = (cut..text.len())
-                            .find(|at| text.is_char_boundary(*at))
-                            .unwrap_or(0);
-                        text.drain(..cut);
-                    }
-                });
-            }
+            tests.receive(app, Report::Output(output))
         });
         ipc::on::<TestRunSummary>(events::TEST_RUN_FINISHED, move |summary| {
-            if tests.run.get_untracked() != Some(summary.run_id) {
-                return;
-            }
-            tests.run.set(None);
-            // Whatever never reported did not run.
-            tests.outcomes.update(|outcomes| {
-                outcomes.retain(|_, outcome| {
-                    !matches!(outcome.state, TestState::Queued | TestState::Running)
-                });
-            });
-            if summary.failed + summary.errored > 0 {
-                tests.output_open.set(true);
-                app.reveal_panel(protocol::settings::PanelId::Testing);
-            }
-            tests.summary.set(Some(summary));
+            tests.receive(app, Report::Finished(summary))
         });
         // A different folder has different tests.
         Effect::new(move |_| {
@@ -115,6 +101,56 @@ impl Tests {
             tests.discovered.set(false);
         });
         tests
+    }
+
+    /// Take a report from the runner: apply it when it belongs to the run
+    /// being shown, keep it while that run's id is still on its way.
+    fn receive(self, app: App, report: Report) {
+        if self.run.get_untracked() == Some(report.run_id()) {
+            self.apply(app, report);
+        } else if self.starting.get_value() {
+            self.early.update_value(|early| early.push(report));
+        }
+    }
+
+    fn apply(self, app: App, report: Report) {
+        match report {
+            Report::Event(event) => self.outcomes.update(|outcomes| {
+                outcomes.insert(
+                    event.test_id,
+                    Outcome {
+                        state: event.state,
+                        duration_ms: event.duration_ms,
+                        message: event.message,
+                    },
+                );
+            }),
+            Report::Output(output) => self.output.update(|text| {
+                text.push_str(&output.text);
+                // Keep the tail: that is where the failures are.
+                if text.len() > 400_000 {
+                    let cut = text.len() - 300_000;
+                    let cut = (cut..text.len())
+                        .find(|at| text.is_char_boundary(*at))
+                        .unwrap_or(0);
+                    text.drain(..cut);
+                }
+            }),
+            Report::Finished(summary) => {
+                self.run.set(None);
+                // Whatever never reported did not run.
+                self.outcomes.update(|outcomes| {
+                    outcomes.retain(|_, outcome| {
+                        !matches!(outcome.state, TestState::Queued | TestState::Running)
+                    });
+                });
+                if summary.failed + summary.errored > 0 {
+                    self.output_open.set(true);
+                    app.reveal_panel(protocol::settings::PanelId::Testing);
+                }
+                self.summary.set(Some(summary));
+            }
+        }
     }
 
     /// Look for the workspace's tests.
@@ -135,10 +171,12 @@ impl Tests {
 
     /// Run the tests with the given ids; all of them when empty.
     pub fn run(self, app: App, ids: Vec<String>) {
-        if self.run.get_untracked().is_some() {
+        if self.run.get_untracked().is_some() || self.starting.get_value() {
             app.toast(Toast::info("Tests are already running."));
             return;
         }
+        self.starting.set_value(true);
+        self.early.set_value(Vec::new());
         spawn(async move {
             // Mark what is about to run before the first event arrives.
             let mut queued = Vec::new();
@@ -161,8 +199,22 @@ impl Tests {
             });
             self.output.set(String::new());
             self.summary.set(None);
-            match api::tests_run(&ids).await {
-                Ok(run_id) => self.run.set(Some(run_id)),
+            let started = api::tests_run(&ids).await;
+            self.starting.set_value(false);
+            let early = self
+                .early
+                .try_update_value(std::mem::take)
+                .unwrap_or_default();
+            match started {
+                Ok(run_id) => {
+                    self.run.set(Some(run_id));
+                    // What the run said before its id was known.
+                    for report in early {
+                        if report.run_id() == run_id {
+                            self.apply(app, report);
+                        }
+                    }
+                }
                 Err(error) => {
                     self.outcomes.update(|outcomes| {
                         outcomes.retain(|_, outcome| outcome.state != TestState::Queued)

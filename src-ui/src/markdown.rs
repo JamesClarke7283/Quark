@@ -28,6 +28,19 @@ pub fn code_html(language: &str, code: &str) -> String {
 
 /// Render Markdown as HTML.
 pub fn render(source: &str) -> String {
+    render_with(source, false)
+}
+
+/// Render the Markdown of a conversation: like [`render`], and every block
+/// of code gets a header naming its language, with buttons to copy it and
+/// to put it into the editor. The buttons carry `data-code-copy` and
+/// `data-code-insert`; clicks on them are handled where the interface
+/// starts (`boot::install_code_buttons`).
+pub fn render_chat(source: &str) -> String {
+    render_with(source, true)
+}
+
+fn render_with(source: &str, code_tools: bool) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -48,9 +61,31 @@ pub fn render(source: &str) -> String {
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((info, text)) = code.take() {
                     let language = info.split([' ', ',', '{']).next().unwrap_or("").to_owned();
-                    let mut block = String::from("<pre><code>");
+                    let mut block = String::new();
+                    if code_tools {
+                        block.push_str("<div class=\"code-block\"><div class=\"code-head\"><span>");
+                        escape_html(
+                            if language.is_empty() {
+                                "text"
+                            } else {
+                                &language
+                            },
+                            &mut block,
+                        );
+                        block.push_str(concat!(
+                            "</span><span class=\"flex-1\"></span>",
+                            "<button type=\"button\" data-code-insert aria-label=\"Insert at the cursor\" data-tip=\"Insert at the cursor\">",
+                            "<span class=\"icon\" aria-hidden=\"true\">input</span></button>",
+                            "<button type=\"button\" data-code-copy aria-label=\"Copy the code\" data-tip=\"Copy\">",
+                            "<span class=\"icon\" aria-hidden=\"true\">content_copy</span></button></div>",
+                        ));
+                    }
+                    block.push_str("<pre><code>");
                     block.push_str(&code_html(&language, &text));
                     block.push_str("</code></pre>");
+                    if code_tools {
+                        block.push_str("</div>");
+                    }
                     events.push(Event::Html(CowStr::from(block)));
                 }
             }
@@ -146,6 +181,21 @@ mod tests {
         );
         let plain = render("```\n<b>&\n```\n");
         assert!(plain.contains("&lt;b&gt;&amp;"), "{plain}");
+    }
+
+    #[test]
+    fn code_in_a_conversation_gets_a_header_with_buttons() {
+        let out = render_chat("```rust\nfn main() {}\n```\n\n```\nplain <text>\n```\n");
+        assert!(
+            out.contains("<div class=\"code-block\"><div class=\"code-head\"><span>rust</span>"),
+            "{out}"
+        );
+        assert!(out.contains("<span>text</span>"), "{out}");
+        assert_eq!(out.matches("data-code-copy").count(), 2);
+        assert_eq!(out.matches("data-code-insert").count(), 2);
+        assert!(out.contains("</code></pre></div>"), "{out}");
+        // Outside conversations code stays as it was.
+        assert!(!render("```rust\nfn main() {}\n```\n").contains("code-head"));
     }
 
     #[test]

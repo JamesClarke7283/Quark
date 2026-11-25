@@ -123,6 +123,18 @@ impl Texts {
         self.entries.contains_key(uri)
     }
 
+    /// The same documents, with `text` as what the positions in `uri`
+    /// refer to.
+    pub(crate) fn with_text(&self, uri: &str, text: Text) -> Self {
+        let mut entries = self.entries.clone();
+        let path = entries.get(uri).and_then(|(path, _)| path.clone());
+        entries.insert(uri.to_owned(), (path, Some(text)));
+        Self {
+            encoding: self.encoding,
+            entries,
+        }
+    }
+
     /// The path `uri` stands for, when it is a file.
     pub(crate) fn path(&self, uri: &str) -> Option<String> {
         match self.entries.get(uri) {

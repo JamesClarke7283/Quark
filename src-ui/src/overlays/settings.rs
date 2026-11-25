@@ -775,6 +775,13 @@ fn SourceControl() -> impl IntoView {
             )}
             {toggle(
                 app,
+                "Show who changed the line",
+                "Beside the line the cursor is on: the author, when, and the commit's summary.",
+                |settings| settings.git.inline_blame,
+                |settings, value| settings.git.inline_blame = value,
+            )}
+            {toggle(
+                app,
                 "Fetch automatically",
                 "Check the remote for new commits from time to time.",
                 |settings| settings.git.auto_fetch,

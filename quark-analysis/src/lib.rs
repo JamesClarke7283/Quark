@@ -22,6 +22,7 @@ mod data;
 mod index;
 mod js;
 mod js_format;
+mod js_style;
 mod python;
 mod util;
 

@@ -781,6 +781,9 @@ pub fn Explorer() -> impl IntoView {
             </Show>
         </PanelHeader>
         {move || {
+            if root.with(Option::is_none) && app.starting.get() {
+                return view! { <div class="grid min-h-0 flex-1 place-items-center"><Quarks /></div> }.into_any();
+            }
             if root.with(Option::is_none) {
                 view! {
                     <EmptyState icon="folder_open" title="No folder open" hint="Open a folder to see its files here.">

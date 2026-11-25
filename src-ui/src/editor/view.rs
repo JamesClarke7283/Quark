@@ -13,14 +13,14 @@
 use std::fmt::Write as _;
 
 use leptos::{html, prelude::*};
-use quark_editor::{Command, Granularity, col_at_visual, visual_col};
+use quark_editor::{Command, Granularity};
 use quark_protocol::{
     Pos, Range, Severity, debug::SourceBreakpoint, git::LineChangeKind, lang::Diagnostic,
 };
 use quark_ui_kit::{
     prelude::*,
     state::{Command as UiCommand, CursorInfo},
-    util::{is_mac, use_element_size},
+    util::{is_mac, later, next_frame, use_element_size},
 };
 use wasm_bindgen::JsCast;
 
@@ -28,7 +28,8 @@ use super::{
     docs::{Doc, DocHandle, use_docs},
     find::{FindState, FindWidget},
     intel::{self, Intel},
-    render::{self, Metrics},
+    minimap,
+    render::{self, Grid, Metrics},
 };
 
 /// Lines rendered beyond the visible ones, so scrolling does not flash.
@@ -58,6 +59,11 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
 
     let scroll = RwSignal::new((0.0_f64, 0.0_f64));
     let (width, height) = use_element_size(scroller);
+    // The minimap needs room: a narrow editor keeps its width for text.
+    let (whole_width, _) = use_element_size(root);
+    let show_minimap = Memo::new(move |_| {
+        app.settings.with(|settings| settings.editor.minimap) && whole_width.get() >= 560.0
+    });
     let focused = RwSignal::new(false);
     let composing = RwSignal::new(false);
     let blink = RwSignal::new(true);
@@ -123,11 +129,6 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         }
     });
 
-    let tab_size = move || {
-        handle
-            .with(|doc| u32::from(doc.options.tab_size))
-            .unwrap_or(4)
-    };
     let line_text = move |line: usize| handle.with(|doc| doc.editor.line(line)).unwrap_or_default();
 
     // ---- What is visible ----------------------------------------------------
@@ -148,14 +149,8 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         handle.rev.track();
         let (first, last) = visible.get();
         let m = metrics.get();
-        let tab = tab_size();
         let widest = handle
-            .with(|doc| {
-                (first..last)
-                    .map(|line| quark_editor::visual_width(&doc.editor.line(line), tab))
-                    .max()
-                    .unwrap_or(0)
-            })
+            .with(|doc| (first..last).map(|line| doc.width(line)).max().unwrap_or(0))
             .unwrap_or(0);
         m.gutter + m.pad + f64::from(widest + 8) * m.cell
     });
@@ -189,8 +184,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             return;
         };
         let m = metrics.get_untracked();
-        let tab = tab_size();
-        let x = m.x(visual_col(&line_text(head.line as usize), head.col, tab));
+        let x = m.x(handle.column(head.line as usize, head.col));
         let y = m.y(head.line as usize);
         let (view_width, view_height) = (
             f64::from(element.client_width()),
@@ -222,14 +216,11 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         blink.set(false);
         let stamp = activity.get_value().wrapping_add(1);
         activity.set_value(stamp);
-        _ = set_timeout(
-            move || {
-                if activity.get_value() == stamp {
-                    blink.set(true);
-                }
-            },
-            std::time::Duration::from_millis(550),
-        );
+        later(550, move || {
+            if activity.try_get_value() == Some(stamp) {
+                blink.try_set(true);
+            }
+        });
     };
 
     // Run a command on the model and deal with everything that follows.
@@ -274,8 +265,14 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         });
         handle.touch();
         app.reveal.set(None);
-        // After layout, so the scroller has its size.
-        _ = request_animation_frame(move || {
+        // After layout, so the scroller has its size. Clearing the request
+        // above runs this effect again, which would cancel a frame callback
+        // that belonged to it: hence one that belongs to nobody.
+        next_frame(move || {
+            // The view may be gone by then (a tab closed at once).
+            if scroller.try_get_untracked().flatten().is_none() {
+                return;
+            }
             reveal_cursor(true);
             if request.focus
                 && let Some(element) = input.get_untracked()
@@ -439,19 +436,129 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             let head = handle
                 .with(|doc| doc.editor.primary().head)
                 .unwrap_or_default();
-            let column = visual_col(
-                &handle
-                    .with(|doc| doc.editor.line(head.line as usize))
-                    .unwrap_or_default(),
-                head.col,
-                4,
-            );
+            let column = handle.column(head.line as usize, head.col);
             (
                 rect.left() + m.gutter + m.pad + m.x(column) - f64::from(element.scroll_left()),
                 rect.top() + m.y(head.line as usize + 1) - f64::from(element.scroll_top()) + 4.0,
             )
         };
-        app.register_all([
+        // The editing commands, for the palette. The editor handles their
+        // keys itself, so the shortcuts are only shown here.
+        let edit = move |id: &'static str,
+                         title: &'static str,
+                         keys: &'static str,
+                         command: fn() -> Command| {
+            UiCommand::new(id, "Edit", title, move || {
+                if is_me() {
+                    run(command());
+                    intel.dismiss();
+                }
+            })
+            .shown_keys(keys)
+            .when(When::EditorOpen)
+        };
+        let go = move |target: intel::Target| {
+            move || {
+                if is_me() {
+                    let (x, y) = caret_on_screen();
+                    intel::go_to(app, target, path.get_value(), handle, x, y);
+                }
+            }
+        };
+        app.register_scoped([
+            edit("editor.undo", "Undo", "Mod+Z", || Command::Undo),
+            edit("editor.redo", "Redo", "Mod+Shift+Z", || Command::Redo),
+            edit("editor.selectAll", "Select all", "Mod+A", || {
+                Command::SelectAll
+            }),
+            edit(
+                "editor.toggleLineComment",
+                "Toggle line comment",
+                "Mod+/",
+                || Command::ToggleLineComment,
+            ),
+            edit(
+                "editor.toggleBlockComment",
+                "Toggle block comment",
+                "Mod+Shift+A",
+                || Command::ToggleBlockComment,
+            ),
+            edit(
+                "editor.duplicateLine",
+                "Duplicate line",
+                "Shift+Alt+Down",
+                || Command::CopyLinesDown,
+            ),
+            edit("editor.moveLineUp", "Move line up", "Alt+Up", || {
+                Command::MoveLinesUp
+            }),
+            edit("editor.moveLineDown", "Move line down", "Alt+Down", || {
+                Command::MoveLinesDown
+            }),
+            edit("editor.deleteLine", "Delete line", "Mod+Shift+K", || {
+                Command::DeleteLines
+            }),
+            edit("editor.joinLines", "Join lines", "", || Command::JoinLines),
+            edit("editor.indent", "Indent lines", "Mod+]", || {
+                Command::IndentLines
+            }),
+            edit("editor.outdent", "Outdent lines", "Mod+[", || {
+                Command::OutdentLines
+            }),
+            edit("editor.sortLines", "Sort lines", "", || {
+                Command::SortLinesAscending
+            }),
+            edit("editor.uppercase", "Make upper case", "", || {
+                Command::UppercaseSelection
+            }),
+            edit("editor.lowercase", "Make lower case", "", || {
+                Command::LowercaseSelection
+            }),
+            edit(
+                "editor.transpose",
+                "Swap the characters around the cursor",
+                "",
+                || Command::Transpose,
+            ),
+            edit(
+                "editor.trimWhitespace",
+                "Trim trailing white space",
+                "",
+                || Command::TrimTrailingWhitespace,
+            ),
+            edit("editor.selectLine", "Select line", "Mod+L", || {
+                Command::SelectLine
+            }),
+            edit(
+                "editor.addNextOccurrence",
+                "Add the next occurrence to the selection",
+                "Mod+D",
+                || Command::AddNextOccurrence,
+            ),
+            edit(
+                "editor.selectAllOccurrences",
+                "Select all occurrences",
+                "Mod+Shift+L",
+                || Command::SelectAllOccurrences,
+            ),
+            edit(
+                "editor.addCursorAbove",
+                "Add a cursor above",
+                "Mod+Alt+Up",
+                || Command::AddCursorAbove,
+            ),
+            edit(
+                "editor.addCursorBelow",
+                "Add a cursor below",
+                "Mod+Alt+Down",
+                || Command::AddCursorBelow,
+            ),
+            edit(
+                "editor.matchingBracket",
+                "Go to the matching bracket",
+                "Mod+Shift+\\",
+                || Command::MoveToMatchingBracket { extend: false },
+            ),
             UiCommand::new("file.save", "File", "Save", move || {
                 if let Some(path) = app.active_path_untracked() {
                     docs.save(path, None);
@@ -459,6 +566,14 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             })
             .icon("save")
             .keys("Mod+S")
+            .when(When::EditorOpen),
+            UiCommand::new("file.saveAs", "File", "Save as\u{2026}", move || {
+                if let Some(path) = app.active_path_untracked() {
+                    docs.save_as(path);
+                }
+            })
+            .icon("save_as")
+            .keys("Mod+Shift+S")
             .when(When::EditorOpen),
             UiCommand::new("file.saveAll", "File", "Save all", move || docs.save_all())
                 .icon("save")
@@ -509,29 +624,24 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 "editor.goToDefinition",
                 "Go",
                 "Go to definition",
-                move || {
-                    if !is_me() {
-                        return;
-                    }
-                    let path = path.get_value();
-                    let Some(at) = handle.with(|doc| doc.editor.primary().head) else {
-                        return;
-                    };
-                    spawn(async move {
-                        match api::lang_definition(&path, at).await {
-                            Ok(locations) => match locations.into_iter().next() {
-                                Some(location) => app.open_file(
-                                    location.path,
-                                    Some(Range::point(location.range.start)),
-                                ),
-                                None => app.info("No definition found for the name at the cursor."),
-                            },
-                            Err(error) => app.error("Could not look up the definition", &error),
-                        }
-                    });
-                },
+                go(intel::Target::Definition),
             )
             .keys("F12")
+            .when(When::EditorOpen),
+            UiCommand::new(
+                "editor.goToTypeDefinition",
+                "Go",
+                "Go to type definition",
+                go(intel::Target::TypeDefinition),
+            )
+            .when(When::EditorOpen),
+            UiCommand::new(
+                "editor.goToImplementation",
+                "Go",
+                "Go to implementations",
+                go(intel::Target::Implementation),
+            )
+            .keys("Mod+F12")
             .when(When::EditorOpen),
             UiCommand::new(
                 "editor.triggerSuggest",
@@ -611,10 +721,67 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     }
 
     // What can be run in the file, for the markers in the gutter.
+    // What the language tools write between the characters, for the lines
+    // in view.
+    let inlay_hints = Memo::new(move |_| app.settings.with(|settings| settings.editor.inlay_hints));
+    // A language server that has just finished starting or indexing knows
+    // what it could not say a moment ago: ask again then.
+    let tools = Memo::new(move |_| {
+        app.servers.with(|servers| {
+            servers
+                .iter()
+                .map(|server| {
+                    (
+                        server.id.clone(),
+                        server.state,
+                        server.progress.is_some(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let tools_changed = RwSignal::new(0u32);
+    Effect::new(move |seen: Option<()>| {
+        tools.track();
+        if seen.is_some() {
+            intel.forget_inlays();
+            tools_changed.update(|count| *count = count.wrapping_add(1));
+        }
+    });
+    Effect::new(move |_| {
+        handle.text_rev.track();
+        handle.load.track();
+        tools_changed.track();
+        let (first, last) = visible.get();
+        intel.refresh_inlays(
+            path.get_value(),
+            handle,
+            first as u32,
+            last as u32,
+            inlay_hints.get(),
+        );
+    });
+
+    // Who last changed the lines: asked for when the file is opened, when
+    // the repository changes (a commit, a checkout) and when the setting
+    // is switched; saving asks again by itself.
+    let inline_blame = Memo::new(move |_| app.settings.with(|settings| settings.git.inline_blame));
+    Effect::new(move |_| {
+        inline_blame.track();
+        handle.load.track();
+        app.git.with(|git| (git.head.clone(), git.is_repo));
+        super::docs::refresh_blame(app, handle, path.get_value());
+    });
+
+    let code_lens = Memo::new(move |_| app.settings.with(|settings| settings.editor.code_lens));
     Effect::new(move |previous: Option<()>| {
         handle.text_rev.track();
         handle.load.track();
-        intel.refresh_lenses(path.get_value(), if previous.is_some() { 900 } else { 250 });
+        intel.refresh_lenses(
+            path.get_value(),
+            if previous.is_some() { 900 } else { 250 },
+            code_lens.get(),
+        );
     });
 
     // ---- Pointer --------------------------------------------------------------------------
@@ -635,7 +802,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         }
         let text_x = x - m.gutter - m.pad + f64::from(element.scroll_left());
         let column = (text_x / m.cell).round().max(0.0) as u32;
-        let col = col_at_visual(&line_text(line), column, tab_size());
+        let col = handle.with(|doc| doc.col_at(line, column)).unwrap_or(0);
         Some(Hit::Text(Pos::new(line as u32, col)))
     };
     let on_pointer_down = move |event: web_sys::PointerEvent| {
@@ -910,7 +1077,14 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 .with_untracked(|open| open.as_ref().map(|open| open.incomplete))
             {
                 Some(false) => intel.refilter(handle),
-                _ => intel.complete(path.get_value(), handle, None),
+                // The server has more than it sent: ask again, and narrow
+                // what is shown meanwhile, so that Enter never accepts an
+                // entry that no longer matches what was typed.
+                Some(true) => {
+                    intel.refilter(handle);
+                    intel.complete(path.get_value(), handle, None);
+                }
+                None => intel.complete(path.get_value(), handle, None),
             }
         } else if matches!(typed, '.' | ':' | '/' | '<' | '@' | '"' | '\'') {
             intel.complete(path.get_value(), handle, Some(typed.to_string()));
@@ -965,6 +1139,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             let Doc {
                 editor,
                 highlighter,
+                inlays,
                 ..
             } = doc;
             let text_of = |line: usize| (line < editor.len_lines()).then(|| editor.line(line));
@@ -976,7 +1151,14 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     "<div class=\"ed-line\" style=\"top:{:.1}px\">",
                     m.y(line)
                 );
-                render::line_html(&text, &tokens, tab, show_whitespace, &mut out);
+                render::line_html(
+                    &text,
+                    &tokens,
+                    tab,
+                    show_whitespace,
+                    inlays.of(line as u32),
+                    &mut out,
+                );
                 out.push_str("</div>");
             }
         });
@@ -1005,12 +1187,13 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         app.settings
             .with(|settings| settings.editor.bracket_matching)
     });
+    let indent_guides =
+        Memo::new(move |_| app.settings.with(|settings| settings.editor.indent_guides));
 
     let back_html = move || {
         handle.rev.track();
         let (first, last) = visible.get();
         let m = metrics.get();
-        let tab = tab_size();
         let mut out = String::new();
         let Some((selections, primary, brackets)) = handle.with(|doc| {
             let brackets = if match_brackets.get() {
@@ -1054,6 +1237,16 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             "<div style=\"position:absolute;top:0;left:{:.1}px\">",
             m.gutter + m.pad
         );
+        if indent_guides.get() {
+            guides_html(
+                handle,
+                first,
+                last,
+                primary.head.line as usize,
+                &m,
+                &mut out,
+            );
+        }
         let current = primary.range();
         find.matches.with(|matches| {
             let from = matches.partition_point(|found| (found.end.line as usize) < first);
@@ -1067,12 +1260,11 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     ""
                 };
                 render::range_boxes(
-                    "ed-match", attributes, *found, false, first, last, &m, tab, &line_text,
-                    &mut out,
+                    "ed-match", attributes, *found, false, first, last, &m, &handle, &mut out,
                 );
             }
         });
-        render::selections_html(&selections, first, last, &m, tab, &line_text, &mut out);
+        render::selections_html(&selections, first, last, &m, &handle, &mut out);
         if let Some((near, far)) = brackets {
             for at in [near, far] {
                 let range = Range::new(at, Pos::new(at.line, at.col + 1));
@@ -1084,8 +1276,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     first,
                     last,
                     &m,
-                    tab,
-                    &line_text,
+                    &handle,
                     &mut out,
                 );
             }
@@ -1098,7 +1289,6 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         handle.rev.track();
         let (first, last) = visible.get();
         let m = metrics.get();
-        let tab = tab_size();
         let mut out = String::new();
         _ = write!(
             out,
@@ -1132,8 +1322,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     first,
                     last,
                     &m,
-                    tab,
-                    &line_text,
+                    &handle,
                     &mut boxes,
                 );
                 // Squiggles sit at the bottom of their line.
@@ -1143,19 +1332,43 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 ));
             }
         });
+        // Who last changed the line the cursor is on, after its text.
+        if inline_blame.get()
+            && let Some((line, note)) = handle
+                .with(|doc| {
+                    let primary = doc.editor.primary();
+                    let line = primary.head.line as usize;
+                    if !primary.is_empty() || doc.editor.selections().len() != 1 {
+                        return None;
+                    }
+                    let note = match doc.blame.get(line)? {
+                        Some(blame) => format!(
+                            "{}, {} \u{b7} {}",
+                            blame.author,
+                            quark_ui_kit::util::format_ago(blame.time_ms as i64),
+                            blame.summary.chars().take(72).collect::<String>()
+                        ),
+                        None => "You \u{b7} not committed yet".to_owned(),
+                    };
+                    Some((line, note))
+                })
+                .flatten()
+            && line >= first
+            && line < last
+        {
+            _ = write!(
+                out,
+                "<div class=\"ed-blame\" style=\"top:{:.1}px;left:{:.1}px\">",
+                m.y(line),
+                m.x(handle.width(line) + 3)
+            );
+            quark_syntax::escape_html(&note, &mut out);
+            out.push_str("</div>");
+        }
         if let Some(selections) = handle.with(|doc| doc.editor.selections().to_vec()) {
             let blinking =
                 blink.get() && app.settings.with(|settings| settings.editor.cursor_blink);
-            render::cursors_html(
-                &selections,
-                first,
-                last,
-                &m,
-                tab,
-                blinking,
-                &line_text,
-                &mut out,
-            );
+            render::cursors_html(&selections, first, last, &m, blinking, &handle, &mut out);
         }
         out.push_str("</div>");
         out
@@ -1259,13 +1472,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         let Some(head) = handle.with(|doc| doc.editor.primary().head) else {
             return String::new();
         };
-        let x = m.gutter
-            + m.pad
-            + m.x(visual_col(
-                &line_text(head.line as usize),
-                head.col,
-                tab_size(),
-            ));
+        let x = m.gutter + m.pad + m.x(handle.column(head.line as usize, head.col));
         format!(
             "top:{:.1}px;left:{:.1}px;height:{:.1}px",
             m.y(head.line as usize),
@@ -1276,12 +1483,22 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
 
     // Resting the pointer on something shows what is known about it: the
     // problems reported there and what the language tools say.
+    let hover_delay = move || {
+        app.settings
+            .with_untracked(|settings| settings.editor.hover_delay_ms.clamp(50, 5000))
+    };
     let hover_tip = move |event: web_sys::PointerEvent| {
         if dragging.get_value() || event.buttons() != 0 {
             return;
         }
         let Some(Hit::Text(pos)) = hit(&event) else {
-            intel.hover_at(path.get_value(), Pos::new(u32::MAX, 0), Vec::new(), false);
+            intel.hover_at(
+                path.get_value(),
+                Pos::new(u32::MAX, 0),
+                Vec::new(),
+                false,
+                0,
+            );
             return;
         };
         let line: Vec<char> = line_text(pos.line as usize).chars().collect();
@@ -1294,32 +1511,61 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 .cloned()
                 .collect()
         });
-        intel.hover_at(path.get_value(), pos, problems, on_word);
+        intel.hover_at(path.get_value(), pos, problems, on_word, hover_delay());
     };
 
-    // Where a popup anchored at `pos` goes, and whether it opens upwards
-    // because there is no room below.
-    let popup_place = move |pos: Pos, room: f64| -> (String, bool) {
+    // Where a popup anchored at `pos` goes, and how tall it may be there.
+    // It opens below the line unless it would not fit and there is more
+    // room above (or `prefer_up`), is never taller than the room on its
+    // side, and stays within the visible width.
+    let popup_place = move |pos: Pos, wanted: f64, prefer_up: bool| -> (String, f64) {
         let m = metrics.get();
-        let x = m.gutter
-            + m.pad
-            + m.x(visual_col(
-                &line_text(pos.line as usize),
-                pos.col,
-                tab_size(),
-            ));
-        let (top, _) = scroll.get();
-        let below = m.y(pos.line as usize + 1);
-        let up = below + room > top + height.get() && m.y(pos.line as usize) - top > room;
-        let style = if up {
+        let x = m.gutter + m.pad + m.x(handle.column(pos.line as usize, pos.col));
+        let (top, left) = scroll.get();
+        let (view_width, view_height) = (width.get(), height.get());
+        let line_top = m.y(pos.line as usize);
+        let line_bottom = m.y(pos.line as usize + 1);
+        let above = (line_top - top - 6.0).max(0.0);
+        // Before the first measurement there is no telling: assume room.
+        let below = if view_height < 1.0 {
+            wanted
+        } else {
+            (top + view_height - line_bottom - 6.0).max(0.0)
+        };
+        let up = if prefer_up {
+            above >= wanted || above >= below
+        } else {
+            below < wanted && above > below
+        };
+        let room = wanted.min(if up { above } else { below }).max(48.0);
+        // Upwards it is pinned by its bottom edge, so that its height can
+        // change without a transform (which the opening animation uses).
+        let vertical = if up {
+            format!("bottom:{:.1}px", total_height.get() - line_top + 2.0)
+        } else {
+            format!("top:{:.1}px", line_bottom + 2.0)
+        };
+        // From the anchor when a comfortable width fits to its right, else
+        // against the right edge of what is visible.
+        let view_right = left + view_width;
+        let fits = view_right - x - 8.0;
+        let horizontal = if fits >= 320.0 || view_width < 360.0 {
             format!(
-                "left:{x:.1}px;top:{:.1}px;transform:translateY(-100%)",
-                m.y(pos.line as usize) - 2.0
+                "left:{x:.1}px;max-width:min(38rem,{:.0}px)",
+                fits.max(200.0)
             )
         } else {
-            format!("left:{x:.1}px;top:{:.1}px", below + 2.0)
+            let sizer = max_width.get().max(view_width);
+            format!(
+                "right:{:.1}px;max-width:min(38rem,{:.0}px)",
+                (sizer - view_right + 8.0).max(0.0),
+                (view_width - m.gutter - 16.0).max(200.0)
+            )
         };
-        (style, up)
+        (
+            format!("{horizontal};{vertical};max-height:{room:.0}px"),
+            room,
+        )
     };
 
     view! {
@@ -1340,6 +1586,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             <div
                 node_ref=scroller
                 class="ed-scroll"
+                style:right=move || if show_minimap.get() { format!("{}px", minimap::WIDTH) } else { "0".to_owned() }
                 on:scroll=move |event| {
                     if let Some(element) = quark_ui_kit::util::event_element(&event) {
                         scroll.set((f64::from(element.scroll_top()), f64::from(element.scroll_left())));
@@ -1348,7 +1595,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                         intel.hover.set(None);
                     }
                 }
-                on:pointerleave=move |_| intel.hover_at(path.get_value(), Pos::new(u32::MAX, 0), Vec::new(), false)
+                on:pointerleave=move |_| intel.hover_at(path.get_value(), Pos::new(u32::MAX, 0), Vec::new(), false, 0)
                 on:pointerdown=on_pointer_down
                 on:pointermove=move |event| {
                     on_pointer_move(event.clone());
@@ -1375,6 +1622,12 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     }
                     let items = vec![
                         MenuItem::command(app, "editor.goToDefinition"),
+                        MenuItem::command(app, "editor.goToTypeDefinition"),
+                        MenuItem::command(app, "editor.goToImplementation"),
+                        MenuItem::command(app, "editor.references"),
+                        MenuItem::Separator,
+                        MenuItem::command(app, "editor.rename"),
+                        MenuItem::command(app, "editor.codeActions"),
                         MenuItem::command(app, "editor.format"),
                         MenuItem::Separator,
                         MenuItem::action("Cut", move || {
@@ -1491,13 +1744,25 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     ></textarea>
                     {move || {
                         let open = intel.completion.get()?;
-                        let (style, _) = popup_place(open.anchor, 220.0);
+                        let documentation = open
+                            .shown
+                            .get(open.selected)
+                            .and_then(|index| open.items.get(*index))
+                            .and_then(|item| item.documentation.clone())
+                            .filter(|text| !text.trim().is_empty());
+                        // Row and documentation heights as the style sheet sets them.
+                        let row = 1.625 * f64::from(app.settings.with(|settings| settings.theme.zoom.clamp(0.7, 1.6))) * 16.0;
+                        let notes = if documentation.is_some() { 9.0 * 16.0 } else { 0.0 };
+                        let wanted = open.shown.len().clamp(1, 9) as f64 * row + 10.0 + notes;
+                        let (style, room) = popup_place(open.anchor, wanted, false);
+                        // As many rows as the room allows, the chosen one among them.
+                        let fit = (((room - 10.0 - notes) / row).floor() as usize).clamp(3, 9);
                         let rows = open
                             .shown
                             .iter()
                             .enumerate()
-                            .skip(open.selected.saturating_sub(6))
-                            .take(12)
+                            .skip(open.selected.saturating_sub(fit.saturating_sub(2)))
+                            .take(fit)
                             .filter_map(|(row, index)| Some((row, open.items.get(*index)?.clone())))
                             .map(|(row, item)| {
                                 let selected = row == open.selected;
@@ -1525,12 +1790,6 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                                 }
                             })
                             .collect_view();
-                        let documentation = open
-                            .shown
-                            .get(open.selected)
-                            .and_then(|index| open.items.get(*index))
-                            .and_then(|item| item.documentation.clone())
-                            .filter(|text| !text.trim().is_empty());
                         Some(
                             view! {
                                 <div class="ed-popup ed-suggest" style=style>
@@ -1549,7 +1808,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                             return None;
                         }
                         let anchor = card.range.map_or(card.pos, |range| range.start);
-                        let (style, _) = popup_place(Pos::new(card.pos.line, anchor.col.min(card.pos.col)), 180.0);
+                        let (style, _) = popup_place(Pos::new(card.pos.line, anchor.col.min(card.pos.col)), 18.0 * 16.0, false);
                         let problems = card
                             .problems
                             .iter()
@@ -1587,9 +1846,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                             handle.with(|doc| doc.editor.primary().head)?
                         };
                         let signature = help.signatures.get(help.active_signature as usize).or(help.signatures.first())?.clone();
-                        let m = metrics.get();
-                        let x = m.gutter + m.pad + m.x(visual_col(&line_text(head.line as usize), head.col, tab_size()));
-                        let style = format!("left:{x:.1}px;top:{:.1}px;transform:translateY(-100%)", m.y(head.line as usize) - 2.0);
+                        let (style, _) = popup_place(head, 7.0 * 16.0, true);
                         let label: Vec<char> = signature.label.chars().collect();
                         let active = help.active_parameter.and_then(|index| signature.parameters.get(index as usize));
                         let (before, strong, after) = match active {
@@ -1612,6 +1869,21 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     }}
                 </div>
             </div>
+            <Show when=move || show_minimap.get()>
+                <minimap::Minimap
+                    handle=handle
+                    scroll_top=Signal::derive(move || scroll.get().0)
+                    view_height=height
+                    line_height=Signal::derive(move || metrics.get().line)
+                    content_height=total_height
+                    diagnostics=diagnostics
+                    on_scroll=Callback::new(move |top: f64| {
+                        if let Some(element) = scroller.get_untracked() {
+                            element.set_scroll_top(top.round() as i32);
+                        }
+                    })
+                />
+            </Show>
             <Show when=move || find.open.get()>
                 <FindWidget
                     state=find
@@ -1630,7 +1902,67 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     }
 }
 
-/// Add or remove the breakpoint on a line, and tell the debugger.
+/// The indentation guides of lines `first..last`: one thin line per level,
+/// drawn as one box per unbroken run of lines. The guide of the block the
+/// cursor is in stands out.
+fn guides_html(
+    handle: DocHandle,
+    first: usize,
+    last: usize,
+    cursor_line: usize,
+    m: &Metrics,
+    out: &mut String,
+) {
+    let Some((levels, tab)) = handle.with(|doc| {
+        let tab = u32::from(doc.options.tab_size).max(1);
+        let off_side = matches!(
+            doc.language,
+            quark_protocol::Language::Python | quark_protocol::Language::Yaml
+        );
+        let lines = doc.editor.len_lines();
+        let levels = quark_editor::guide_levels(
+            &|line| (line < lines).then(|| doc.editor.line(line)),
+            first,
+            last,
+            tab,
+            off_side,
+        );
+        (levels, tab)
+    }) else {
+        return;
+    };
+    // The cursor's block: the deepest guide on its line.
+    let active = cursor_line
+        .checked_sub(first)
+        .and_then(|index| levels.get(index))
+        .copied()
+        .filter(|level| *level > 0);
+    let deepest = levels.iter().copied().max().unwrap_or(0);
+    for level in 0..deepest {
+        let mut start = 0;
+        while start < levels.len() {
+            if levels[start] <= level {
+                start += 1;
+                continue;
+            }
+            let end = (start..levels.len())
+                .find(|index| levels[*index] <= level)
+                .unwrap_or(levels.len());
+            let around_cursor =
+                active == Some(level + 1) && (first + start..first + end).contains(&cursor_line);
+            _ = write!(
+                out,
+                "<div class=\"ed-guide\"{} style=\"top:{:.1}px;left:{:.2}px;height:{:.1}px\"></div>",
+                if around_cursor { " data-active" } else { "" },
+                m.y(first + start),
+                m.x(level * tab),
+                (end - start) as f64 * m.line,
+            );
+            start = end;
+        }
+    }
+}
+
 /// Ask for the condition under which the breakpoint on `line` pauses the
 /// program, or for the message it logs instead of pausing (`log`). The
 /// breakpoint is created when the line has none; an empty answer makes it

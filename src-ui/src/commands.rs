@@ -11,6 +11,60 @@ use quark_ui_kit::{prelude::*, ui::dialog};
 
 use crate::workspace;
 
+/// Quit, after asking what to do with unsaved changes.
+pub fn quit(app: App) {
+    let unsaved: Vec<String> = app.tabs.with_untracked(|tabs| {
+        tabs.iter()
+            .filter(|tab| tab.dirty)
+            .map(|tab| tab.title())
+            .collect()
+    });
+    let leave = move || {
+        spawn(async {
+            _ = api::app_quit().await;
+        });
+    };
+    if unsaved.is_empty() {
+        return leave();
+    }
+    let message = match unsaved.as_slice() {
+        [one] => format!("{one} has changes that are not saved."),
+        many => format!(
+            "{} files have changes that are not saved: {}.",
+            many.len(),
+            many.join(", ")
+        ),
+    };
+    app.dialog.set(Some(dialog::DialogState {
+        icon: "",
+        title: "Save your changes before quitting?".to_owned(),
+        message,
+        input: None,
+        buttons: vec![
+            dialog::DialogButton::new("Quit without saving", ButtonKind::Text, move |_| leave()),
+            dialog::DialogButton::cancel(),
+            dialog::DialogButton::new("Save all and quit", ButtonKind::Filled, move |_| {
+                app.hooks().save_all.run(());
+                // Saving takes a moment. Quit when nothing is unsaved any
+                // more; a save that failed has said so and keeps Quark open.
+                spawn(async move {
+                    for _ in 0..80 {
+                        quark_ui_kit::util::sleep(75).await;
+                        if app
+                            .tabs
+                            .with_untracked(|tabs| tabs.iter().all(|tab| !tab.dirty))
+                        {
+                            _ = api::app_quit().await;
+                            return;
+                        }
+                    }
+                });
+            })
+            .primary(),
+        ],
+    }));
+}
+
 pub fn register(app: App) {
     let panel = |id: &'static str, title: &'static str, keys: &'static str, panel: PanelId| {
         Command::new(id, "View", title, move || app.toggle_panel(panel))
@@ -124,7 +178,7 @@ pub fn register(app: App) {
         })
         .icon("restart_alt"),
         // ---- Appearance ----------------------------------------------------------
-        Command::new("view.zoomIn", "View", "Zoom in", zoom(|zoom| zoom + 0.1)).icon("zoom_in").keys("Mod+=|Mod++"),
+        Command::new("view.zoomIn", "View", "Zoom in", zoom(|zoom| zoom + 0.1)).icon("zoom_in").keys("Mod+=|Mod++|Mod+Shift+="),
         Command::new("view.zoomOut", "View", "Zoom out", zoom(|zoom| zoom - 0.1)).icon("zoom_out").keys("Mod+-"),
         Command::new("view.zoomReset", "View", "Reset zoom", zoom(|_| 1.0)).keys("Mod+0"),
         Command::new("theme.toggle", "Appearance", "Switch between light and dark", move || {
@@ -194,6 +248,30 @@ pub fn register(app: App) {
         })
         .icon("tune"),
         // ---- Files ---------------------------------------------------------------------
+        Command::new("file.open", "File", "Open file\u{2026}", move || {
+            spawn(async move {
+                match api::dialog_pick_file().await {
+                    Ok(Some(path)) => app.open_file(path, None),
+                    Ok(None) => {}
+                    Err(error) => app.error("Could not open the file", &error),
+                }
+            });
+        })
+        .icon("file_open"),
+        Command::new(
+            "git.toggleBlame",
+            "Source control",
+            "Show or hide who changed the line",
+            move || {
+                app.update_settings(|settings| {
+                    settings.git.inline_blame = !settings.git.inline_blame;
+                });
+            },
+        )
+        .icon("history"),
+        Command::new("app.quit", "File", "Quit Quark", move || quit(app))
+            .icon("logout")
+            .keys("Mod+Q"),
         Command::new("file.new", "File", "New file", move || {
             let Some(root) = app.workspace.with_untracked(|workspace| workspace.as_ref().map(|w| w.root.clone())) else {
                 app.info("Open a folder first: new files are created inside it.");

@@ -17,7 +17,9 @@ fn cluster_width(cluster: &str, at: u32, tab_size: u32) -> u32 {
     let mut chars = cluster.chars();
     match (chars.next(), chars.next()) {
         (Some('\t'), None) => tab_size - at % tab_size,
-        // Control characters report no width; they take no cell.
+        // A control character has no width of its own; the view draws a
+        // placeholder for it, one cell wide.
+        (Some(c), None) if c.is_control() => 1,
         (Some(c), None) => c.width().unwrap_or(0) as u32,
         _ => cluster.width() as u32,
     }
@@ -72,6 +74,78 @@ pub fn col_at_visual(line: &str, vcol: u32, tab_size: u32) -> u32 {
 /// Width of `line` in monospace cells.
 pub fn visual_width(line: &str, tab_size: u32) -> u32 {
     visual_col(line, u32::MAX, tab_size)
+}
+
+/// How many indentation guides each of the lines `first..last` shows: one
+/// for every `tab_size` cells of its indentation.
+///
+/// A blank line has no indentation of its own and continues the guides of
+/// the block it is in, which the nearest lines with text above and below
+/// tell: between two lines of the same depth it has theirs; where the
+/// block gets deeper below, it is already inside the deeper block. Where
+/// the text below is shallower, a language with closing brackets is still
+/// inside the block that the line below closes, while one that delimits
+/// blocks by indentation alone (`off_side`: Python) is still in the block
+/// above.
+///
+/// `line` gives the text of a line, `None` past the end of the document.
+pub fn guide_levels(
+    line: &dyn Fn(usize) -> Option<String>,
+    first: usize,
+    last: usize,
+    tab_size: u32,
+    off_side: bool,
+) -> Vec<u32> {
+    /// How far a blank line looks for text around it.
+    const REACH: usize = 400;
+    let tab_size = tab_size.max(1);
+    // The indentation of a line in cells; `None` when it has no text.
+    let indent = |index: usize| -> Option<Option<u32>> {
+        let text = line(index)?;
+        let lead = indentation_of(&text);
+        Some((lead.len() < text.len()).then(|| visual_width(lead, tab_size)))
+    };
+    let mut levels = Vec::with_capacity(last.saturating_sub(first));
+    // The nearest line with text at or before the previous line.
+    let mut above: Option<u32> = (first.saturating_sub(REACH)..first)
+        .rev()
+        .find_map(|index| indent(index).flatten());
+    // The nearest line with text after a run of blank lines, found once
+    // for the whole run: (the line it was found for, its indentation).
+    let mut below: Option<(usize, Option<u32>)> = None;
+    for index in first..last {
+        let Some(own) = indent(index) else {
+            levels.push(0);
+            continue;
+        };
+        if let Some(cells) = own {
+            above = Some(cells);
+            below = None;
+            levels.push(cells.div_ceil(tab_size));
+            continue;
+        }
+        let next = match below {
+            Some((until, cells)) if index < until => cells,
+            _ => {
+                let found = (index + 1..index + 1 + REACH)
+                    .map_while(|at| indent(at).map(|cells| (at, cells)))
+                    .find_map(|(at, cells)| cells.map(|cells| (at, cells)));
+                below = Some((
+                    found.map_or(index + 1 + REACH, |(at, _)| at),
+                    found.map(|(_, cells)| cells),
+                ));
+                found.map(|(_, cells)| cells)
+            }
+        };
+        levels.push(match (above, next) {
+            (Some(above), Some(next)) if above < next => 1 + above / tab_size,
+            (Some(above), Some(next)) if above == next => next.div_ceil(tab_size),
+            (Some(above), Some(_)) if off_side => above.div_ceil(tab_size),
+            (Some(_), Some(next)) => 1 + next / tab_size,
+            _ => 0,
+        });
+    }
+    levels
 }
 
 /// The leading whitespace (spaces and tabs) of `line`.
@@ -227,6 +301,74 @@ pub fn detect_indentation(text: &str) -> Option<(bool, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn levels(text: &str, off_side: bool) -> Vec<u32> {
+        let lines: Vec<&str> = text.split('\n').collect();
+        guide_levels(
+            &|index| lines.get(index).map(|line| (*line).to_owned()),
+            0,
+            lines.len(),
+            4,
+            off_side,
+        )
+    }
+
+    #[test]
+    fn guides_follow_the_indentation() {
+        let code = "fn a() {\n    if x {\n        y;\n    }\n}";
+        assert_eq!(levels(code, false), [0, 1, 2, 1, 0]);
+        // Tabs count by their width; a partial level still gets its guide.
+        assert_eq!(levels("a\n\tb\n\t\tc\n      d", false), [0, 1, 2, 2]);
+    }
+
+    #[test]
+    fn blank_lines_continue_the_block_they_are_in() {
+        // Between two lines of one depth.
+        assert_eq!(levels("    a;\n\n    b;", false), [1, 1, 1]);
+        // Where the block gets deeper below.
+        assert_eq!(levels("fn a() {\n\n    b;", false), [0, 1, 1]);
+        // Before the bracket that closes the block.
+        assert_eq!(
+            levels("    if x {\n        y;\n\n    }", false),
+            [1, 2, 2, 1]
+        );
+        // Python: the blank line after a block still belongs to it.
+        assert_eq!(levels("def a():\n    b\n\nc", true), [0, 1, 1, 0]);
+        assert_eq!(levels("def a():\n    b\n\nc", false), [0, 1, 1, 0]);
+        assert_eq!(levels("    if x:\n        y\n\n    z", true), [1, 2, 2, 1]);
+        // Whitespace alone is blank too; several blank lines agree.
+        assert_eq!(levels("    a;\n    \n\n\n    b;", false), [1, 1, 1, 1, 1]);
+        // Nothing above or nothing below: no guide.
+        assert_eq!(levels("\n    a;\n", false), [0, 1, 0]);
+    }
+
+    #[test]
+    fn guides_can_be_asked_for_part_of_a_document() {
+        let lines = ["{", "    a", "", "    b", "}"];
+        let got = guide_levels(
+            &|index| lines.get(index).map(|line| (*line).to_owned()),
+            2,
+            4,
+            4,
+            false,
+        );
+        assert_eq!(got, [1, 1]);
+        // Lines past the end have none.
+        let got = guide_levels(
+            &|index| lines.get(index).map(|line| (*line).to_owned()),
+            3,
+            7,
+            4,
+            false,
+        );
+        assert_eq!(got, [1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn control_characters_take_the_cell_their_placeholder_is_drawn_in() {
+        assert_eq!(visual_col("a\u{7}b", 2, 4), 2);
+        assert_eq!(visual_width("\u{0}\u{1b}x", 4), 3);
+    }
 
     #[test]
     fn visual_columns_expand_tabs() {

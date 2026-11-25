@@ -11,11 +11,13 @@ use quark_editor::{EditOptions, Editor, detect_indentation};
 use quark_protocol::{
     ErrorKind, Language,
     fs::{Eol, FileKind},
-    git::LineChange,
+    git::{BlameLine, LineChange},
     lang::{DocChange, DocOpen},
 };
 use quark_syntax::Highlighter;
 use quark_ui_kit::{prelude::*, state::ActiveDocument, util::sleep};
+
+use super::{inlay::Inlays, render::Grid};
 
 /// What a file tab shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,51 @@ pub struct Doc {
     pub scroll: (f64, f64),
     /// Lines that differ from the committed version, for the gutter.
     pub changes: Vec<LineChange>,
+    /// What the language tools write between the characters.
+    pub inlays: Inlays,
+    /// Who last changed each line, when that has been asked for: one entry
+    /// per line. `None` stands for a line with changes that are in no
+    /// commit yet.
+    pub blame: Vec<Option<BlameLine>>,
+}
+
+impl Doc {
+    fn tab(&self) -> u32 {
+        u32::from(self.options.tab_size)
+    }
+
+    /// The cell at which a caret before the character at `col` of `line`
+    /// stands: tabs, wide characters and inlay hints accounted for.
+    pub fn column(&self, line: usize, col: u32) -> u32 {
+        quark_editor::visual_col(&self.editor.line(line), col, self.tab())
+            + self.inlays.before(line as u32, col)
+    }
+
+    /// The cells `line` takes, hints included.
+    pub fn width(&self, line: usize) -> u32 {
+        quark_editor::visual_width(&self.editor.line(line), self.tab())
+            + self.inlays.width(line as u32)
+    }
+
+    /// The column whose caret is nearest to cell `cell` of `line`: the
+    /// inverse of [`Doc::column`]. A place inside a hint is the hint's own
+    /// column.
+    pub fn col_at(&self, line: usize, cell: u32) -> u32 {
+        let text = self.editor.line(line);
+        let tab = self.tab();
+        let mut hints = 0u32;
+        for inlay in self.inlays.of(line as u32) {
+            let start = quark_editor::visual_col(&text, inlay.col, tab) + hints;
+            if cell <= start {
+                break;
+            }
+            if cell < start + inlay.cells {
+                return inlay.col;
+            }
+            hints += inlay.cells;
+        }
+        quark_editor::col_at_visual(&text, cell - hints, tab)
+    }
 }
 
 /// A handle to a document: the model plus the signals views listen to.
@@ -71,6 +118,16 @@ impl DocHandle {
 
     pub fn touch(&self) {
         self.rev.update(|rev| *rev += 1);
+    }
+}
+
+impl Grid for DocHandle {
+    fn column(&self, line: usize, col: u32) -> u32 {
+        self.with(|doc| doc.column(line, col)).unwrap_or(0)
+    }
+
+    fn width(&self, line: usize) -> u32 {
+        self.with(|doc| doc.width(line)).unwrap_or(0)
     }
 }
 
@@ -123,6 +180,7 @@ impl Docs {
             hooks.save = Callback::new(move |(path, done): (String, Callback<bool>)| {
                 docs.save(path, Some(done))
             });
+            hooks.insert = Callback::new(move |text: String| docs.insert(text));
         });
 
         // Documents whose tabs are gone are closed.
@@ -220,6 +278,8 @@ impl Docs {
                         options,
                         scroll: (0.0, 0.0),
                         changes: Vec::new(),
+                        inlays: Inlays::default(),
+                        blame: Vec::new(),
                     }));
                     handle.load.set(Load::Text);
                     handle.touch();
@@ -264,6 +324,13 @@ impl Docs {
                 let old_lines = (change.range.end.line - change.range.start.line) as usize + 1;
                 let new_lines = change.text.matches('\n').count() + 1;
                 doc.highlighter.edit(first, old_lines, new_lines);
+                doc.inlays.shift(change.range, &change.text);
+                // The lines an edit touches are nobody's but the user's now.
+                if first < doc.blame.len() {
+                    let end = (first + old_lines).min(doc.blame.len());
+                    doc.blame
+                        .splice(first..end, std::iter::repeat_n(None, new_lines));
+                }
             }
             (
                 doc.path.clone(),
@@ -281,6 +348,15 @@ impl Docs {
         });
         if let Some(tab) = tab {
             app.set_dirty(tab, dirty);
+        }
+        // Problems stay on the text they are about until the tools have
+        // looked at the new text.
+        if app.diagnostics.with_untracked(|store| store.has(&path)) {
+            app.diagnostics.update(|store| {
+                for change in &changes {
+                    store.shift(&path, change.range, &change.text);
+                }
+            });
         }
         handle.text_rev.update(|rev| *rev += 1);
         handle.touch();
@@ -393,6 +469,7 @@ impl Docs {
                     handle.touch();
                     _ = api::lang_did_save(&path, Some(&text)).await;
                     refresh_changes(app, handle, path.clone());
+                    refresh_blame(app, handle, path.clone());
                     app.refresh_git();
                     if let Some(done) = done {
                         done.run(true);
@@ -407,6 +484,63 @@ impl Docs {
                         done.run(false);
                     }
                 }
+            }
+        });
+    }
+
+    /// Put `text` into the focused document at its cursor, in place of the
+    /// selection. False when no document is open.
+    fn insert(&self, text: String) -> bool {
+        let Some(handle) = self
+            .app
+            .active_path_untracked()
+            .and_then(|path| self.get(&path))
+        else {
+            return false;
+        };
+        let Some(changes) =
+            handle.update(|doc| doc.editor.exec(quark_editor::Command::Paste(text)))
+        else {
+            return false;
+        };
+        self.changed(handle, changes);
+        true
+    }
+
+    /// Save a document under another name, chosen by the user, and go on
+    /// editing that file. The original keeps what it has on disk.
+    pub fn save_as(&self, path: String) {
+        let app = self.app;
+        let docs = *self;
+        let Some(handle) = self.get(&path) else {
+            return;
+        };
+        spawn(async move {
+            let Ok(Some(target)) = api::dialog_save_file(&path).await else {
+                return;
+            };
+            if target == path {
+                return docs.save(path, None);
+            }
+            let Some((text, eol, encoding, bom)) =
+                handle.with(|doc| (doc.editor.text(), doc.eol, doc.encoding.clone(), doc.bom))
+            else {
+                return;
+            };
+            match api::fs_write_text(&target, &text, eol, &encoding, bom).await {
+                Ok(_) => {
+                    let old = app.tabs.with_untracked(|tabs| {
+                        tabs.iter()
+                            .find(|tab| tab.path() == Some(path.as_str()))
+                            .map(|tab| tab.id)
+                    });
+                    app.open_file(target, None);
+                    if let Some(old) = old {
+                        app.close_tab(old);
+                    }
+                    app.refresh_git();
+                }
+                Err(error) => app.error("Could not save the file", &error),
             }
         });
     }
@@ -455,6 +589,7 @@ impl Docs {
                                     })
                                     .unwrap_or_default();
                                 docs.changed(handle, changes);
+                                docs.matches_disk(path, file.text);
                             }
                         });
                     }),
@@ -470,6 +605,17 @@ impl Docs {
                 })
                 .unwrap_or_default();
             docs.changed(handle, changes);
+            docs.matches_disk(path, file.text);
+        });
+    }
+
+    /// The document was just loaded from disk again. Language tools check a
+    /// project when its files are saved (`cargo check`, for one), and to
+    /// them this is the same event: without it their findings about the old
+    /// content would stay until the next save.
+    fn matches_disk(&self, path: String, text: String) {
+        spawn(async move {
+            _ = api::lang_did_save(&path, Some(&text)).await;
         });
     }
 
@@ -489,6 +635,46 @@ impl Docs {
             }
         })
     }
+}
+
+/// Ask who last changed each line of the file, for the note beside the
+/// cursor's line. The answer is about the file on disk, so it is asked for
+/// when the document has no unsaved changes; edits made since are tracked
+/// by the document itself.
+pub fn refresh_blame(app: App, handle: DocHandle, path: String) {
+    let wanted = app
+        .settings
+        .with_untracked(|settings| settings.git.inline_blame)
+        && app.git.with_untracked(|git| git.is_repo);
+    if !wanted {
+        if handle.update(|doc| !std::mem::take(&mut doc.blame).is_empty()) == Some(true) {
+            handle.touch();
+        }
+        return;
+    }
+    if handle.with(|doc| doc.editor.is_dirty()) != Some(false) {
+        return;
+    }
+    let version = handle.with(|doc| doc.editor.version());
+    spawn(async move {
+        let lines = api::git_blame(&path).await.unwrap_or_default();
+        // Typed in meanwhile: the next save asks again.
+        if handle.with(|doc| doc.editor.version()) != version {
+            return;
+        }
+        let blame: Vec<Option<BlameLine>> = lines
+            .into_iter()
+            .map(|line| (!line.commit.bytes().all(|digit| digit == b'0')).then_some(line))
+            .collect();
+        if handle.update(|doc| {
+            let changed = doc.blame != blame;
+            doc.blame = blame;
+            changed
+        }) == Some(true)
+        {
+            handle.touch();
+        }
+    });
 }
 
 /// Ask how the buffer differs from the committed file, for the gutter.

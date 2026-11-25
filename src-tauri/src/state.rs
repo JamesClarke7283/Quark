@@ -71,6 +71,12 @@ pub struct AppState {
     pub tests: TestRunner,
     /// The test tree as last discovered; runs resolve their ids against it.
     pub test_tree: Mutex<Vec<TestNode>>,
+    /// The interface has documents with unsaved changes: closing the window
+    /// asks about them first.
+    pub unsaved: AtomicBool,
+    /// When the window was last asked to close and was not, so that asking
+    /// again at once closes it whatever the interface is doing.
+    pub close_asked: Mutex<Option<std::time::Instant>>,
 }
 
 impl AppState {
@@ -102,6 +108,8 @@ impl AppState {
             tasks: Tasks::new(terminals.clone(), Arc::clone(&events)),
             tests: TestRunner::new(Arc::clone(&events)),
             test_tree: Mutex::new(Vec::new()),
+            unsaved: AtomicBool::new(false),
+            close_asked: Mutex::new(None),
             lang,
             debug,
             ai,

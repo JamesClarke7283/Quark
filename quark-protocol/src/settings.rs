@@ -321,11 +321,14 @@ pub struct GitSettings {
     pub confirm_discard: bool,
     /// Add a `Signed-off-by` trailer to commits.
     pub sign_off: bool,
+    /// Show, beside the line the cursor is on, who last changed it.
+    pub inline_blame: bool,
 }
 
 impl Default for GitSettings {
     fn default() -> Self {
         Self {
+            inline_blame: false,
             gutter: true,
             auto_fetch: false,
             confirm_discard: true,

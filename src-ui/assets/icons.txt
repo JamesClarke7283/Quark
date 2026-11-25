@@ -1,10 +1,12 @@
+# After editing, run `cargo xtask icons` to regenerate
+# fonts/MaterialSymbolsRounded.woff2 with exactly these glyphs.
+# Material Symbols (Rounded) used by the Quark interface, one name per line.
 account_circle
 account_tree
 add
 add_circle
 add_comment
 add_link
-# After editing, run `cargo xtask icons` to regenerate
 alt_route
 arrow_back
 arrow_circle_right
@@ -62,19 +64,19 @@ create_new_folder
 css
 dark_mode
 data_array
-database
 data_object
+database
 delete
 delete_sweep
 deployed_code
 description
 difference
 dns
+do_not_disturb_on
 dock_to_bottom
 dock_to_left
 dock_to_right
 done_all
-do_not_disturb_on
 download
 draft
 drag_indicator
@@ -86,6 +88,7 @@ expand_all
 expand_less
 expand_more
 extension
+file_open
 filter_list
 find_replace
 fit_screen
@@ -93,7 +96,6 @@ folder
 folder_open
 folder_zip
 font_download
-# fonts/MaterialSymbolsRounded.woff2 with exactly these glyphs.
 format_indent_increase
 format_list_bulleted
 forum
@@ -110,11 +112,13 @@ hub
 image
 indeterminate_check_box
 info
+input
 inventory_2
 javascript
 keep
 keep_off
 key
+key_off
 keyboard
 keyboard_arrow_down
 keyboard_arrow_right
@@ -122,13 +126,12 @@ keyboard_arrow_up
 keyboard_command_key
 keyboard_double_arrow_right
 keyboard_return
-key_off
 label
 language
 left_panel_close
 left_panel_open
-lightbulb
 light_mode
+lightbulb
 link
 list
 lock
@@ -139,7 +142,6 @@ manufacturing
 markdown
 match_case
 match_word
-# Material Symbols (Rounded) used by the Quark interface, one name per line.
 memory
 menu
 menu_book
@@ -189,6 +191,7 @@ rocket_launch
 routine
 rule
 save
+save_as
 schedule
 science
 search

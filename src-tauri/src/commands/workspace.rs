@@ -16,6 +16,21 @@ use super::App;
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn workspace_open(state: App<'_>, path: String) -> Result<WorkspaceInfo> {
+    // The folder that is open already stays as it is: its file watcher and
+    // its language servers, with everything they have indexed, keep
+    // running. An interface that was reloaded asks for exactly this.
+    let open = state.workspace.read().as_ref().map(Arc::clone);
+    if let Some(open) = open {
+        let wanted = Path::new(&path);
+        let same = open.root() == wanted
+            || matches!(
+                (std::fs::canonicalize(wanted), std::fs::canonicalize(open.root())),
+                (Ok(wanted), Ok(root)) if wanted == root
+            );
+        if same {
+            return Ok(open.info());
+        }
+    }
     let events = Arc::clone(&state.events);
     let workspace = super::blocking(move || Workspace::open(Path::new(&path), events)).await?;
     let workspace = Arc::new(workspace);

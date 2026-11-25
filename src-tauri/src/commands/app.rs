@@ -123,6 +123,15 @@ pub fn window_toggle_fullscreen(window: WebviewWindow) -> Result<()> {
         .map_err(|error| Error::other(error.to_string()))
 }
 
+/// The interface says whether it holds unsaved changes, so that closing the
+/// window can ask about them.
+#[tauri::command(rename_all = "snake_case")]
+pub fn app_set_unsaved(state: App<'_>, unsaved: bool) {
+    state
+        .unsaved
+        .store(unsaved, std::sync::atomic::Ordering::Release);
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn app_quit(app: AppHandle) {
     app.state::<crate::state::AppState>().terminals.kill_all();

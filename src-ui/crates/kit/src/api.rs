@@ -74,6 +74,9 @@ commands! {
     fn clipboard_write(text: &str) -> ();
     fn window_set_title(title: &str) -> ();
     fn window_toggle_fullscreen() -> ();
+    /// Tell the backend whether there are unsaved changes; it asks before
+    /// closing the window when there are.
+    fn app_set_unsaved(unsaved: bool) -> ();
     fn app_quit() -> ();
 
     // ---- Workspace -----------------------------------------------------------

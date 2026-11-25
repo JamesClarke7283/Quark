@@ -34,6 +34,9 @@ pub fn EditorArea() -> impl IntoView {
             </header>
             <div class="relative flex min-h-0 flex-1 flex-col">
                 {move || match active.get() {
+                    // The start page would only flash by before the folder
+                    // and its tabs come back.
+                    None if app.starting.get() => ().into_any(),
                     None => view! { <welcome::Welcome /> }.into_any(),
                     Some((_, TabKind::Welcome)) => view! { <welcome::Welcome /> }.into_any(),
                     Some((_, TabKind::File { path })) => view! { <crate::editor::FileView path=path /> }.into_any(),

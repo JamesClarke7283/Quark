@@ -8,13 +8,13 @@
 use leptos::prelude::*;
 use quark_editor::{Command, Selection};
 use quark_protocol::{
-    Pos, Range, Severity, WorkspaceEdit,
+    FileOp, Pos, Range, Severity, WorkspaceEdit,
     lang::{CompletionItem, Diagnostic, Runnable, SignatureHelp},
 };
 use quark_ui_kit::{
     prelude::*,
     ui::dialog::prompt,
-    util::{file_name, relative_path, sleep, spawn},
+    util::{file_name, plural, relative_path, sleep, spawn},
 };
 
 use super::docs::{DocHandle, Docs};
@@ -54,6 +54,10 @@ pub struct Intel {
     serial: StoredValue<u64>,
     hover_serial: StoredValue<u64>,
     lens_serial: StoredValue<u64>,
+    inlay_serial: StoredValue<u64>,
+    /// What the inlay hints were last fetched for: the text's revision and
+    /// the lines.
+    inlay_known: StoredValue<(u64, u32, u32)>,
 }
 
 fn is_word(c: char) -> bool {
@@ -130,6 +134,8 @@ impl Intel {
             serial: StoredValue::new(0),
             hover_serial: StoredValue::new(0),
             lens_serial: StoredValue::new(0),
+            inlay_serial: StoredValue::new(0),
+            inlay_known: StoredValue::new((u64::MAX, 0, 0)),
         }
     }
 
@@ -152,8 +158,10 @@ impl Intel {
         let ticket = self.serial.get_value() + 1;
         self.serial.set_value(ticket);
         spawn(async move {
-            // The edit that asked is on its way to the backend; let it land.
-            sleep(60).await;
+            // A burst of typing asks once, for its last character. (The
+            // edit itself needs no head start: the backend applies edits
+            // and answers questions in the order they were sent.)
+            sleep(20).await;
             if self.serial.get_value() != ticket {
                 return;
             }
@@ -300,7 +308,14 @@ impl Intel {
 
     /// The pointer rests on `pos`: after a moment, show what is known
     /// about what is there.
-    pub fn hover_at(self, path: String, pos: Pos, problems: Vec<Diagnostic>, on_word: bool) {
+    pub fn hover_at(
+        self,
+        path: String,
+        pos: Pos,
+        problems: Vec<Diagnostic>,
+        on_word: bool,
+        delay_ms: u32,
+    ) {
         if self.hover.with_untracked(|shown| {
             shown.as_ref().is_some_and(|card| match card.range {
                 Some(range) => range.touches(pos),
@@ -318,7 +333,7 @@ impl Intel {
             return;
         }
         spawn(async move {
-            sleep(380).await;
+            sleep(delay_ms).await;
             if self.hover_serial.get_value() != ticket {
                 return;
             }
@@ -353,10 +368,84 @@ impl Intel {
         });
     }
 
+    /// The inlay hints may be different now although the text is not.
+    pub fn forget_inlays(self) {
+        self.inlay_known.set_value((u64::MAX, 0, 0));
+    }
+
+    /// Fetch the inlay hints for lines `first..last`, once typing and
+    /// scrolling have paused. With `wanted` false the hints are taken away
+    /// instead.
+    pub fn refresh_inlays(
+        self,
+        path: String,
+        handle: DocHandle,
+        first: u32,
+        last: u32,
+        wanted: bool,
+    ) {
+        /// Lines fetched beyond the visible ones, so that a little
+        /// scrolling needs no new question.
+        const MARGIN: u32 = 40;
+        let ticket = self.inlay_serial.get_value() + 1;
+        self.inlay_serial.set_value(ticket);
+        if !wanted {
+            self.inlay_known.set_value((u64::MAX, 0, 0));
+            let had = handle.update(|doc| {
+                let had = !doc.inlays.is_empty();
+                doc.inlays.clear();
+                had
+            });
+            if had == Some(true) {
+                handle.touch();
+            }
+            return;
+        }
+        let Some(lines) = handle.with(|doc| doc.editor.len_lines() as u32) else {
+            return;
+        };
+        let revision = handle.text_rev.get_untracked();
+        let (known, from, to) = self.inlay_known.get_value();
+        if known == revision && from <= first && last.min(lines) <= to {
+            return;
+        }
+        spawn(async move {
+            sleep(280).await;
+            if self.inlay_serial.get_value() != ticket {
+                return;
+            }
+            let (from, to) = (first.saturating_sub(MARGIN), (last + MARGIN).min(lines));
+            if from >= to {
+                return;
+            }
+            let range = Range::new(Pos::new(from, 0), Pos::new(to - 1, 1_000_000));
+            let Ok(hints) = api::lang_inlay_hints(&path, range).await else {
+                return;
+            };
+            // The answer is about the text as it was when asked.
+            if self.inlay_serial.get_value() != ticket
+                || handle.text_rev.get_untracked() != revision
+            {
+                return;
+            }
+            self.inlay_known.set_value((revision, from, to));
+            if handle.update(|doc| doc.inlays.replace(from, to, &hints)) == Some(true) {
+                handle.touch();
+            }
+        });
+    }
+
     /// Find what can be run in the file, for the markers in the gutter.
-    pub fn refresh_lenses(self, path: String, delay: u32) {
+    /// With `wanted` false the markers are taken away instead.
+    pub fn refresh_lenses(self, path: String, delay: u32, wanted: bool) {
         let ticket = self.lens_serial.get_value() + 1;
         self.lens_serial.set_value(ticket);
+        if !wanted {
+            if self.lenses.with_untracked(|old| !old.is_empty()) {
+                self.lenses.set(Vec::new());
+            }
+            return;
+        }
         spawn(async move {
             sleep(delay).await;
             if self.lens_serial.get_value() != ticket {
@@ -387,14 +476,58 @@ pub fn describe(diagnostic: &Diagnostic) -> String {
 /// (so that it can be undone there), other files on disk.
 pub fn apply_workspace_edit(app: App, docs: Docs, edit: WorkspaceEdit) {
     spawn(async move {
+        // Files first: what is created must exist before text goes into
+        // it, and edits to a file that is renamed apply under its new name.
+        let mut renamed: Vec<(String, String)> = Vec::new();
+        let (mut created, mut moved, mut deleted) = (0usize, 0usize, 0usize);
+        for op in &edit.ops {
+            match op {
+                FileOp::Create { path } => {
+                    // Created already (by an earlier, half-applied attempt,
+                    // say) is as good as created now.
+                    if api::fs_stat(path).await.is_err() {
+                        if let Err(error) = api::fs_create_file(path).await {
+                            return app
+                                .error(&format!("Could not create {}", file_name(path)), &error);
+                        }
+                        created += 1;
+                    }
+                }
+                FileOp::Rename { from, to } => {
+                    // What is typed but not saved goes along.
+                    if docs
+                        .get(from)
+                        .and_then(|handle| handle.with(|doc| doc.editor.is_dirty()))
+                        == Some(true)
+                        && !saved(app, from.clone()).await
+                    {
+                        return;
+                    }
+                    if let Err(error) = api::fs_rename(from, to).await {
+                        return app.error(&format!("Could not rename {}", file_name(from)), &error);
+                    }
+                    moved += 1;
+                    if let Some(tab) = tab_of(app, from) {
+                        app.close_tab(tab);
+                        app.open_file_with(to.clone(), None, false, false);
+                    }
+                    renamed.push((from.clone(), to.clone()));
+                }
+                FileOp::Delete { .. } => {}
+            }
+        }
         let mut touched = 0;
         for file in edit.files {
             if file.edits.is_empty() {
                 continue;
             }
+            let path = renamed
+                .iter()
+                .find(|(from, _)| *from == file.path)
+                .map_or(file.path, |(_, to)| to.clone());
             touched += 1;
             if let Some(handle) = docs
-                .get(&file.path)
+                .get(&path)
                 .filter(|handle| handle.with(|_| ()).is_some())
             {
                 let changes = handle
@@ -404,7 +537,7 @@ pub fn apply_workspace_edit(app: App, docs: Docs, edit: WorkspaceEdit) {
                 continue;
             }
             // Not open: open it, so the change is visible and undoable.
-            let handle = docs.open(&file.path);
+            let handle = docs.open(&path);
             for _ in 0..100 {
                 if handle.with(|_| ()).is_some() {
                     break;
@@ -416,21 +549,77 @@ pub fn apply_workspace_edit(app: App, docs: Docs, edit: WorkspaceEdit) {
                     .update(|doc| doc.editor.apply_edits(&file.edits))
                     .unwrap_or_default();
                 docs.changed(handle, changes);
-                app.open_file_with(file.path.clone(), None, false, false);
+                app.open_file_with(path.clone(), None, false, false);
             } else {
                 app.toast(Toast::error(format!(
                     "{} could not be opened to apply the change.",
-                    file_name(&file.path)
+                    file_name(&path)
                 )));
             }
         }
-        if !edit.ops.is_empty() {
-            app.toast(Toast::info("This change also creates, renames or deletes files, which Quark does not do on its own yet. Do those steps by hand."));
+        // Deleting comes last: by now nothing refers to the file any more.
+        for op in &edit.ops {
+            if let FileOp::Delete { path } = op {
+                if let Some(tab) = tab_of(app, path) {
+                    app.close_tab(tab);
+                }
+                if let Err(error) = api::fs_delete(path).await {
+                    return app.error(&format!("Could not delete {}", file_name(path)), &error);
+                }
+                deleted += 1;
+            }
         }
+        let mut done = Vec::new();
         if touched > 1 {
-            app.info(format!("Changed {touched} files. Review them and save."));
+            done.push(format!("changed {}", plural(touched, "file", "files")));
+        }
+        for (count, verb) in [
+            (created, "created"),
+            (moved, "renamed"),
+            (deleted, "deleted"),
+        ] {
+            if count > 0 {
+                done.push(format!("{verb} {}", plural(count, "file", "files")));
+            }
+        }
+        if !done.is_empty() {
+            let mut summary = done.join(", ");
+            if let Some(first) = summary.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            let review = if touched > 0 {
+                " Review the changes and save."
+            } else {
+                ""
+            };
+            app.info(format!("{summary}.{review}"));
         }
     });
+}
+
+/// The tab showing the file at `path`.
+fn tab_of(app: App, path: &str) -> Option<TabId> {
+    app.tabs.with_untracked(|tabs| {
+        tabs.iter()
+            .find(|tab| tab.path() == Some(path))
+            .map(|tab| tab.id)
+    })
+}
+
+/// Save a document and wait for it; `false` when saving failed (the user
+/// has been told why).
+async fn saved(app: App, path: String) -> bool {
+    let (done, wait) = futures::channel::oneshot::channel::<bool>();
+    let done = std::sync::Mutex::new(Some(done));
+    app.hooks().save.run((
+        path,
+        Callback::new(move |ok: bool| {
+            if let Some(done) = done.lock().ok().and_then(|mut done| done.take()) {
+                _ = done.send(ok);
+            }
+        }),
+    ));
+    wait.await.unwrap_or(false)
 }
 
 /// Rename the symbol at the cursor everywhere.
@@ -511,6 +700,68 @@ pub fn code_actions(app: App, docs: Docs, path: String, handle: DocHandle, x: f6
             })
             .collect();
         open_menu_at(app, x, y, items);
+    });
+}
+
+/// What "go to …" looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Definition,
+    TypeDefinition,
+    Implementation,
+}
+
+/// Go to where the symbol at the cursor is defined, where its type is, or
+/// where it is implemented. One place is opened; several are offered in a
+/// menu at `(x, y)`.
+pub fn go_to(app: App, target: Target, path: String, handle: DocHandle, x: f64, y: f64) {
+    let Some(at) = cursor(handle) else { return };
+    let (what, many) = match target {
+        Target::Definition => ("definition", "definitions"),
+        Target::TypeDefinition => ("type definition", "type definitions"),
+        Target::Implementation => ("implementation", "implementations"),
+    };
+    spawn(async move {
+        let found = match target {
+            Target::Definition => api::lang_definition(&path, at).await,
+            Target::TypeDefinition => api::lang_type_definition(&path, at).await,
+            Target::Implementation => api::lang_implementation(&path, at).await,
+        };
+        let mut found = match found {
+            Ok(found) => found,
+            Err(error) => return app.error(&format!("Could not look up the {what}"), &error),
+        };
+        found.dedup();
+        match found.len() {
+            0 => app.info(format!("No {what} found for the name at the cursor.")),
+            1 => {
+                let location = found.remove(0);
+                app.open_file(location.path, Some(Range::point(location.range.start)));
+            }
+            total => {
+                let root = app.workspace.with_untracked(|workspace| {
+                    workspace
+                        .as_ref()
+                        .map(|w| w.root.clone())
+                        .unwrap_or_default()
+                });
+                let mut items = vec![MenuItem::label(format!("{total} {many}"))];
+                items.extend(found.into_iter().take(40).map(|location| {
+                    let label = format!(
+                        "{}:{}",
+                        relative_path(&root, &location.path),
+                        location.range.start.line + 1
+                    );
+                    MenuItem::action(label, move || {
+                        app.open_file(
+                            location.path.clone(),
+                            Some(Range::point(location.range.start)),
+                        )
+                    })
+                }));
+                open_menu_at(app, x, y, items);
+            }
+        }
     });
 }
 

@@ -6,11 +6,9 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    time::Duration,
 };
 
 use base64::Engine as _;
-use leptos::prelude::set_timeout;
 use quark_protocol::{
     Error, Language, Pos, Range, Result, Severity, events,
     fs::{
@@ -129,7 +127,7 @@ fn meta(path: &str, size: usize) -> FileMeta {
 }
 
 fn later(ms: u64, run: impl FnOnce() + 'static) {
-    _ = set_timeout(run, Duration::from_millis(ms));
+    crate::util::later(u32::try_from(ms).unwrap_or(u32::MAX), run);
 }
 
 fn term_data(id: u32, text: &str) {
@@ -348,6 +346,7 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         | "reveal_in_file_manager"
         | "window_set_title"
         | "window_toggle_fullscreen"
+        | "app_set_unsaved"
         | "app_quit" => ok(()),
         "clipboard_read" => ok(state.clipboard.clone()),
         "clipboard_write" => {

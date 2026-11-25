@@ -598,6 +598,128 @@ async fn published_diagnostics_become_events_in_char_columns() {
 }
 
 #[tokio::test]
+async fn compiler_findings_follow_the_edits_made_since_the_save() {
+    let bench = Bench::new(&["rust-analyzer"], rust_caps()).await;
+    let path = bench
+        .open(
+            "main.rs",
+            Language::Rust,
+            "fn main() {\n    let total: u32 = \"three\";\n    oops\n}\n",
+        )
+        .await;
+    bench
+        .events
+        .status("rust-analyzer", ServerState::Ready)
+        .await;
+    // The compiler looked at the saved file; the server reports what it
+    // found at the same places for as long as nothing is saved again,
+    // together with what it sees itself in the text as it is now.
+    let publish = |version: i32, own_line: u32| {
+        bench.script.notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": bench.uri("main.rs"),
+                "version": version,
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 1, "character": 21 }, "end": { "line": 1, "character": 28 } },
+                        "severity": 1,
+                        "code": "E0308",
+                        "source": "rustc",
+                        "message": "mismatched types",
+                    },
+                    {
+                        "range": { "start": { "line": own_line, "character": 4 }, "end": { "line": own_line, "character": 8 } },
+                        "severity": 1,
+                        "source": "rust-analyzer",
+                        "message": "expected SEMICOLON",
+                    },
+                ],
+            }),
+        );
+    };
+    let latest = |version: i32| {
+        let events = &bench.events;
+        async move {
+            let event = events
+                .wait_for(events::LANG_DIAGNOSTICS, |file| {
+                    file["producer"] == "rust-analyzer" && file["version"] == version
+                })
+                .await;
+            serde_json::from_value::<FileDiagnostics>(event).unwrap()
+        }
+    };
+    publish(1, 2);
+    let file = latest(1).await;
+    assert_eq!(file.diagnostics[0].range, range(1, 21, 1, 28));
+
+    // Two lines go in above and a word before the string on its line.
+    let edit = |version: i32, at: Range, text: &str| {
+        bench.service.did_change(
+            &path,
+            version,
+            vec![DocChange {
+                range: at,
+                text: text.into(),
+            }],
+        )
+    };
+    edit(2, range(0, 0, 0, 0), "// one\n// two\n")
+        .await
+        .unwrap();
+    edit(3, range(3, 4, 3, 4), "pub ").await.unwrap();
+    publish(3, 4);
+    let file = latest(3).await;
+    // The compiler's finding is where its text went; the server's own was
+    // reported for the current text and is taken as it is.
+    assert_eq!(file.diagnostics[0].range, range(3, 25, 3, 32));
+    assert_eq!(file.diagnostics[1].range, range(4, 4, 4, 8));
+    assert_eq!(bench.service.diagnostics(Some(&path)), vec![file]);
+
+    // Typing inside the string changes its extent; deleting the line
+    // takes the finding with it.
+    edit(4, range(3, 27, 3, 27), "xx").await.unwrap();
+    publish(4, 4);
+    assert_eq!(latest(4).await.diagnostics[0].range, range(3, 25, 3, 34));
+    edit(5, range(3, 0, 4, 0), "").await.unwrap();
+    publish(5, 3);
+    let file = latest(5).await;
+    assert_eq!(file.diagnostics.len(), 1);
+    assert_eq!(file.diagnostics[0].source, "rust-analyzer");
+
+    // After a save the document is the file again, and what the compiler
+    // then reports is taken as it comes.
+    bench.service.did_save(&path, None).await.unwrap();
+    bench.script.notify(
+        "textDocument/publishDiagnostics",
+        json!({
+            "uri": bench.uri("main.rs"),
+            "version": 5,
+            "diagnostics": [{
+                "range": { "start": { "line": 3, "character": 4 }, "end": { "line": 3, "character": 8 } },
+                "severity": 1,
+                "code": "E0425",
+                "source": "rustc",
+                "message": "cannot find value `oops` in this scope",
+            }],
+        }),
+    );
+    for _ in 0..300 {
+        let stored = bench.service.diagnostics(Some(&path));
+        if let Some(found) = stored
+            .first()
+            .and_then(|file| file.diagnostics.first())
+            .filter(|found| found.source == "rustc")
+        {
+            assert_eq!(found.range, range(3, 4, 3, 8));
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the findings after the save never arrived");
+}
+
+#[tokio::test]
 async fn answers_are_converted_and_superseded_requests_cancelled() {
     let bench = Bench::new(&["rust-analyzer"], rust_caps()).await;
     let path = bench
@@ -1142,7 +1264,12 @@ async fn server_and_native_completions_are_merged() {
     bench.events.status("python-lsp", ServerState::Ready).await;
     bench.script.answer(
         "textDocument/completion",
-        json!([{ "label": "alpha", "detail": "from the server" }, { "label": "alchemy" }]),
+        // In no particular order, as servers send them: the sort keys say
+        // which comes first.
+        json!([
+            { "label": "alchemy", "sortText": "b" },
+            { "label": "alpha", "detail": "from the server", "sortText": "a" }
+        ]),
     );
     let list = bench
         .service
@@ -1177,8 +1304,20 @@ fn merging_keeps_the_servers_items_first() {
         source: source.into(),
         ..CompletionItem::default()
     };
+    // The server sends its items in any order and ranks them by sort key
+    // (rust-analyzer puts what needs an import behind what is in scope).
+    let ranked = |label: &str, key: &str| CompletionItem {
+        sort_text: Some(key.into()),
+        ..item(label, "server")
+    };
     let server = CompletionList {
-        items: vec![item("b", "server"), item("a", "server")],
+        items: vec![
+            ranked("type_id", "80000004"),
+            ranked("len", "7ffffff0"),
+            ranked("iter", "7ffffff0"),
+            item("b", "server"),
+            item("a", "server"),
+        ],
         incomplete: false,
     };
     let native = CompletionList {
@@ -1191,7 +1330,17 @@ fn merging_keeps_the_servers_items_first() {
         .iter()
         .map(|item| (item.label.as_str(), item.source.as_str()))
         .collect();
-    assert_eq!(got, [("b", "server"), ("a", "server"), ("c", "native")]);
+    assert_eq!(
+        got,
+        [
+            ("len", "server"),
+            ("iter", "server"),
+            ("type_id", "server"),
+            ("a", "server"),
+            ("b", "server"),
+            ("c", "native")
+        ]
+    );
     assert!(!merged.incomplete);
     let late = merge_completions(None, true, Some(native));
     assert!(late.incomplete);

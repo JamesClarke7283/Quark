@@ -192,6 +192,26 @@ impl Assistant {
         });
     }
 
+    /// Give a conversation a title of the user's choosing.
+    pub fn rename(self, app: App, id: String, title: String) {
+        let title = title.trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        spawn(async move {
+            if let Err(error) = api::ai_rename_session(&id, &title).await {
+                return app.error("Could not rename the conversation", &error);
+            }
+            if self
+                .session_id
+                .with_untracked(|current| current.as_deref() == Some(id.as_str()))
+            {
+                self.title.set(title);
+            }
+            self.load_sessions();
+        });
+    }
+
     /// The provider and model to use: the remembered choice when it still
     /// exists, else the first provider that is switched on.
     pub fn selection(self, app: App) -> Option<(ProviderConfig, ModelInfo)> {

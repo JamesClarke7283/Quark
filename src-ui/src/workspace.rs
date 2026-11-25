@@ -149,7 +149,9 @@ fn restore(app: App, session: Option<Session>, root: &str, stored: WorkspaceSess
         app.reveal.set(Some(quark_ui_kit::state::Reveal {
             path: tab.path.clone(),
             range: Range::point(tab.cursor),
-            focus: true,
+            // The keyboard goes to the editor, unless the user has begun
+            // typing somewhere else while the folder was opening.
+            focus: !util::focus_in_text_input(),
             nonce,
         }));
     }

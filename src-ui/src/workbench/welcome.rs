@@ -86,24 +86,46 @@ pub fn Welcome() -> impl IntoView {
                                 .take(7)
                                 .map(|folder| {
                                     let path = folder.path.clone();
+                                    let forgotten = folder.path.clone();
                                     let shown = display_path(&folder.path, Some(&home.get()));
                                     view! {
-                                        <button
-                                            type="button"
-                                            class="state flex h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm"
-                                            data-tip=folder.path.clone()
-                                            on:click=move |_| {
-                                                let path = path.clone();
-                                                spawn(async move { workspace::open(app, path, false).await });
-                                            }
-                                        >
-                                            <span class="icon text-on-surface-variant" aria-hidden="true">"folder"</span>
-                                            <span class="min-w-0 flex-none font-[620]">{folder.name.clone()}</span>
-                                            <span class="min-w-0 flex-1 truncate text-xs text-on-surface-variant">{shown}</span>
-                                            <span class="flex-none text-xs text-on-surface-variant tabular-nums">
-                                                {format_ago(folder.last_opened_ms as i64)}
-                                            </span>
-                                        </button>
+                                        <div class="group relative">
+                                            <button
+                                                type="button"
+                                                class="state flex h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm"
+                                                data-tip=folder.path.clone()
+                                                on:click=move |_| {
+                                                    let path = path.clone();
+                                                    spawn(async move { workspace::open(app, path, false).await });
+                                                }
+                                            >
+                                                <span class="icon text-on-surface-variant" aria-hidden="true">"folder"</span>
+                                                <span class="min-w-0 flex-none font-[620]">{folder.name.clone()}</span>
+                                                <span class="min-w-0 flex-1 truncate text-xs text-on-surface-variant">{shown}</span>
+                                                <span class="flex-none text-xs text-on-surface-variant tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+                                                    {format_ago(folder.last_opened_ms as i64)}
+                                                </span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="icon-btn icon-btn-sm absolute right-1.5 top-1.5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                                                aria-label="Remove from the list"
+                                                data-tip="Remove from the list"
+                                                on:click=move |_| {
+                                                    let path = forgotten.clone();
+                                                    spawn(async move {
+                                                        if let Err(error) = api::workspace_remove_recent(&path).await {
+                                                            return app.error("Could not remove the folder from the list", &error);
+                                                        }
+                                                        if let Ok(recent) = api::workspace_recent().await {
+                                                            app.recent.set(recent);
+                                                        }
+                                                    });
+                                                }
+                                            >
+                                                <span class="icon" aria-hidden="true">"close"</span>
+                                            </button>
+                                        </div>
                                     }
                                 })
                                 .collect_view()

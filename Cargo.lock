@@ -6754,6 +6754,8 @@ name = "quark"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "gdk",
+ "gtk",
  "log",
  "parking_lot 0.13.0",
  "quark-ai",
@@ -6828,6 +6830,7 @@ dependencies = [
  "biome_languages",
  "biome_rowan",
  "dirs 7.0.0",
+ "globset",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",

@@ -193,7 +193,7 @@ pub fn Palette() -> impl IntoView {
                 let mut scored: Vec<(i32, Item)> = app
                     .commands()
                     .into_iter()
-                    .filter(|command| !command.hidden)
+                    .filter(|command| !command.hidden && app.command_applies(command))
                     .filter_map(|command| {
                         let label = format!("{}: {}", command.category, command.title);
                         let (score, marks) = fuzzy(&query, &label)?;

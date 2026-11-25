@@ -107,8 +107,8 @@ fn log_failure(server: &Server, method: &str, error: &RequestError) {
     log::debug!("{}: {method} failed: {}", server.spec.name, describe(error));
 }
 
-/// The server's items, then the native ones it did not already offer.
-/// `server_late` says the server was not waited for.
+/// The server's items, best first, then the native ones it did not already
+/// offer. `server_late` says the server was not waited for.
 pub(crate) fn merge_completions(
     server: Option<CompletionList>,
     server_late: bool,
@@ -116,6 +116,11 @@ pub(crate) fn merge_completions(
 ) -> CompletionList {
     let mut list = server.unwrap_or_default();
     list.incomplete |= server_late;
+    // A server sends its items in no particular order and says in
+    // `sortText` how they rank (the label where it gives none): putting
+    // them in that order is the client's job.
+    list.items
+        .sort_by_cached_key(|item| item.sort_text.clone().unwrap_or_else(|| item.label.clone()));
     if let Some(native) = native {
         list.incomplete |= native.incomplete;
         let known: std::collections::HashSet<String> =
@@ -340,7 +345,7 @@ impl LangService {
         };
         let server = inner.server_completions(&target, pos, trigger);
         if !quark_analysis::supports(target.doc.language) {
-            return Ok(server.await.unwrap_or_default());
+            return Ok(merge_completions(server.await, false, None));
         }
         let native = inner.native(&target.doc, move |source, index, _| {
             quark_analysis::completions(source, pos, index)

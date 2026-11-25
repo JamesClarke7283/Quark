@@ -3,13 +3,20 @@
 
 //! Formatting JavaScript and TypeScript with Biome's formatter, in process.
 
-use biome_formatter::{IndentStyle, IndentWidth};
-use biome_js_formatter::{context::JsFormatOptions, format_node};
+use biome_formatter::{BracketSpacing, IndentStyle, IndentWidth, LineWidth, QuoteStyle};
+use biome_js_formatter::{
+    context::{ArrowParentheses, JsFormatOptions, Semicolons, TrailingCommas},
+    format_node,
+};
 use biome_js_parser::{JsParserOptions, parse};
 use biome_languages::{JsFileSource, javascript::ModuleKind};
 use quark_protocol::{Error, Language, Result};
 
-use crate::{Source, util::Doc};
+use crate::{
+    Source,
+    js_style::{self, Commas, Style},
+    util::Doc,
+};
 
 /// How the file is to be read: the dialect follows the language, the module
 /// kind the extension (`.cjs` and `.cts` are scripts, not modules).
@@ -35,9 +42,47 @@ fn file_source(source: &Source<'_>) -> JsFileSource {
     }
 }
 
+/// The formatter's options for a style.
+fn options(file: JsFileSource, style: &Style) -> JsFormatOptions {
+    let quotes = |single: bool| {
+        if single {
+            QuoteStyle::Single
+        } else {
+            QuoteStyle::Double
+        }
+    };
+    JsFormatOptions::new(file)
+        .with_indent_style(if style.tabs {
+            IndentStyle::Tab
+        } else {
+            IndentStyle::Space
+        })
+        .with_indent_width(IndentWidth::try_from(style.indent_width).unwrap_or_default())
+        .with_line_width(LineWidth::try_from(style.line_width).unwrap_or_default())
+        .with_quote_style(quotes(style.single_quotes))
+        .with_jsx_quote_style(quotes(style.jsx_single_quotes))
+        .with_semicolons(if style.semicolons {
+            Semicolons::Always
+        } else {
+            Semicolons::AsNeeded
+        })
+        .with_trailing_commas(match style.commas {
+            Commas::All => TrailingCommas::All,
+            Commas::Es5 => TrailingCommas::Es5,
+            Commas::None => TrailingCommas::None,
+        })
+        .with_bracket_spacing(BracketSpacing::from(style.bracket_spacing))
+        .with_arrow_parentheses(if style.arrow_parentheses {
+            ArrowParentheses::Always
+        } else {
+            ArrowParentheses::AsNeeded
+        })
+}
+
 /// The formatted document, or an error naming the first syntax error.
-/// The style is the common one: two spaces, double quotes, semicolons,
-/// lines of eighty characters.
+/// The style is the project's (`.editorconfig`, Prettier or Biome
+/// configuration); without any, the common one: two spaces, double quotes,
+/// semicolons, lines of eighty characters.
 pub(crate) fn format(source: &Source<'_>) -> Result<Option<String>> {
     if source.text.trim().is_empty() {
         return Ok(None);
@@ -61,9 +106,7 @@ pub(crate) fn format(source: &Source<'_>) -> Result<Option<String>> {
             "Cannot format: syntax error on line {line}: {message}"
         )));
     }
-    let options = JsFormatOptions::new(file)
-        .with_indent_style(IndentStyle::Space)
-        .with_indent_width(IndentWidth::default());
+    let options = options(file, &js_style::of(source));
     let failed =
         |error: &dyn std::fmt::Display| Error::other(format!("Cannot format this file: {error}"));
     let formatted =
@@ -78,6 +121,42 @@ mod tests {
 
     use super::*;
     use quark_protocol::ErrorKind;
+
+    #[test]
+    fn the_projects_own_style_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join(".prettierrc"),
+            r#"{ "semi": false, "singleQuote": true, "tabWidth": 4, "trailingComma": "none", "arrowParens": "avoid" }"#,
+        )
+        .unwrap();
+        let text = "const f = (x) => { return [\"a\", x]; };\nconst long = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7 };\n";
+        let formatted = format(&Source {
+            path: &root.join("src/a.ts"),
+            text,
+            language: Language::TypeScript,
+            root: Some(root),
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            formatted,
+            "const f = x => {\n    return ['a', x]\n}\nconst long = {\n    first: 1,\n    second: 2,\n    third: 3,\n    fourth: 4,\n    fifth: 5,\n    sixth: 6,\n    seventh: 7\n}\n"
+        );
+        // Tabs, from `.editorconfig`.
+        std::fs::remove_file(root.join(".prettierrc")).unwrap();
+        std::fs::write(root.join(".editorconfig"), "[*.ts]\nindent_style = tab\n").unwrap();
+        let tabbed = format(&Source {
+            path: &root.join("src/a.ts"),
+            text: "function f(){return 1}\n",
+            language: Language::TypeScript,
+            root: Some(root),
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(tabbed, "function f() {\n\treturn 1;\n}\n");
+    }
 
     fn formatted(name: &str, language: Language, text: &str) -> Result<Option<String>> {
         format(&Source {

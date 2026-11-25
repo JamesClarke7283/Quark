@@ -128,9 +128,9 @@ impl ToolHost for Host {
         match &action {
             BrowserAction::Navigate { .. } => self.open_pane().await?,
             BrowserAction::Wait { .. } => {}
-            _ if !browser.is_open(app) => {
+            _ if !browser.has_page(app) => {
                 return Err(Error::unsupported(
-                    "The browser pane is not open. Use browser_navigate to open a page first.",
+                    "No page is open in the browser pane. Use browser_navigate to open one first.",
                 ));
             }
             _ => {}

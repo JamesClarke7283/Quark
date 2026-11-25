@@ -21,15 +21,33 @@ pub fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Run `f` after `ms` milliseconds, whatever becomes of the reactive scope
+/// that asked.
+///
+/// Leptos's own `set_timeout` belongs to the scope that calls it and is
+/// cancelled with it. That suits a view's timers; it is wrong for anything
+/// that has to survive an effect's next run, such as dismissing a toast or
+/// finishing something the effect itself set in motion.
+pub fn later(ms: u32, f: impl FnOnce() + 'static) {
+    let callback = Closure::once_into_js(f);
+    let delay = i32::try_from(ms).unwrap_or(i32::MAX);
+    _ = window()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), delay);
+}
+
+/// Run `f` before the next repaint, whatever becomes of the reactive scope
+/// that asked (see [`later`]).
+pub fn next_frame(f: impl FnOnce() + 'static) {
+    let callback = Closure::once_into_js(f);
+    _ = window().request_animation_frame(callback.unchecked_ref());
+}
+
 /// Wait on the UI thread without blocking it.
 pub async fn sleep(ms: u32) {
     let (done, wait) = futures::channel::oneshot::channel::<()>();
-    _ = set_timeout(
-        move || {
-            _ = done.send(());
-        },
-        std::time::Duration::from_millis(u64::from(ms)),
-    );
+    later(ms, move || {
+        _ = done.send(());
+    });
     _ = wait.await;
 }
 
@@ -246,7 +264,7 @@ pub fn focus(element: &web_sys::Element) {
 /// Focus the first element matching `selector` on the next frame (after the
 /// DOM has been updated).
 pub fn focus_later(selector: &'static str) {
-    _ = request_animation_frame(move || {
+    next_frame(move || {
         if let Ok(Some(element)) = document().query_selector(selector) {
             focus(&element);
         }

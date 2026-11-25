@@ -64,5 +64,8 @@ biome_rowan = "=0.7.3"
 # TOML formatting.
 taplo = { version = "=0.14.0", default-features = false }
 
+# Matching the section headers of `.editorconfig` files.
+globset = "0.4.22"
+
 [dev-dependencies]
 tempfile = { workspace = true }

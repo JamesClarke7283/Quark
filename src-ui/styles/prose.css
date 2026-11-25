@@ -204,6 +204,54 @@
   .prose-compact h1 {
     font-size: 1.2em;
   }
+  .prose-compact hr {
+    margin: 0.7em 0;
+  }
+
+  /* A block of code in a conversation: a header with its language and
+     buttons, then the code. */
+  .prose .code-block {
+    margin: 0.55em 0;
+    overflow: hidden;
+    border-radius: 0.75rem;
+    background: var(--color-surface-container-highest);
+  }
+  .prose .code-block > pre {
+    margin: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .prose .code-head {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+    height: 1.875rem;
+    padding: 0 0.25rem 0 0.75rem;
+    color: var(--color-on-surface-variant);
+    font-family: var(--font-mono);
+    font-variation-settings: var(--font-mono--font-variation-settings);
+    font-size: var(--text-xs);
+    user-select: none;
+    -webkit-user-select: none;
+    background: color-mix(in oklab, var(--color-on-surface) 5%, transparent);
+  }
+  .prose .code-head button {
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 9999px;
+    color: inherit;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-standard);
+  }
+  .prose .code-head button:hover {
+    background: color-mix(in oklab, var(--color-on-surface) 10%, transparent);
+    color: var(--color-on-surface);
+  }
+  .prose .code-head button .icon {
+    font-size: 1rem;
+  }
   .prose-compact pre {
     padding: 0.6em 0.75em;
     border-radius: 0.625rem;

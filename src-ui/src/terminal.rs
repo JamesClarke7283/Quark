@@ -58,6 +58,13 @@ pub struct Terms {
     pub active: RwSignal<Option<TermId>>,
     /// The task shown in the Run log.
     pub shown_task: RwSignal<Option<TermId>>,
+    /// True once the terminals that outlived a reload of the interface
+    /// have been looked for.
+    found: RwSignal<bool>,
+    /// Terminals that appeared without the user asking (the first shell at
+    /// start-up, shells found again after a reload): they do not take the
+    /// keyboard from whatever has it.
+    quiet: StoredValue<Vec<TermId>>,
     screens: StoredValue<HashMap<TermId, Screen>, LocalStorage>,
     /// Terminals outlive the views that show them, so their signals belong
     /// to the application rather than to whichever view asked first.
@@ -82,6 +89,8 @@ impl Terms {
             list: RwSignal::new(Vec::new()),
             active: RwSignal::new(None),
             shown_task: RwSignal::new(None),
+            found: RwSignal::new(false),
+            quiet: StoredValue::new(Vec::new()),
             screens: StoredValue::new_local(HashMap::new()),
             owner: StoredValue::new(Owner::current().unwrap_or_default()),
         };
@@ -148,6 +157,67 @@ impl Terms {
             });
         });
 
+        // After a reload of the interface the shells and tasks it started
+        // are still running in the backend: show them again rather than
+        // leave them orphaned. What they printed before is gone; resizing
+        // makes a shell draw its prompt anew.
+        spawn(async move {
+            let (Ok(running), Ok(tasks)) = (api::term_list().await, api::task_running().await)
+            else {
+                terms.found.set(true);
+                return;
+            };
+            for run in &tasks {
+                app.tasks.update(|known| {
+                    if !known.iter().any(|task| task.run_id == run.run_id) {
+                        known.push(run.clone());
+                    }
+                });
+                terms.list.update(|list| {
+                    if !list.iter().any(|meta| meta.id == run.term_id) {
+                        list.push(TermMeta {
+                            id: run.term_id,
+                            title: run.task.label.clone(),
+                            kind: TermKind::Task {
+                                run_id: run.run_id,
+                                label: run.task.label.clone(),
+                                command: run.task.detail.clone(),
+                            },
+                            exited: None,
+                            duration_ms: None,
+                        });
+                    }
+                });
+                if terms.shown_task.get_untracked().is_none() {
+                    terms.shown_task.set(Some(run.term_id));
+                }
+            }
+            for info in running {
+                let known = tasks.iter().any(|run| run.term_id == info.id)
+                    || terms
+                        .list
+                        .with_untracked(|list| list.iter().any(|meta| meta.id == info.id));
+                if known {
+                    continue;
+                }
+                terms.list.update(|list| {
+                    list.push(TermMeta {
+                        id: info.id,
+                        title: quark_ui_kit::util::file_name(&info.program).to_owned(),
+                        kind: TermKind::Shell,
+                        exited: None,
+                        duration_ms: None,
+                    });
+                });
+                terms.quiet.update_value(|quiet| quiet.push(info.id));
+                if terms.active.get_untracked().is_none() {
+                    terms.active.set(Some(info.id));
+                }
+                _ = api::term_resize(info.id, 99, 23).await;
+            }
+            terms.found.set(true);
+        });
+
         app.register_all([
             Command::new("terminal.new", "Terminal", "New terminal", move || {
                 terms
@@ -202,6 +272,12 @@ impl Terms {
 
     /// Start a shell in the workspace folder.
     pub fn spawn_shell(&self) {
+        self.spawn_shell_with(true);
+    }
+
+    /// Start a shell in the workspace folder; `focus` says whether its
+    /// view takes the keyboard when it appears.
+    fn spawn_shell_with(&self, focus: bool) {
         let terms = *self;
         spawn(async move {
             let options = TermOptions {
@@ -211,6 +287,9 @@ impl Terms {
             };
             match api::term_spawn(&options).await {
                 Ok(info) => {
+                    if !focus {
+                        terms.quiet.update_value(|quiet| quiet.push(info.id));
+                    }
                     let title = quark_ui_kit::util::file_name(&info.program).to_owned();
                     terms.list.update(|list| {
                         list.push(TermMeta {
@@ -558,13 +637,24 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
         }
     });
 
-    // Showing the panel puts the keyboard in the terminal.
+    // Showing the panel puts the keyboard in the terminal — unless this
+    // terminal turned up by itself, in which case it waits to be asked.
     if interactive && let Some(crate::shell::PanelVisible(visible)) = use_context() {
         Effect::new(move |_| {
             if visible.get()
                 && let Some(element) = input.get()
             {
-                _ = element.focus();
+                let quiet = terms
+                    .quiet
+                    .try_update_value(|quiet| {
+                        let before = quiet.len();
+                        quiet.retain(|known| *known != id);
+                        quiet.len() != before
+                    })
+                    .unwrap_or(false);
+                if !quiet {
+                    _ = element.focus();
+                }
             }
         });
     }
@@ -642,6 +732,11 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                     && let Some(element) = input.get_untracked() {
                         _ = element.focus();
                     }
+            }
+            on:pointerup=move |_| {
+                if app.settings.with_untracked(|settings| settings.terminal.copy_on_select) {
+                    copy_selection();
+                }
             }
             on:wheel=move |event| {
                 let lines = (event.delta_y() / 40.0).round() as isize;
@@ -756,13 +851,27 @@ pub fn TerminalPanel() -> impl IntoView {
     let app = use_app();
     let terms = use_terms();
     let has_folder_or_home = move || app.info.with(|info| info.desktop);
-    // Open a first shell when the panel is first shown.
-    if terms
-        .list
-        .with_untracked(|list| !list.iter().any(|meta| meta.kind == TermKind::Shell))
-    {
-        terms.spawn_shell();
-    }
+    // Open a first shell when the panel is first shown — but not before
+    // start-up has reopened the folder (the shell starts in it) and the
+    // shells that outlived a reload have been found.
+    // A panel that is simply there again when Quark starts leaves the
+    // keyboard alone; one the user opens gets it.
+    let at_startup = app.starting.get_untracked();
+    Effect::new(move |done: Option<bool>| {
+        if done == Some(true) {
+            return true;
+        }
+        if app.starting.get() || !terms.found.get() {
+            return false;
+        }
+        if terms
+            .list
+            .with_untracked(|list| !list.iter().any(|meta| meta.kind == TermKind::Shell))
+        {
+            terms.spawn_shell_with(!at_startup);
+        }
+        true
+    });
     view! {
         <div class="flex min-h-0 flex-1">
             {move || match terms.active.get() {

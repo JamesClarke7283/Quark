@@ -28,6 +28,10 @@ use crate::workspace;
 pub fn start(app: App) {
     subscribe(app);
     install_keys(app);
+    install_guards();
+    install_code_buttons(app);
+    keep_focus(app);
+    fetch_now_and_then(app);
     spawn(async move {
         match api::app_info().await {
             Ok(info) => {
@@ -73,6 +77,17 @@ pub fn start(app: App) {
                 app.open_tab(TabKind::Welcome, false);
             }
         }
+        // After a reload of the interface the backend may still be
+        // debugging: pick the sessions up again.
+        if let Ok(sessions) = api::debug_sessions().await
+            && !sessions.is_empty()
+        {
+            app.debug.update(|debug| {
+                debug.active = sessions.last().map(|session| session.id);
+                debug.sessions = sessions;
+            });
+        }
+        app.starting.set(false);
         #[cfg(feature = "demo")]
         crate::demo::apply(app);
     });
@@ -148,6 +163,9 @@ fn subscribe(app: App) {
         let took = util::format_duration(finished.duration_ms);
         match finished.exit_code {
             _ if finished.cancelled => app.info(format!("Stopped “{}”", task.label)),
+            // With the run log in view its header already says how the
+            // task ended; a toast on top of the output only hides it.
+            _ if app.panel_visible_untracked(PanelId::RunLog) => {}
             Some(0) => app.success(format!("“{}” finished in {took}", task.label)),
             Some(code) => app.toast(
                 Toast::error(format!("“{}” failed with exit code {code}", task.label))
@@ -167,6 +185,19 @@ fn subscribe(app: App) {
     });
     ipc::on::<Location>(events::UI_OPEN_FILE, move |location| {
         app.open_file(location.path, Some(location.range))
+    });
+    // The window was asked to close while something is unsaved.
+    ipc::on::<serde_json::Value>(events::UI_CLOSE_REQUESTED, move |_| {
+        crate::commands::quit(app)
+    });
+    // The backend lets the window close at once unless told that there is
+    // something to lose.
+    let unsaved = Memo::new(move |_| app.tabs.with(|tabs| tabs.iter().any(|tab| tab.dirty)));
+    Effect::new(move |_| {
+        let unsaved = unsaved.get();
+        spawn(async move {
+            _ = api::app_set_unsaved(unsaved).await;
+        });
     });
 }
 
@@ -301,4 +332,156 @@ fn install_keys(app: App) {
     );
     // Lives as long as the window.
     handler.forget();
+}
+
+/// Chords a web view acts on by itself — reload, print, find in page, view
+/// source, history — and that have no place in an application.
+fn is_browser_shortcut(chord: &Chord) -> bool {
+    let main = if util::is_mac() {
+        chord.meta
+    } else {
+        chord.ctrl
+    };
+    match chord.key.as_str() {
+        "F3" | "F5" | "F7" | "BrowserBack" | "BrowserForward" | "BrowserRefresh" => true,
+        "R" | "P" | "F" | "G" | "U" | "J" | "H" | "D" | "O" | "S" | "E" => main && !chord.alt,
+        "ArrowLeft" | "ArrowRight" => chord.alt && !chord.ctrl && !chord.meta && !util::is_mac(),
+        "[" | "]" => util::is_mac() && chord.meta,
+        _ => false,
+    }
+}
+
+/// Keep the web view from behaving like a browser: no page menu with
+/// "Reload" and "Back" behind a right click, and no browser shortcuts.
+/// Both listeners run after everything else has had its say, so whatever
+/// the interface handles itself is unaffected.
+fn install_guards() {
+    let menu = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
+        if event.default_prevented() {
+            return;
+        }
+        // Text fields keep the system's menu: it has cut, copy and paste.
+        let editable = util::event_element(&event).is_some_and(|element| {
+            element
+                .closest("input, textarea, [contenteditable='true']")
+                .ok()
+                .flatten()
+                .is_some_and(|field| !field.class_list().contains("ed-input"))
+        });
+        if !editable {
+            event.prevent_default();
+        }
+    });
+    _ = window().add_event_listener_with_callback("contextmenu", menu.as_ref().unchecked_ref());
+    menu.forget();
+
+    let keys =
+        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            if event.default_prevented() {
+                return;
+            }
+            if Chord::from_event(&event).is_some_and(|chord| is_browser_shortcut(&chord)) {
+                event.prevent_default();
+            }
+        });
+    _ = window().add_event_listener_with_callback("keydown", keys.as_ref().unchecked_ref());
+    keys.forget();
+}
+
+/// Give the keyboard back to whatever had it when a dialog, a menu, the
+/// palette or the settings close: without this the focus is left on the
+/// page itself and typing goes nowhere until the next click.
+fn keep_focus(app: App) {
+    let before = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    Effect::new(move |was_open: Option<bool>| {
+        let open = !matches!(app.overlay.get(), Overlay::None)
+            || app.menu.with(Option::is_some)
+            || app.dialog.with(Option::is_some);
+        match (was_open.unwrap_or(false), open) {
+            (false, true) => {
+                let focused = active_element()
+                    .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+                    .filter(|element| element.tag_name() != "BODY");
+                before.set_value(focused);
+            }
+            (true, false) => {
+                let Some(element) = before.try_update_value(Option::take).flatten() else {
+                    return open;
+                };
+                // After the surface is gone and whatever it started has
+                // taken the focus it wants.
+                util::next_frame(move || {
+                    util::next_frame(move || {
+                        let lost = active_element().is_none_or(|now| now.tag_name() == "BODY");
+                        if lost && element.is_connected() {
+                            _ = element.focus();
+                        }
+                    });
+                });
+            }
+            _ => {}
+        }
+        open
+    });
+}
+
+/// With "Fetch automatically" on, ask the remote for new commits every few
+/// minutes, quietly: the branch's ahead and behind counts stay current, and
+/// a remote that cannot be reached is not worth a message each time.
+fn fetch_now_and_then(app: App) {
+    const EVERY_MS: u32 = 3 * 60 * 1000;
+    spawn(async move {
+        loop {
+            util::sleep(EVERY_MS).await;
+            let wanted = app
+                .settings
+                .with_untracked(|settings| settings.git.auto_fetch)
+                && app
+                    .git
+                    .with_untracked(|git| git.is_repo && git.upstream.is_some());
+            if wanted && api::git_fetch().await.is_ok() {
+                app.refresh_git();
+            }
+        }
+    });
+}
+
+/// The buttons in the header of a block of code in a conversation (see
+/// `markdown::render_chat`): copy the code, or put it into the editor.
+/// Rendered Markdown is plain HTML without handlers of its own, so one
+/// listener on the window serves every block.
+fn install_code_buttons(app: App) {
+    let click =
+        Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
+            let Some(button) = util::event_closest(&event, "[data-code-copy], [data-code-insert]")
+            else {
+                return;
+            };
+            let Some(code) = button
+                .closest(".code-block")
+                .ok()
+                .flatten()
+                .and_then(|block| block.query_selector("pre > code").ok().flatten())
+                .and_then(|code| code.text_content())
+            else {
+                return;
+            };
+            event.prevent_default();
+            if button.has_attribute("data-code-insert") {
+                if app.hooks().insert.run(code) {
+                    app.info("Inserted at the cursor.");
+                } else {
+                    app.info("Open a file first: the code goes where its cursor is.");
+                }
+                return;
+            }
+            spawn(async move {
+                match api::clipboard_write(&code).await {
+                    Ok(()) => app.info("Copied."),
+                    Err(error) => app.error("Could not copy the code", &error),
+                }
+            });
+        });
+    _ = window().add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
+    click.forget();
 }

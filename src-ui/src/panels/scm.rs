@@ -55,6 +55,75 @@ fn act<F>(
     });
 }
 
+/// Delete a local branch, after asking. Git refuses when the branch has
+/// commits that are nowhere else; the user is then asked once more whether
+/// to delete it all the same.
+fn delete_branch(app: App, busy: RwSignal<Option<&'static str>>, name: String) {
+    let asked = name.clone();
+    confirm(
+        app,
+        format!("Delete the branch {name}?"),
+        "The branch is removed from this repository. Its commits stay reachable from other branches that contain them.",
+        "Delete branch",
+        true,
+        move || {
+            let name = asked.clone();
+            if busy.get_untracked().is_some() {
+                return;
+            }
+            busy.set(Some("Deleting branch"));
+            spawn(async move {
+                let outcome = api::git_delete_branch(&name, false).await;
+                busy.set(None);
+                app.refresh_git();
+                let Err(error) = outcome else {
+                    return app.success(format!("Deleted the branch {name}."));
+                };
+                let forced = name.clone();
+                confirm(
+                    app,
+                    format!("{name} is not fully merged"),
+                    format!(
+                        "{} Delete it anyway? Commits that are only on this branch will be lost.",
+                        error.message
+                    ),
+                    "Delete anyway",
+                    true,
+                    move || {
+                        let name = forced.clone();
+                        act(
+                            app,
+                            busy,
+                            "Deleting branch",
+                            "Could not delete the branch",
+                            async move { api::git_delete_branch(&name, true).await },
+                        );
+                    },
+                );
+            });
+        },
+    );
+}
+
+/// Ask before throwing changes away, unless the user turned the question
+/// off in the settings.
+fn confirm_discard(
+    app: App,
+    title: String,
+    message: String,
+    label: &'static str,
+    discard: impl Fn() + Send + Sync + 'static,
+) {
+    if app
+        .settings
+        .with_untracked(|settings| settings.git.confirm_discard)
+    {
+        confirm(app, title, message, label, true, discard);
+    } else {
+        discard();
+    }
+}
+
 /// Report what `git fetch`, `pull` or `push` printed.
 fn report(
     app: App,
@@ -218,11 +287,12 @@ pub fn SourceControl() -> impl IntoView {
                 .icon("add"),
                 MenuItem::label("Switch to"),
             ];
-            for branch in branches
+            let local: Vec<_> = branches
                 .into_iter()
                 .filter(|branch| !branch.is_remote)
                 .take(40)
-            {
+                .collect();
+            for branch in &local {
                 let name = branch.name.clone();
                 items.push(
                     MenuItem::action(branch.name.clone(), move || {
@@ -236,6 +306,31 @@ pub fn SourceControl() -> impl IntoView {
                         );
                     })
                     .checked(branch.is_current),
+                );
+            }
+            // Any branch but the one that is checked out can be deleted.
+            let others: Vec<String> = local
+                .iter()
+                .filter(|branch| !branch.is_current)
+                .map(|branch| branch.name.clone())
+                .collect();
+            if !others.is_empty() {
+                items.push(MenuItem::Separator);
+                items.push(
+                    MenuItem::action("Delete a branch\u{2026}", move || {
+                        let items = others
+                            .iter()
+                            .map(|name| {
+                                let name = name.clone();
+                                MenuItem::action(name.clone(), move || {
+                                    delete_branch(app, busy, name.clone())
+                                })
+                                .icon("delete")
+                            })
+                            .collect();
+                        open_menu_at(app, x, y, items);
+                    })
+                    .icon("delete"),
                 );
             }
             open_menu_at(app, x, y, items);
@@ -408,12 +503,11 @@ pub fn SourceControl() -> impl IntoView {
                                     if paths.is_empty() {
                                         return;
                                     }
-                                    confirm(
+                                    confirm_discard(
                                         app,
-                                        "Discard all changes?",
+                                        "Discard all changes?".to_owned(),
                                         format!("{} will lose their changes. This cannot be undone.", plural(paths.len(), "file", "files")),
                                         "Discard all",
-                                        true,
                                         move || {
                                             let paths = paths.clone();
                                             act(app, busy, "Discarding", "Could not discard the changes", async move { api::git_discard(&paths).await });
@@ -500,12 +594,11 @@ fn FileRow(
     };
     let discard = move |_| {
         let name = file_name(&path.get_value()).to_owned();
-        confirm(
+        confirm_discard(
             app,
             format!("Discard the changes to {name}?"),
-            "The file goes back to its last committed state. This cannot be undone.",
+            "The file goes back to its last committed state. This cannot be undone.".to_owned(),
             "Discard changes",
-            true,
             move || {
                 let paths = vec![path.get_value()];
                 act(

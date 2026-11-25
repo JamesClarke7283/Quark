@@ -95,6 +95,32 @@ pub(crate) struct Doc {
     pub(crate) text: Text,
     /// Changes with every edit; lets slow work notice it is out of date.
     pub(crate) revision: u64,
+    /// The text as it was last saved (or opened), which is what findings
+    /// about the file on disk refer to.
+    pub(crate) saved: Text,
+    /// The edits made since then: for each, what was replaced and where
+    /// the new text ends. Findings about the file on disk are carried
+    /// through them to where their text is now. `None` once there were too
+    /// many to keep.
+    pub(crate) unsaved: Option<Vec<(Range, Pos)>>,
+}
+
+/// How many edits since the last save are remembered. A longer stretch of
+/// typing without saving leaves findings about the saved file where they
+/// were reported.
+const MAX_UNSAVED_EDITS: usize = 50_000;
+
+impl Doc {
+    /// Where a range in the saved file is in the document as it is now;
+    /// `None` when what it covered has been edited away.
+    pub(crate) fn since_save(&self, range: Range) -> Option<Range> {
+        let Some(edits) = &self.unsaved else {
+            return Some(range);
+        };
+        edits.iter().try_fold(range, |range, (replaced, new_end)| {
+            range.after_replacing(*replaced, *new_end)
+        })
+    }
 }
 
 /// One slot for an external server.
@@ -509,13 +535,16 @@ impl LangService {
             {
                 server.close(uri);
             }
+            let text = Text::new(&normalize_newlines(doc.text));
             let document = Doc {
                 uri: uri::path_to_uri(&doc.path),
                 path: doc.path.clone(),
                 language: doc.language,
                 version: doc.version,
-                text: Text::new(&normalize_newlines(doc.text)),
+                saved: text.clone(),
+                text,
                 revision: inner.next(),
+                unsaved: Some(Vec::new()),
             };
             if let Some(server) = state.ready_server(document.language) {
                 server.open(&document);
@@ -576,7 +605,12 @@ impl LangService {
             }
         }
         {
-            let state = inner.state.lock();
+            let mut state = inner.state.lock();
+            // What is on disk is what the document holds: nothing unsaved.
+            if let Some(doc) = state.docs.get_mut(&uri::path_key(path)) {
+                doc.saved = doc.text.clone();
+                doc.unsaved = Some(Vec::new());
+            }
             if let Some(doc) = state.docs.get(&uri::path_key(path))
                 && let (Some(uri), Some(server)) = (&doc.uri, state.ready_server(doc.language))
             {
@@ -763,6 +797,19 @@ impl Inner {
         let before = doc.text.clone();
         for change in changes {
             doc.text.replace(change.range, &change.text);
+            if let Some(edits) = &mut doc.unsaved {
+                edits.push((
+                    change.range,
+                    quark_protocol::end_of(change.range.start, &change.text),
+                ));
+            }
+        }
+        if doc
+            .unsaved
+            .as_ref()
+            .is_some_and(|edits| edits.len() > MAX_UNSAVED_EDITS)
+        {
+            doc.unsaved = None;
         }
         if let Some(version) = version {
             doc.version = version;

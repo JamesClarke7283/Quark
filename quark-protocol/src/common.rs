@@ -65,6 +65,59 @@ impl Range {
     pub fn touches(&self, pos: Pos) -> bool {
         self.start <= pos && pos <= self.end
     }
+
+    /// Where this range is after `replaced` was replaced by `text`: how a
+    /// mark on the text (a problem's underline, say) follows an edit.
+    ///
+    /// The range moves with the text around it and grows or shrinks with
+    /// edits inside it, but not with text typed at either edge. `None`
+    /// when the edit removed everything the range covered.
+    pub fn after_edit(&self, replaced: Range, text: &str) -> Option<Range> {
+        self.after_replacing(replaced, end_of(replaced.start, text))
+    }
+
+    /// [`Range::after_edit`] for an edit of which only the extent is known:
+    /// `replaced` became text that ends at `new_end`.
+    pub fn after_replacing(&self, replaced: Range, new_end: Pos) -> Option<Range> {
+        // A position at or after the end of what was replaced keeps its
+        // distance from that end.
+        let moved = |pos: Pos| {
+            if pos.line == replaced.end.line {
+                Pos::new(new_end.line, new_end.col + (pos.col - replaced.end.col))
+            } else {
+                Pos::new(pos.line - replaced.end.line + new_end.line, pos.col)
+            }
+        };
+        let start = if self.start < replaced.start {
+            self.start
+        } else if self.start >= replaced.end {
+            moved(self.start)
+        } else {
+            new_end
+        };
+        if self.is_empty() {
+            return Some(Range::point(start));
+        }
+        let end = if self.end <= replaced.start {
+            self.end
+        } else if self.end >= replaced.end {
+            moved(self.end)
+        } else {
+            replaced.start
+        };
+        (start < end).then_some(Range::new(start, end))
+    }
+}
+
+/// The position just after `text` when it is inserted at `start`.
+pub fn end_of(start: Pos, text: &str) -> Pos {
+    match text.rsplit_once('\n') {
+        Some((before, last)) => Pos::new(
+            start.line + before.matches('\n').count() as u32 + 1,
+            last.chars().count() as u32,
+        ),
+        None => Pos::new(start.line, start.col + text.chars().count() as u32),
+    }
 }
 
 /// A place in a file.
@@ -398,5 +451,96 @@ mod tests {
         assert!(!r.contains(Pos::new(2, 8)));
         assert!(r.touches(Pos::new(2, 8)));
         assert!(Range::point(Pos::ZERO).is_empty());
+    }
+
+    fn range(a: (u32, u32), b: (u32, u32)) -> Range {
+        Range::new(Pos::new(a.0, a.1), Pos::new(b.0, b.1))
+    }
+
+    #[test]
+    fn a_mark_follows_the_text_around_it() {
+        let mark = range((4, 10), (4, 15));
+        // Typing before it on the same line pushes it along.
+        assert_eq!(
+            mark.after_edit(range((4, 2), (4, 2)), "abc"),
+            Some(range((4, 13), (4, 18)))
+        );
+        // A new line above moves it down; one below leaves it alone.
+        assert_eq!(
+            mark.after_edit(range((1, 0), (1, 0)), "x\ny\n"),
+            Some(range((6, 10), (6, 15)))
+        );
+        assert_eq!(mark.after_edit(range((5, 0), (5, 0)), "x\n"), Some(mark));
+        // Splitting its line before it carries it to the new line.
+        assert_eq!(
+            mark.after_edit(range((4, 8), (4, 8)), "\n    "),
+            Some(range((5, 6), (5, 11)))
+        );
+        // Joining the line above with its own brings it up.
+        assert_eq!(
+            mark.after_edit(range((3, 7), (4, 0)), ""),
+            Some(range((3, 17), (3, 22)))
+        );
+        // Deleting text before it on its line pulls it back.
+        assert_eq!(
+            mark.after_edit(range((4, 0), (4, 4)), ""),
+            Some(range((4, 6), (4, 11)))
+        );
+    }
+
+    #[test]
+    fn a_mark_changes_with_edits_inside_it_but_not_at_its_edges() {
+        let mark = range((2, 4), (2, 9));
+        // Inside: it grows and shrinks.
+        assert_eq!(
+            mark.after_edit(range((2, 6), (2, 6)), "xy"),
+            Some(range((2, 4), (2, 11)))
+        );
+        assert_eq!(
+            mark.after_edit(range((2, 5), (2, 7)), ""),
+            Some(range((2, 4), (2, 7)))
+        );
+        // Typed just before it: it moves, it does not grow.
+        assert_eq!(
+            mark.after_edit(range((2, 4), (2, 4)), "z"),
+            Some(range((2, 5), (2, 10)))
+        );
+        // Typed just after it: nothing changes.
+        assert_eq!(mark.after_edit(range((2, 9), (2, 9)), "z"), Some(mark));
+        // An edit that swallows its start keeps what is left of it.
+        assert_eq!(
+            mark.after_edit(range((2, 2), (2, 6)), "ab"),
+            Some(range((2, 4), (2, 7)))
+        );
+        // And one that swallows its end.
+        assert_eq!(
+            mark.after_edit(range((2, 7), (2, 12)), ""),
+            Some(range((2, 4), (2, 7)))
+        );
+    }
+
+    #[test]
+    fn a_mark_whose_text_is_gone_is_gone_too() {
+        let mark = range((2, 4), (2, 9));
+        assert_eq!(mark.after_edit(range((2, 4), (2, 9)), ""), None);
+        assert_eq!(
+            mark.after_edit(range((1, 0), (3, 0)), "replacement\n"),
+            None
+        );
+        assert_eq!(mark.after_edit(range((2, 0), (2, 20)), "other"), None);
+    }
+
+    #[test]
+    fn an_empty_mark_stays_a_point() {
+        let point = Range::point(Pos::new(3, 5));
+        assert_eq!(
+            point.after_edit(range((3, 5), (3, 5)), "ab"),
+            Some(Range::point(Pos::new(3, 7)))
+        );
+        assert_eq!(point.after_edit(range((3, 6), (3, 8)), ""), Some(point));
+        assert_eq!(
+            point.after_edit(range((3, 2), (3, 9)), ""),
+            Some(Range::point(Pos::new(3, 2)))
+        );
     }
 }

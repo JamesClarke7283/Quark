@@ -56,10 +56,11 @@ wasm-bindgen-futures = "0.4.80"
 js-sys = "0.3.107"
 serde-wasm-bindgen = "0.6.5"
 web-sys = { version = "0.3.107", features = [
-    "AddEventListenerOptions", "CharacterData", "Clipboard", "ClipboardEvent", "CompositionEvent",
-    "CssStyleDeclaration", "DataTransfer", "Document", "DomRect", "DomRectReadOnly", "DomTokenList",
-    "DragEvent", "Element", "Event", "EventTarget", "FocusEvent", "History", "HtmlButtonElement",
-    "HtmlDivElement", "HtmlElement", "HtmlImageElement", "HtmlInputElement", "HtmlSpanElement",
+    "AddEventListenerOptions", "CanvasRenderingContext2d", "CharacterData", "Clipboard",
+    "ClipboardEvent", "CompositionEvent", "CssStyleDeclaration", "DataTransfer", "Document",
+    "DomRect", "DomRectReadOnly", "DomTokenList", "DragEvent", "Element", "Event", "EventTarget",
+    "FocusEvent", "History", "HtmlButtonElement", "HtmlCanvasElement", "HtmlDivElement",
+    "HtmlElement", "HtmlImageElement", "HtmlInputElement", "HtmlSpanElement",
     "HtmlTextAreaElement", "InputEvent", "KeyboardEvent", "Location", "MediaQueryList",
     "MediaQueryListEvent", "MouseEvent", "Navigator", "Node", "NodeList", "Performance", "PointerEvent",
     "Range", "ResizeObserver", "ResizeObserverEntry", "ScrollBehavior", "ScrollIntoViewOptions",

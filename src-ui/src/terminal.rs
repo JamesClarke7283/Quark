@@ -501,6 +501,118 @@ fn screen_html(screen: &vt100::Screen) -> String {
 }
 
 /// The bytes a key press sends to the program in the terminal.
+/// A file that a line of output mentions, with the place in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub path: String,
+    /// One-based, as tools print them.
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+}
+
+/// The file reference at character `at` of a line of output, if what is
+/// written there looks like one: `src/main.rs:41:9` (compilers),
+/// `app.ts(12,5)` (TypeScript), `File "plot.py", line 12` (Python), or a
+/// bare path.
+pub fn file_ref_at(line: &str, at: usize) -> Option<FileRef> {
+    let chars: Vec<char> = line.chars().collect();
+    let number = |text: &str| text.parse::<u32>().ok().filter(|n| *n > 0);
+
+    // Python: the whole `File "…", line N` phrase is the reference.
+    let text: String = chars.iter().collect();
+    if let Some(start) = text.find("File \"") {
+        let rest = &text[start + 6..];
+        if let Some(close) = rest.find('"') {
+            let path = &rest[..close];
+            let after = &rest[close + 1..];
+            let line_no = after
+                .strip_prefix(", line ")
+                .map(|tail| {
+                    tail.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                })
+                .and_then(|digits| number(&digits));
+            let from = text[..start].chars().count();
+            let length = 6
+                + path.chars().count()
+                + 1
+                + line_no.map_or(0, |n| ", line ".len() + n.to_string().len());
+            if (from..from + length).contains(&at) && !path.is_empty() {
+                return Some(FileRef {
+                    path: path.to_owned(),
+                    line: line_no,
+                    col: None,
+                });
+            }
+        }
+    }
+
+    // Otherwise the run of characters around the pointer that can be part
+    // of a path.
+    let part = |c: char| !c.is_whitespace() && !"\"'`()<>[]{}|,;".contains(c);
+    if !chars.get(at).copied().is_some_and(part) {
+        return None;
+    }
+    let start = (0..at)
+        .rev()
+        .find(|i| !part(chars[*i]))
+        .map_or(0, |i| i + 1);
+    let end = (at..chars.len())
+        .find(|i| !part(chars[*i]))
+        .unwrap_or(chars.len());
+    let token: String = chars[start..end].iter().collect();
+    let token = token.trim_end_matches([':', '.']);
+    if token.contains("://") {
+        return None;
+    }
+    // `path:line:col`, `path:line`. A drive letter's colon is not one of these.
+    let mut pieces: Vec<&str> = token.rsplitn(3, ':').collect();
+    pieces.reverse();
+    let (mut path, mut line_no, mut col) = match pieces.as_slice() {
+        [path, line_no, col] if number(line_no).is_some() && number(col).is_some() => {
+            ((*path).to_owned(), number(line_no), number(col))
+        }
+        [first, second, last] if number(last).is_some() => {
+            (format!("{first}:{second}"), number(last), None)
+        }
+        [path, line_no] if number(line_no).is_some() => ((*path).to_owned(), number(line_no), None),
+        _ => (token.to_owned(), None, None),
+    };
+    // TypeScript writes the place in brackets after the path.
+    if line_no.is_none() && chars.get(end) == Some(&'(') {
+        let inside: String = chars[end + 1..].iter().take_while(|c| **c != ')').collect();
+        let mut numbers = inside.split(',').map(|piece| number(piece.trim()));
+        if let Some(Some(first)) = numbers.next() {
+            line_no = Some(first);
+            col = numbers.next().flatten();
+        }
+    }
+    // A path has a folder or an extension; a lone word is just a word.
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+    let has_extension = name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        // Extensions begin with a letter: `0.42s` is a duration.
+        !stem.is_empty()
+            && extension.len() <= 8
+            && extension.starts_with(|c: char| c.is_ascii_alphabetic())
+            && extension.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if !(has_extension || (path.contains(['/', '\\']) && name != path)) {
+        return None;
+    }
+    // `a/src/main.rs` and `b/src/main.rs`, as diffs name the two sides.
+    if let Some(inside) = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/"))
+        && line_no.is_none()
+    {
+        path = inside.to_owned();
+    }
+    Some(FileRef {
+        path,
+        line: line_no,
+        col,
+    })
+}
+
 fn key_bytes(event: &web_sys::KeyboardEvent, application_cursor: bool) -> Option<String> {
     let key = event.key();
     let (ctrl, alt, shift) = (event.ctrl_key(), event.alt_key(), event.shift_key());
@@ -669,6 +781,58 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
             }
         });
     };
+    // The file reference under the pointer, if what is written there is one.
+    let reference_at = move |event: &web_sys::MouseEvent| -> Option<FileRef> {
+        let element = container.get_untracked()?;
+        let rect = element.get_bounding_client_rect();
+        let (cell_width, line) = cell.get_untracked();
+        let x = f64::from(event.client_x()) - rect.left() - 8.0;
+        let y = f64::from(event.client_y()) - rect.top();
+        if x < 0.0 || y < 0.0 || cell_width <= 0.0 || line <= 0.0 {
+            return None;
+        }
+        let (row, col) = (
+            (y / line).floor() as usize,
+            (x / cell_width).floor() as usize,
+        );
+        let text = terms.with_screen(id, |screen| {
+            let state = screen.parser.screen();
+            let (_, cols) = state.size();
+            state.rows(0, cols.get()).nth(row)
+        })?;
+        file_ref_at(&text, col)
+    };
+    // Open the file a line of output mentions, at the place it names.
+    let open_reference = move |reference: FileRef| {
+        spawn(async move {
+            let absolute = reference.path.starts_with(['/', '\\'])
+                || reference.path.as_bytes().get(1) == Some(&b':');
+            let path = if absolute {
+                Some(reference.path.clone())
+            } else {
+                app.workspace.with_untracked(|workspace| {
+                    workspace.as_ref().map(|workspace| {
+                        quark_ui_kit::util::join_path(
+                            &workspace.root,
+                            reference.path.trim_start_matches("./"),
+                        )
+                    })
+                })
+            };
+            let Some(path) = path else { return };
+            // A file, not a folder.
+            if api::fs_stat(&path).await.is_err() || api::fs_read_dir(&path).await.is_ok() {
+                return app.info(format!("{} is not a file in this folder.", reference.path));
+            }
+            let at = reference.line.map(|line| {
+                quark_protocol::Range::point(quark_protocol::Pos::new(
+                    line - 1,
+                    reference.col.unwrap_or(1).saturating_sub(1),
+                ))
+            });
+            app.open_file(path, at);
+        });
+    };
     let paste = move |text: String| {
         let bracketed = terms.with_screen(id, |screen| screen.parser.screen().bracketed_paste());
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
@@ -725,7 +889,13 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                 let (size, line) = font.get();
                 format!("font-size:{size}px;line-height:{line}px")
             }
-            on:click=move |_| {
+            on:click=move |event| {
+                // With Ctrl (Command on a Mac), a click on a file's name
+                // in the output opens that file.
+                let jump = if quark_ui_kit::util::is_mac() { event.meta_key() } else { event.ctrl_key() };
+                if jump && let Some(reference) = reference_at(&event) {
+                    return open_reference(reference);
+                }
                 // Clicking focuses the terminal unless text is being selected.
                 let selecting = window().get_selection().ok().flatten().is_some_and(|selection| !selection.is_collapsed());
                 if interactive && !selecting
@@ -750,9 +920,23 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                 });
             }
             on:contextmenu=move |event| {
-                let mut items = vec![
+                let mut items = Vec::new();
+                // The file named under the pointer, if any.
+                if let Some(reference) = reference_at(&event) {
+                    let label = match reference.line {
+                        Some(line) => format!("Open {}, line {line}", quark_ui_kit::util::file_name(&reference.path)),
+                        None => format!("Open {}", quark_ui_kit::util::file_name(&reference.path)),
+                    };
+                    items.push(
+                        MenuItem::action(label, move || open_reference(reference.clone()))
+                            .icon("open_in_new")
+                            .keys(Some(if quark_ui_kit::util::is_mac() { "\u{2318}+Click".into() } else { "Ctrl+Click".into() })),
+                    );
+                    items.push(MenuItem::Separator);
+                }
+                items.push(
                     MenuItem::action("Copy", copy_selection).icon("content_copy").keys(Some("Ctrl+Shift+C".into())),
-                ];
+                );
                 if interactive {
                     items.push(
                         MenuItem::action("Paste", move || {
@@ -1055,6 +1239,80 @@ pub fn RunLogPanel() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_references_in_output_are_recognised() {
+        let found = |line: &str, needle: &str| {
+            let at = line
+                .find(needle)
+                .map(|byte| line[..byte].chars().count())
+                .unwrap();
+            file_ref_at(line, at)
+        };
+        let reference = |path: &str, line: Option<u32>, col: Option<u32>| {
+            Some(FileRef {
+                path: path.to_owned(),
+                line,
+                col,
+            })
+        };
+        // Rust and most compilers.
+        assert_eq!(
+            found("  --> src/main.rs:41:9", "main"),
+            reference("src/main.rs", Some(41), Some(9))
+        );
+        // pytest and grep.
+        assert_eq!(
+            found("tests/test_x.py:12: AssertionError", "test_x"),
+            reference("tests/test_x.py", Some(12), None)
+        );
+        // Python tracebacks: anywhere in the phrase.
+        let traceback = "  File \"/home/ada/plot.py\", line 12, in main";
+        assert_eq!(
+            found(traceback, "plot"),
+            reference("/home/ada/plot.py", Some(12), None)
+        );
+        assert_eq!(
+            found(traceback, "line 12"),
+            reference("/home/ada/plot.py", Some(12), None)
+        );
+        assert_eq!(found(traceback, "in main"), None);
+        // Node: in brackets.
+        assert_eq!(
+            found("    at greet (/srv/app/web/app.js:3:10)", "app.js"),
+            reference("/srv/app/web/app.js", Some(3), Some(10))
+        );
+        // TypeScript.
+        assert_eq!(
+            found("web/app.ts(12,5): error TS2322: no", "app.ts"),
+            reference("web/app.ts", Some(12), Some(5))
+        );
+        // Windows paths keep their drive.
+        assert_eq!(
+            found("C:\\work\\app\\main.rs:7:1: warning", "main"),
+            reference("C:\\work\\app\\main.rs", Some(7), Some(1))
+        );
+        // A bare path, and the sides of a diff.
+        assert_eq!(
+            found("modified:   README.md", "README"),
+            reference("README.md", None, None)
+        );
+        assert_eq!(
+            found("+++ b/src/lib.rs", "lib"),
+            reference("src/lib.rs", None, None)
+        );
+        assert_eq!(
+            found("Compiling ./target/debug", "target"),
+            reference("./target/debug", None, None)
+        );
+        // Words, versions, addresses and times are not files.
+        assert_eq!(found("Finished in 0.42s", "0.42s"), None);
+        assert_eq!(found("hadron v0.3.0 built", "v0.3.0"), None);
+        assert_eq!(found("see https://example.com/a.html", "example"), None);
+        assert_eq!(found("running 1 test", "test"), None);
+        assert_eq!(found("at 12:30:01 it stopped", "12:30"), None);
+        assert_eq!(file_ref_at("short", 40), None);
+    }
 
     fn html(input: &[u8]) -> String {
         let (rows, cols) = size(3, 20);

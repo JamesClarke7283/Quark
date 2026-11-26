@@ -72,6 +72,7 @@ pub async fn open(app: App, path: String, quiet: bool) {
     app.active_tab.set(None);
     app.cursor.set(None);
     app.diagnostics.set(Diagnostics::default());
+    app.servers.set(Vec::new());
     app.breakpoints.set(Default::default());
     app.selected_run.set(None);
     app.selected_build.set(None);
@@ -100,10 +101,18 @@ pub async fn open(app: App, path: String, quiet: bool) {
         app.recent.set(recent);
     }
     if let Ok(reports) = api::lang_diagnostics().await {
-        app.diagnostics.update(|store| store.replace_all(reports));
+        app.diagnostics.update(|store| store.seed(reports));
     }
+    // Like the problems above: a server that has reported its state while
+    // this list was on its way has said something newer.
     if let Ok(servers) = api::lang_servers().await {
-        app.servers.set(servers);
+        app.servers.update(|known| {
+            for server in servers {
+                if !known.iter().any(|heard| heard.id == server.id) {
+                    known.push(server);
+                }
+            }
+        });
     }
 }
 

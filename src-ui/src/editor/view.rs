@@ -15,7 +15,10 @@ use std::fmt::Write as _;
 use leptos::{html, prelude::*};
 use quark_editor::{Command, Granularity};
 use quark_protocol::{
-    Pos, Range, Severity, debug::SourceBreakpoint, git::LineChangeKind, lang::Diagnostic,
+    Pos, Range, Severity,
+    debug::SourceBreakpoint,
+    git::LineChangeKind,
+    lang::{Diagnostic, DiagnosticTag},
 };
 use quark_ui_kit::{
     prelude::*,
@@ -730,13 +733,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         app.servers.with(|servers| {
             servers
                 .iter()
-                .map(|server| {
-                    (
-                        server.id.clone(),
-                        server.state,
-                        server.progress.is_some(),
-                    )
-                })
+                .map(|server| (server.id.clone(), server.state, server.progress.is_some()))
                 .collect::<Vec<_>>()
         })
     });
@@ -1313,6 +1310,40 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 } else {
                     diagnostic.range
                 };
+                // Code that is not needed is drawn faded, code that is
+                // deprecated struck through; a mere hint about either
+                // needs no underline as well.
+                let unnecessary = diagnostic.tags.contains(&DiagnosticTag::Unnecessary);
+                let deprecated = diagnostic.tags.contains(&DiagnosticTag::Deprecated);
+                if unnecessary {
+                    render::range_boxes(
+                        "ed-fade", "", range, false, first, last, &m, &handle, &mut out,
+                    );
+                }
+                if deprecated {
+                    let mut boxes = String::new();
+                    render::range_boxes(
+                        "ed-strike",
+                        "",
+                        range,
+                        false,
+                        first,
+                        last,
+                        &m,
+                        &handle,
+                        &mut boxes,
+                    );
+                    out.push_str(&boxes.replace(
+                        "height:",
+                        &format!(
+                            "margin-top:{:.1}px;max-height:1px;height:",
+                            (m.line / 2.0).round()
+                        ),
+                    ));
+                }
+                if (unnecessary || deprecated) && diagnostic.severity == Severity::Hint {
+                    continue;
+                }
                 let mut boxes = String::new();
                 render::range_boxes(
                     "ed-squiggle",
@@ -2031,12 +2062,7 @@ pub fn edit_breakpoint(app: App, path: &str, line: u32, log: bool) {
             }
             let path = path.clone();
             app.breakpoints.update(|all| {
-                all.insert(path.clone(), list.clone());
-            });
-            spawn(async move {
-                if let Err(error) = api::debug_set_breakpoints(&path, &list).await {
-                    app.error("Could not set the breakpoint", &error);
-                }
+                all.insert(path, list);
             });
         },
     );
@@ -2060,16 +2086,12 @@ pub fn toggle_breakpoint(app: App, path: &str, line: u32) {
         }
     }
     let path = path.to_owned();
+    // The debugger is told by the store's own watcher (`Debugger::provide`).
     app.breakpoints.update(|all| {
         if list.is_empty() {
             all.remove(&path);
         } else {
-            all.insert(path.clone(), list.clone());
-        }
-    });
-    spawn(async move {
-        if let Err(error) = api::debug_set_breakpoints(&path, &list).await {
-            log::debug!("debug_set_breakpoints: {error}");
+            all.insert(path, list);
         }
     });
 }

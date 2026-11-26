@@ -25,11 +25,14 @@ not an editor component, not a single npm package.
 
 - **A code editor written from scratch in Rust**: multiple cursors, find and
   replace with regular expressions, bracket matching, auto-indent, comment
-  toggling, snippets, undo history, syntax highlighting for some twenty
-  languages.
-- **Language intelligence** for all three languages: diagnostics as you type,
-  completion, hover documentation, signature help, go to definition, find
-  references, rename, formatting, code actions, an outline, and symbol search.
+  toggling, snippets, undo history, a minimap, indentation guides, syntax
+  highlighting for some twenty languages.
+- **Language intelligence** for all three languages: diagnostics as you type
+  (unused code is drawn faded), completion, hover documentation, signature
+  help, inlay hints, go to definition, type definition and implementations,
+  find references, rename (across files, moving files where needed),
+  formatting in your project's own style, code actions, an outline, and
+  symbol search.
 - **Run and build buttons that work out what to do.** Quark detects Cargo
   packages, Python scripts and projects, and `package.json` scripts, puts a
   **Run** marker next to every `main` function and test, and lets you describe
@@ -40,9 +43,11 @@ not an editor component, not a single npm package.
   `node --test`, Vitest and Jest.
 - **Source control** like you know it: stage, unstage, discard, commit, amend,
   branches, fetch, pull, push, stash, history, and a diff view. Changed lines
-  are marked in the editor's gutter.
+  are marked in the editor's gutter, and Quark can show who last changed the
+  line you are on.
 - **Integrated terminals**, a run log, a Problems panel and project-wide
-  search and replace.
+  search and replace. Ctrl-click a file name in any output —
+  `src/main.rs:41:9`, a Python traceback — and Quark opens it there.
 - **Markdown preview** (side by side or alone) and an **image viewer**.
 - **An AI assistant** with its own harness: add as many OpenAI-compatible and
   Ollama servers as you like, pick from a catalogue of some three hundred
@@ -65,7 +70,7 @@ not an editor component, not a single npm package.
 | ------------------------ | ------------------------------------------------- | ------------------- | ------------------------------------ | --------------------- |
 | Rust                     | [rust-analyzer]                                   | rustfmt (through rust-analyzer) | Cargo                    | gdb, lldb-dap, CodeLLDB |
 | Python                   | Built in ([Ruff]'s parser, linter and type model); optionally ty, basedpyright, Pyright or python-lsp-server | Built in (Ruff's formatter) | The interpreter of your virtual environment, uv, pytest, unittest | debugpy |
-| JavaScript and TypeScript | Built in ([oxc]'s parser and semantic analysis); optionally typescript-language-server, vtsls or tsgo | Built in ([Biome]'s formatter) | Node.js and Bun, `package.json` scripts, Vitest, Jest | Built in (the runtimes' inspector protocol) |
+| JavaScript and TypeScript | Built in ([oxc]'s parser and semantic analysis); optionally typescript-language-server, vtsls or tsgo | Built in ([Biome]'s formatter, following `.editorconfig`, Prettier or Biome settings) | Node.js and Bun, `package.json` scripts, Vitest, Jest | Built in (the runtimes' inspector protocol) |
 | JSON, TOML               | Built in                                          | Built in            |                                      |                       |
 
 Wherever a Rust library does the job, Quark uses it in-process instead of
@@ -124,7 +129,7 @@ on first use. Node.js and npm are not needed.
 cargo tauri dev                        # run with live reload
 cargo tauri build                      # build installers for this system
 trunk serve --features demo            # the interface alone, in a browser, with a mock backend
-cargo test --workspace --exclude quark-ui
+cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
@@ -203,9 +208,16 @@ The rules of the project — above all, no JavaScript in the interface — are i
 ## What has been tested
 
 Quark is developed on Linux, and that is where it has been exercised: the
-backend crates have about a thousand tests, among them end-to-end tests against the
-real rust-analyzer, gdb, Node.js and debugpy, and the application has been run
-on Linux.
+crates have more than a thousand tests, among them end-to-end tests against
+the real rust-analyzer, gdb, Node.js and debugpy. The application itself has
+been driven on Linux through WebDriver, with real input against the real
+backend: editing with rust-analyzer, building and running, the test explorer,
+a debugging session with gdb, committing, the terminal, the assistant against
+an OpenAI-compatible server, and the browser pane.
+
+The code that exists only for Windows is type-checked and linted on every
+change (for the crates that need no C toolchain to check), but it has not
+been run.
 
 **Windows and macOS** builds are produced and tested by CI, but have not been
 used day to day. **Android and iOS** builds are attempted on release, best

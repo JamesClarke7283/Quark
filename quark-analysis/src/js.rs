@@ -12,15 +12,20 @@
 use std::collections::BTreeSet;
 
 use oxc_allocator::Allocator;
+use oxc_ast::{
+    AstKind,
+    ast::{BindingPattern, Statement},
+};
 use oxc_diagnostics::{OxcDiagnostic, Severity as OxcSeverity};
 use oxc_parser::Parser;
-use oxc_semantic::SemanticBuilder;
+use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::SourceType;
+use oxc_syntax::symbol::SymbolFlags;
 use quark_protocol::{
     Language, Location, Pos, Range, Severity,
     lang::{
-        CompletionItem, CompletionList, Diagnostic, DocSymbol, Hover, RunnableKind, RunnableSite,
-        SymbolKind,
+        CompletionItem, CompletionList, Diagnostic, DiagnosticTag, DocSymbol, Hover, RunnableKind,
+        RunnableSite, SymbolKind,
     },
     text::LineIndex,
 };
@@ -178,6 +183,8 @@ pub(crate) fn diagnostics(source: &Source<'_>) -> Vec<Diagnostic> {
     if out.is_empty() {
         let checked = SemanticBuilder::new()
             .with_check_syntax_error(true)
+            // The nodes are needed to tell how a name was declared.
+            .with_build_nodes(true)
             .build(&parsed.program);
         out.extend(
             checked
@@ -185,9 +192,145 @@ pub(crate) fn diagnostics(source: &Source<'_>) -> Vec<Diagnostic> {
                 .iter()
                 .map(|error| convert(error, source.text, &index)),
         );
+        // What is declared and never used is worth a hint, in code that
+        // is otherwise sound.
+        if out.is_empty() {
+            let module = parsed.program.body.iter().any(|statement| {
+                matches!(
+                    statement,
+                    Statement::ImportDeclaration(_)
+                        | Statement::ExportDeclaration(_)
+                        | Statement::ExportNamedDeclaration(_)
+                        | Statement::ExportFromDeclaration(_)
+                        | Statement::ExportDefaultDeclaration(_)
+                        | Statement::ExportAllDeclaration(_)
+                )
+            });
+            out.extend(unused(&checked.semantic, source, &index, module));
+        }
     }
     out.sort_by_key(|diagnostic| diagnostic.range.start);
     out.dedup_by(|a, b| a.range == b.range && a.message == b.message);
+    out
+}
+
+/// Hints for what is declared and never used: variables, functions,
+/// classes, types and imports.
+///
+/// Deliberately conservative, so that a hint is worth reading: nothing
+/// that is exported, nothing whose name starts with an underscore, no
+/// parameters (an unused one is often part of a signature someone else
+/// decides), no top-level names of a script without imports or exports
+/// (other scripts may use them), and no names taken out of an object
+/// beside a `...rest` (that is how properties are left out).
+fn unused(
+    semantic: &Semantic<'_>,
+    source: &Source<'_>,
+    index: &LineIndex,
+    module: bool,
+) -> Vec<Diagnostic> {
+    if semantic.source_type().is_typescript_definition() {
+        return Vec::new();
+    }
+    let jsx = matches!(source.language, Language::Jsx | Language::Tsx)
+        || source
+            .path
+            .extension()
+            .is_some_and(|extension| extension == "js");
+    let (scoping, nodes) = (semantic.scoping(), semantic.nodes());
+    let root = scoping.root_scope_id();
+    let mut out = Vec::new();
+    for symbol in scoping.symbol_ids() {
+        let flags = scoping.symbol_flags(symbol);
+        let name = scoping.symbol_name(symbol);
+        if name.starts_with('_')
+            // The classic JSX transform uses `React` without naming it.
+            || (jsx && name == "React")
+            || flags.intersects(
+                SymbolFlags::CatchVariable
+                    | SymbolFlags::EnumMember
+                    | SymbolFlags::TypeParameter
+                    | SymbolFlags::Ambient
+                    | SymbolFlags::NamespaceModule
+                    | SymbolFlags::ValueModule
+                    | SymbolFlags::FunctionExpression,
+            )
+            || (!module && scoping.symbol_scope_id(symbol) == root)
+        {
+            continue;
+        }
+        let declaration = scoping.symbol_declaration(symbol);
+        let imported = match nodes.kind(declaration) {
+            AstKind::FormalParameter(_) | AstKind::CatchParameter(_) => continue,
+            AstKind::VariableDeclarator(declarator) if matches!(&declarator.id, BindingPattern::ObjectPattern(pattern) if pattern.rest.is_some()) =>
+            {
+                continue;
+            }
+            AstKind::ImportSpecifier(_)
+            | AstKind::ImportDefaultSpecifier(_)
+            | AstKind::ImportNamespaceSpecifier(_) => true,
+            _ => false,
+        };
+        // What is exported is used by definition: the declaration itself
+        // (`export function f`), or the statement its declarator is in
+        // (`export const a = 1`).
+        if nodes.ancestor_kinds(declaration).take(2).any(|kind| {
+            matches!(
+                kind,
+                AstKind::ExportDeclaration(_)
+                    | AstKind::ExportNamedDeclaration(_)
+                    | AstKind::ExportDefaultDeclaration(_)
+            )
+        }) {
+            continue;
+        }
+        // Names taken out of a parameter are parameters too, and what a
+        // namespace declares is there for those who open it. Looked for
+        // up to the function the declaration is in, not beyond.
+        if nodes
+            .ancestor_kinds(declaration)
+            .take_while(|kind| !matches!(kind, AstKind::FunctionBody(_)))
+            .any(|kind| {
+                matches!(
+                    kind,
+                    AstKind::FormalParameter(_) | AstKind::TSModuleBlock(_)
+                )
+            })
+        {
+            continue;
+        }
+        let mut written = false;
+        let mut used = false;
+        for reference in scoping.get_resolved_references(symbol) {
+            used |= reference.is_read() || reference.is_type();
+            written |= reference.is_write();
+        }
+        if used {
+            continue;
+        }
+        let span = scoping.symbol_span(symbol);
+        let (start, end) = (span.start as usize, span.end as usize);
+        if end > source.text.len() || start > end {
+            continue;
+        }
+        let message = if imported {
+            format!("`{name}` is imported but never used.")
+        } else if written {
+            format!("`{name}` is assigned a value that is never used.")
+        } else {
+            format!("`{name}` is declared but never used.")
+        };
+        out.push(Diagnostic {
+            range: index.range_at(source.text, start..end),
+            severity: Severity::Hint,
+            message,
+            source: "oxc".to_owned(),
+            code: Some("unused".to_owned()),
+            code_href: None,
+            tags: vec![DiagnosticTag::Unnecessary],
+            related: Vec::new(),
+        });
+    }
     out
 }
 
@@ -626,6 +769,61 @@ mod tests {
             diagnostics(&source(
                 "a.tsx",
                 "const el = <div className=\"x\">hi</div>;\n"
+            ))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn what_is_never_used_gets_a_hint() {
+        let text = "import { readFile, writeFile } from 'node:fs';\nimport type { Stats } from 'node:fs';\n\nexport function greet(name: string, _unused: number, extra: boolean): string {\n  const unused = 1;\n  let count = 0;\n  count = 2;\n  const { secret, ...rest } = { secret: 1, shown: 2 };\n  function helper() {}\n  type Local = string;\n  try { writeFile } catch (error) {}\n  return `Hello, ${name}` + JSON.stringify(rest);\n}\n";
+        let found = diagnostics(&source("a.ts", text));
+        let hints: Vec<(&str, u32)> = found
+            .iter()
+            .map(|hint| (hint.message.as_str(), hint.range.start.line))
+            .collect();
+        assert_eq!(
+            hints,
+            [
+                ("`readFile` is imported but never used.", 0),
+                ("`Stats` is imported but never used.", 1),
+                ("`unused` is declared but never used.", 4),
+                ("`count` is assigned a value that is never used.", 5),
+                ("`helper` is declared but never used.", 8),
+                ("`Local` is declared but never used.", 9),
+            ],
+            "{found:#?}"
+        );
+        assert!(found.iter().all(|hint| {
+            hint.severity == Severity::Hint && hint.tags == [DiagnosticTag::Unnecessary]
+        }));
+        // The hint is on the name.
+        assert_eq!(found[2].range, Range::on_line(4, 8, 14));
+
+        // A script's top-level names may be used by other scripts.
+        assert!(diagnostics(&source("a.js", "var shared = 1;\nfunction api() {}\n")).is_empty());
+        // In a module they are its own.
+        let own = diagnostics(&source("a.js", "export {};\nconst mine = 1;\n"));
+        assert_eq!(own.len(), 1, "{own:?}");
+        // Types used only as types, classic JSX, and declaration files.
+        assert!(
+            diagnostics(&source(
+                "a.ts",
+                "import type { A } from './a';\ninterface B { a: A }\nexport const b: B = { a: 1 as unknown as A };\n"
+            ))
+            .is_empty()
+        );
+        assert!(
+            diagnostics(&source(
+                "a.jsx",
+                "import React from 'react';\nexport const el = <div />;\n"
+            ))
+            .is_empty()
+        );
+        assert!(
+            diagnostics(&source(
+                "types.d.ts",
+                "declare const x: number;\ninterface Y {}\n"
             ))
             .is_empty()
         );

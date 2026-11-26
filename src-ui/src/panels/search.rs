@@ -243,7 +243,16 @@ pub fn SearchPanel() -> impl IntoView {
                                                         (found.preview_start as usize).min(chars.len()),
                                                         (found.preview_end as usize).min(chars.len()),
                                                     );
-                                                    let before: String = chars[..from].iter().collect();
+                                                    // The panel is narrow: keep the match in view
+                                                    // by showing only the end of a long lead-in.
+                                                    const LEAD: usize = 18;
+                                                    let before: String = if from > LEAD + 6 {
+                                                        std::iter::once('\u{2026}')
+                                                            .chain(chars[from - LEAD..from].iter().copied())
+                                                            .collect()
+                                                    } else {
+                                                        chars[..from].iter().collect()
+                                                    };
                                                     let hit: String = chars[from..to.max(from)].iter().collect();
                                                     let after: String = chars[to.max(from)..].iter().collect();
                                                     let range = Range::new(

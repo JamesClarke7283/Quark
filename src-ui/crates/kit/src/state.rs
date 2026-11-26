@@ -8,7 +8,7 @@
 //! detailed state (text buffers, terminal screens, chat transcripts) and
 //! plug into the shared one through commands and hooks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leptos::prelude::*;
 use quark_protocol::{
@@ -128,11 +128,20 @@ pub struct CursorInfo {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Diagnostics {
     files: BTreeMap<String, Vec<FileDiagnostics>>,
+    /// The files and producers heard from since the store was last
+    /// emptied, whether they had anything to report or not.
+    heard: BTreeSet<(String, String)>,
 }
 
 impl Diagnostics {
     /// Replace what one producer says about one file.
     pub fn update(&mut self, report: FileDiagnostics) {
+        self.heard
+            .insert((report.path.clone(), report.producer.clone()));
+        self.place(report);
+    }
+
+    fn place(&mut self, report: FileDiagnostics) {
         let path = report.path.clone();
         let entry = self.files.entry(path.clone()).or_default();
         entry.retain(|existing| existing.producer != report.producer);
@@ -144,15 +153,22 @@ impl Diagnostics {
         }
     }
 
-    pub fn replace_all(&mut self, reports: Vec<FileDiagnostics>) {
-        self.files.clear();
+    /// Take in a list of everything the backend knew when it was asked.
+    /// The answer travelled for a moment, and reports may have arrived
+    /// meanwhile: what a producer has said about a file since the store was
+    /// emptied is newer than the list and stays.
+    pub fn seed(&mut self, reports: Vec<FileDiagnostics>) {
         for report in reports {
-            self.update(report);
+            let key = (report.path.clone(), report.producer.clone());
+            if !self.heard.contains(&key) {
+                self.place(report);
+            }
         }
     }
 
     pub fn clear(&mut self) {
         self.files.clear();
+        self.heard.clear();
     }
 
     /// Whether anything is reported for `path`.
@@ -1157,6 +1173,74 @@ mod tests {
         assert_eq!(store.counts_of("/w/a.rs"), (0, 1));
         store.update(report("/w/a.rs", "native", Vec::new()));
         assert_eq!(store.files().len(), 1);
+    }
+
+    #[test]
+    fn a_late_list_does_not_undo_what_was_reported_since() {
+        let mut store = Diagnostics::default();
+        // While the list of everything was on its way, one file was
+        // analysed and another was found to be clean.
+        store.update(report(
+            "/w/app.ts",
+            "native",
+            vec![diagnostic(3, Severity::Warning, "unused")],
+        ));
+        store.update(report("/w/fixed.py", "native", Vec::new()));
+        // The list still has the old state of both, and a file nobody has
+        // reported on since.
+        store.seed(vec![
+            report("/w/app.ts", "native", Vec::new()),
+            report(
+                "/w/fixed.py",
+                "native",
+                vec![diagnostic(1, Severity::Error, "gone by now")],
+            ),
+            report(
+                "/w/old.rs",
+                "rust-analyzer",
+                vec![diagnostic(7, Severity::Error, "mismatched types")],
+            ),
+        ]);
+        assert_eq!(store.of("/w/app.ts").len(), 1);
+        assert!(store.of("/w/fixed.py").is_empty());
+        assert_eq!(store.of("/w/old.rs").len(), 1);
+        // Emptied, the store takes a list as it comes.
+        store.clear();
+        store.seed(vec![report("/w/app.ts", "native", Vec::new())]);
+        assert!(store.of("/w/app.ts").is_empty());
+    }
+
+    #[test]
+    fn problems_move_with_the_text_they_are_about() {
+        let mut store = Diagnostics::default();
+        store.update(report(
+            "/w/a.rs",
+            "rust-analyzer",
+            vec![
+                diagnostic(2, Severity::Error, "first"),
+                diagnostic(5, Severity::Warning, "second"),
+            ],
+        ));
+        // A line goes in above both, then the first one's line is deleted.
+        store.shift("/w/a.rs", Range::point(Pos::new(0, 0)), "// new\n");
+        let lines: Vec<u32> = store
+            .of("/w/a.rs")
+            .iter()
+            .map(|found| found.range.start.line)
+            .collect();
+        assert_eq!(lines, [3, 6]);
+        store.shift("/w/a.rs", Range::new(Pos::new(3, 0), Pos::new(4, 0)), "");
+        let left = store.of("/w/a.rs");
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            (left[0].message.as_str(), left[0].range.start.line),
+            ("second", 5)
+        );
+        // Other files are not touched; a file left without problems is
+        // forgotten.
+        store.shift("/w/b.rs", Range::point(Pos::new(0, 0)), "x\n");
+        store.shift("/w/a.rs", Range::new(Pos::new(0, 0), Pos::new(9, 0)), "");
+        assert!(!store.has("/w/a.rs"));
     }
 
     #[test]

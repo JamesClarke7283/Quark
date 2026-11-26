@@ -5,14 +5,14 @@
 //! variables, watches, breakpoints), the Debug console and the commands
 //! that drive a session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use leptos::prelude::*;
 use quark_protocol::{
     Pos, Range,
     debug::{
         DebugEvent, DebugEventEnvelope, DebugSessionId, DebugThread, OutputCategory, Scope,
-        SessionState, StackFrame, Variable,
+        SessionState, SourceBreakpoint, StackFrame, Variable,
     },
     events,
     settings::PanelId,
@@ -121,6 +121,37 @@ impl Debugger {
                 DebugEvent::Running { .. } | DebugEvent::Ended => debugger.clear_stop(),
                 DebugEvent::Breakpoints { .. } => {}
             }
+        });
+        // Whatever changes the breakpoints — a click in the gutter, the
+        // folder's last session coming back, lines moving under them — the
+        // debugger hears about the files that differ from what it was last
+        // told. This is the only place that tells it.
+        let told = StoredValue::new(BTreeMap::<String, Vec<SourceBreakpoint>>::new());
+        Effect::new(move |_| {
+            let now = app.breakpoints.get();
+            let before = told.get_value();
+            let mut changed: Vec<(String, Vec<SourceBreakpoint>)> = now
+                .iter()
+                .filter(|(path, list)| before.get(*path) != Some(*list))
+                .map(|(path, list)| (path.clone(), list.clone()))
+                .collect();
+            changed.extend(
+                before
+                    .keys()
+                    .filter(|path| !now.contains_key(*path))
+                    .map(|path| (path.clone(), Vec::new())),
+            );
+            told.set_value(now);
+            if changed.is_empty() {
+                return;
+            }
+            spawn(async move {
+                for (path, list) in changed {
+                    if let Err(error) = api::debug_set_breakpoints(&path, &list).await {
+                        app.error("Could not set the breakpoints", &error);
+                    }
+                }
+            });
         });
         app.register_all(commands(app, debugger));
         debugger
@@ -451,17 +482,7 @@ fn commands(app: App, debugger: Debugger) -> Vec<Command> {
             "debug.removeAllBreakpoints",
             "Debug",
             "Remove all breakpoints",
-            move || {
-                let paths: Vec<String> = app
-                    .breakpoints
-                    .with_untracked(|all| all.keys().cloned().collect());
-                app.breakpoints.set(Default::default());
-                spawn(async move {
-                    for path in paths {
-                        _ = api::debug_set_breakpoints(&path, &[]).await;
-                    }
-                });
-            },
+            move || app.breakpoints.set(Default::default()),
         )
         .icon("delete_sweep"),
     ]

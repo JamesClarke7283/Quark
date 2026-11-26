@@ -67,7 +67,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, x86_64-pc-windows-gnu
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -90,6 +90,15 @@ jobs:
         run: |
           cargo clippy -p quark-ui -p quark-ui-kit --target wasm32-unknown-unknown -- -D warnings
           cargo clippy -p quark-ui -p quark-ui-kit --target wasm32-unknown-unknown --features demo -- -D warnings
+
+      # The code that only exists on Windows, in the crates that need no C
+      # toolchain to be checked: it gets the same scrutiny as the rest
+      # without waiting for the Windows build.
+      - name: Clippy for the Windows-only code
+        run: >
+          cargo clippy --target x86_64-pc-windows-gnu
+          -p quark-proc -p quark-term -p quark-core -p quark-run -p quark-git -p quark-debug -p quark-lang
+          -- -D warnings
 
   build:
     name: Build and test on ${{ matrix.name }}
@@ -159,4 +168,4 @@ jobs:
       # pass there; then `required` becomes true for those systems too.
       - name: Test
         continue-on-error: ${{ !matrix.required }}
-        run: cargo test --workspace --exclude quark-ui
+        run: cargo test --workspace

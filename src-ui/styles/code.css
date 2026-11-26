@@ -304,8 +304,17 @@
     mask: none;
     background: repeating-linear-gradient(to right, var(--color-outline) 0 2px, transparent 2px 5px);
   }
-  .ed-unused {
-    opacity: 0.55;
+  .ed-fade {
+    /* Code that is not needed: a veil of the editor's own colour over it. */
+    position: absolute;
+    background: color-mix(in oklab, var(--color-editor) 52%, transparent);
+    pointer-events: none;
+  }
+  .ed-strike {
+    /* Code that is deprecated: a line through it. */
+    position: absolute;
+    background: var(--color-on-surface-variant);
+    pointer-events: none;
   }
   .ed-inlay {
     /* A hint from the language tools: a box a whole number of cells wide

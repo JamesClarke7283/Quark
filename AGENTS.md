@@ -147,17 +147,65 @@ lives in its crate — `src-tauri` only forwards, `src-ui` only presents.
   `Assistant`. Signals created inside a component die with it.
 - **The browser pane is a native webview on top of the interface.** Anything
   of the interface that floats (menus, dialogs, the settings) is hidden behind
-  it, so the browser panel hides the pane while such a surface is open.
+  it, so the browser panel hides the pane while such a surface is open. It is
+  created when the first address is entered. On Linux, GTK would stack a
+  second webview below the first, so `src-tauri/src/browser.rs` moves the
+  pane into a `GtkOverlay` and places it with margins; elsewhere Tauri's own
+  bounds do the job.
 - **Icons** are ligatures of the bundled subset font: a name that is not in
   `src-ui/assets/icons.txt` renders as text.
+- **Timers belong to the scope that sets them.** Leptos's `set_timeout` and
+  `request_animation_frame` are cancelled when the reactive scope they were
+  called in is cleaned up — and an effect's scope is cleaned up every time
+  the effect runs again. A callback that has to happen regardless (dismiss a
+  toast, scroll after a layout, finish what an effect started) uses
+  `util::later` or `util::next_frame`, which belong to nobody.
+- **Events race with command replies.** The backend emits events from its
+  own threads; they can reach the interface before the reply to the command
+  that caused them, and a reply can describe a state that events have
+  already moved past. So: never drop an event because its id is not known
+  yet (see `Tests::receive`), and never overwrite what events have said with
+  a list that was requested earlier (see `Diagnostics::seed`).
+- **The four document commands are synchronous** (`lang_did_open`,
+  `lang_did_change`, `lang_did_save`, `lang_did_close`), so that edits are
+  applied in the order they were made and a question asked after an edit is
+  answered about the edited text. Keep them free of anything that waits.
+- **Commands that act on a view** are registered with
+  `App::register_scoped`, which removes them when the view goes: a command
+  must never outlive what its closure captured.
+- **Columns in the editor** are not just characters: tabs, wide characters
+  and inlay hints all take cells. Anything that turns a document position
+  into a place on screen, or back, goes through `Doc::column`,
+  `Doc::col_at` and the `Grid` trait — never through the line's text alone.
+
+## Trying it for real
+
+`trunk serve --features demo` shows the interface with a mock backend, which
+is right for looking at it and wrong for trusting it: the mock answers at
+once and in order, so it hides exactly the mistakes the real backend
+exposes. Before calling a change to the interface done, drive the real
+application.
+
+On Linux this needs no desktop: start `broadwayd :7` (GTK's Broadway
+backend), show it in a headless browser so that it has a screen, and start
+`WebKitWebDriver` with `GDK_BACKEND=broadway`, `BROADWAY_DISPLAY=:7` and
+`TAURI_WEBVIEW_AUTOMATION=true`. A WebDriver session whose capabilities name
+the debug binary (`webkitgtk:browserOptions.binary`) then gives real key
+presses, pointer input, access to the DOM and screenshots of the running
+application, with its real backend. Point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
+and `XDG_CACHE_HOME` at scratch directories so that your own settings are
+not touched. Whatever drives the session stays outside the repository: no
+JavaScript is checked in, test tooling included.
 
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request: formatting,
-Clippy with warnings as errors, the tests, a build of the interface and of the
-application on Linux, Windows and macOS, and the checks behind the first rule
-of this file (no JavaScript sources, no `package.json`, no `snippets/` in the
-built interface). `.github/workflows/release.yml` builds the installers when a
+Clippy with warnings as errors (for the host, for the interface as
+WebAssembly, and for the Windows-only code of the crates that need no C
+toolchain to check), the tests — the interface's own run natively with the
+rest — a build of the interface and of the application on Linux, Windows and
+macOS, and the checks behind the first rule of this file (no JavaScript
+sources, no `package.json`, no `snippets/` in the built interface). `.github/workflows/release.yml` builds the installers when a
 `v*` tag is pushed; Android and iOS are attempted there and may fail without
 failing the release.
 
@@ -167,7 +215,7 @@ failing the release.
 cargo tauri dev                      # run the app with live reload
 cargo tauri build                    # build installers for the host platform
 trunk serve --features demo          # UI only, in a browser, with a mock backend
-cargo test --workspace --exclude quark-ui
+cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo xtask icons                    # refresh the Material Symbols subset
 cargo xtask theme                    # refresh src-ui/styles/tokens.css

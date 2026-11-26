@@ -25,7 +25,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
-    time::Duration,
 };
 
 /// The environment children are started with, computed once.
@@ -445,7 +444,7 @@ fn login_shell_path() -> Option<OsString> {
         let _ = stdout.read_to_string(&mut out);
         let _ = tx.send(out);
     });
-    let out = match rx.recv_timeout(Duration::from_secs(3)) {
+    let out = match rx.recv_timeout(std::time::Duration::from_secs(3)) {
         Ok(out) => out,
         Err(_) => {
             let _ = child.kill();

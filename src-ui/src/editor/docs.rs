@@ -349,6 +349,36 @@ impl Docs {
         if let Some(tab) = tab {
             app.set_dirty(tab, dirty);
         }
+        // Breakpoints stay on their lines as lines come and go above them.
+        let moved = app.breakpoints.with_untracked(|all| {
+            let list = all.get(&path)?;
+            let mut lines: Vec<u32> = list.iter().map(|breakpoint| breakpoint.line).collect();
+            for change in &changes {
+                for line in &mut lines {
+                    if let Some(now) =
+                        quark_protocol::Range::point(quark_protocol::Pos::new(*line, 0))
+                            .after_edit(change.range, &change.text)
+                    {
+                        *line = now.start.line;
+                    }
+                }
+            }
+            list.iter()
+                .zip(&lines)
+                .any(|(breakpoint, line)| breakpoint.line != *line)
+                .then_some(lines)
+        });
+        if let Some(lines) = moved {
+            app.breakpoints.update(|all| {
+                if let Some(list) = all.get_mut(&path) {
+                    for (breakpoint, line) in list.iter_mut().zip(lines) {
+                        breakpoint.line = line;
+                    }
+                    list.sort_by_key(|breakpoint| breakpoint.line);
+                    list.dedup_by_key(|breakpoint| breakpoint.line);
+                }
+            });
+        }
         // Problems stay on the text they are about until the tools have
         // looked at the new text.
         if app.diagnostics.with_untracked(|store| store.has(&path)) {

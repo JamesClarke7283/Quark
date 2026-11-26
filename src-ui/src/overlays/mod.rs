@@ -6,7 +6,7 @@
 mod palette;
 mod settings;
 
-use leptos::prelude::*;
+use leptos::{ev, html, prelude::*};
 use quark_ui_kit::{prelude::*, ui::logo::Logo};
 
 #[component]
@@ -34,6 +34,23 @@ pub fn OverlayHost() -> impl IntoView {
 fn About() -> impl IntoView {
     let app = use_app();
     let close = move || app.overlay.set(Overlay::None);
+    let dialog = NodeRef::<html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(element) = dialog.get() {
+            _ = element.focus();
+        }
+    });
+    let escape = window_event_listener(ev::keydown, move |event| {
+        if event.key() == "Escape"
+            && !event.default_prevented()
+            && app.dialog.with_untracked(Option::is_none)
+            && app.menu.with_untracked(Option::is_none)
+        {
+            event.prevent_default();
+            close();
+        }
+    });
+    on_cleanup(move || escape.remove());
     let info = app.info.get_untracked();
     view! {
         <div
@@ -43,13 +60,15 @@ fn About() -> impl IntoView {
                     close();
                 }
             }
-            on:keydown=move |event| {
-                if event.key() == "Escape" {
-                    close();
-                }
-            }
         >
-            <div class="dialog w-[26rem] items-center p-8 text-center" role="dialog" aria-modal="true" aria-label="About Quark">
+            <div
+                node_ref=dialog
+                tabindex="-1"
+                class="dialog w-[26rem] items-center p-8 text-center outline-none"
+                role="dialog"
+                aria-modal="true"
+                aria-label="About Quark"
+            >
                 <span class="grid size-24 place-items-center rounded-3xl bg-primary-container text-on-primary-container">
                     <Logo size=4.0 />
                 </span>

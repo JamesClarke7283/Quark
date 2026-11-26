@@ -58,6 +58,9 @@ pub struct Debugger {
     expanded: RwSignal<HashSet<i64>>,
     watches: RwSignal<Vec<Watch>>,
     next_line: StoredValue<u64>,
+    /// Incremented whenever the stopped state or chosen frame changes so
+    /// answers to earlier requests are dropped.
+    stop_gen: StoredValue<u64>,
     stack_open: RwSignal<bool>,
     variables_open: RwSignal<bool>,
     watch_open: RwSignal<bool>,
@@ -82,6 +85,7 @@ impl Debugger {
             expanded: RwSignal::new(HashSet::new()),
             watches: RwSignal::new(Vec::new()),
             next_line: StoredValue::new(0),
+            stop_gen: StoredValue::new(0),
             stack_open: RwSignal::new(true),
             variables_open: RwSignal::new(true),
             watch_open: RwSignal::new(true),
@@ -125,30 +129,39 @@ impl Debugger {
         // Whatever changes the breakpoints — a click in the gutter, the
         // folder's last session coming back, lines moving under them — the
         // debugger hears about the files that differ from what it was last
-        // told. This is the only place that tells it.
+        // told. Updates are serialised so rapid edits never land out of order.
         let told = StoredValue::new(BTreeMap::<String, Vec<SourceBreakpoint>>::new());
+        let syncing = StoredValue::new(false);
         Effect::new(move |_| {
-            let now = app.breakpoints.get();
-            let before = told.get_value();
-            let mut changed: Vec<(String, Vec<SourceBreakpoint>)> = now
-                .iter()
-                .filter(|(path, list)| before.get(*path) != Some(*list))
-                .map(|(path, list)| (path.clone(), list.clone()))
-                .collect();
-            changed.extend(
-                before
-                    .keys()
-                    .filter(|path| !now.contains_key(*path))
-                    .map(|path| (path.clone(), Vec::new())),
-            );
-            told.set_value(now);
-            if changed.is_empty() {
+            app.breakpoints.track();
+            if syncing.get_value() {
                 return;
             }
+            syncing.set_value(true);
             spawn(async move {
-                for (path, list) in changed {
-                    if let Err(error) = api::debug_set_breakpoints(&path, &list).await {
-                        app.error("Could not set the breakpoints", &error);
+                loop {
+                    let now = app.breakpoints.get_untracked();
+                    let before = told.get_value();
+                    let mut changed: Vec<(String, Vec<SourceBreakpoint>)> = now
+                        .iter()
+                        .filter(|(path, list)| before.get(*path) != Some(*list))
+                        .map(|(path, list)| (path.clone(), list.clone()))
+                        .collect();
+                    changed.extend(
+                        before
+                            .keys()
+                            .filter(|path| !now.contains_key(*path))
+                            .map(|path| (path.clone(), Vec::new())),
+                    );
+                    if changed.is_empty() {
+                        syncing.set_value(false);
+                        return;
+                    }
+                    told.set_value(now);
+                    for (path, list) in changed {
+                        if let Err(error) = api::debug_set_breakpoints(&path, &list).await {
+                            app.error("Could not set the breakpoints", &error);
+                        }
                     }
                 }
             });
@@ -183,7 +196,14 @@ impl Debugger {
         });
     }
 
+    fn bump_stop(self) -> u64 {
+        let next = self.stop_gen.get_value().wrapping_add(1);
+        self.stop_gen.set_value(next);
+        next
+    }
+
     fn clear_stop(self) {
+        self.bump_stop();
         self.frames.set(Vec::new());
         self.threads.set(Vec::new());
         self.scopes.set(Vec::new());
@@ -193,13 +213,20 @@ impl Debugger {
 
     /// The program stopped: read where, and what is in scope there.
     fn refresh(self, app: App, session: DebugSessionId, thread: Option<i64>) {
+        let stop = self.bump_stop();
         spawn(async move {
             let threads = api::debug_threads(session).await.unwrap_or_default();
+            if self.stop_gen.get_value() != stop {
+                return;
+            }
             let thread = thread
                 .or_else(|| threads.first().map(|thread| thread.id))
                 .unwrap_or(1);
             self.threads.set(threads);
             let frames = api::debug_stack(session, thread).await.unwrap_or_default();
+            if self.stop_gen.get_value() != stop {
+                return;
+            }
             // Show the newest frame that has source, as the editor does.
             let top = frames
                 .iter()
@@ -215,6 +242,7 @@ impl Debugger {
     }
 
     fn select_frame(self, app: App, session: DebugSessionId, frame: Option<i64>) {
+        let stop = self.bump_stop();
         self.frame.set(frame);
         let Some(frame) = frame else {
             self.scopes.set(Vec::new());
@@ -222,6 +250,9 @@ impl Debugger {
         };
         spawn(async move {
             let scopes = api::debug_scopes(session, frame).await.unwrap_or_default();
+            if self.stop_gen.get_value() != stop {
+                return;
+            }
             // The first scope (locals) is open from the start.
             if let Some(first) = scopes.first().filter(|scope| !scope.expensive) {
                 self.expanded.update(|expanded| {
@@ -244,10 +275,14 @@ impl Debugger {
     }
 
     fn load(self, session: DebugSessionId, reference: i64) {
+        let stop = self.stop_gen.get_value();
         spawn(async move {
             let variables = api::debug_variables(session, reference)
                 .await
                 .unwrap_or_default();
+            if self.stop_gen.get_value() != stop {
+                return;
+            }
             self.children.update(|children| {
                 children.insert(reference, variables);
             });
@@ -273,6 +308,7 @@ impl Debugger {
     }
 
     fn evaluate_watches(self, _app: App, session: DebugSessionId) {
+        let stop = self.stop_gen.get_value();
         let frame = self.frame.get_untracked();
         let expressions: Vec<String> = self.watches.with_untracked(|watches| {
             watches
@@ -286,6 +322,9 @@ impl Debugger {
                     .await
                     .map(|result| result.result)
                     .map_err(|error| error.message);
+                if self.stop_gen.get_value() != stop {
+                    return;
+                }
                 self.watches.update(|watches| {
                     if let Some(watch) = watches
                         .iter_mut()
@@ -346,9 +385,11 @@ fn start(app: App) {
         app.info("There is nothing to debug here yet. Open a Rust, Python, JavaScript or TypeScript program.");
         return;
     };
-    // The debugger works from what is on disk.
-    app.hooks().save_all.run(());
     spawn(async move {
+        // The debugger works from what is on disk.
+        if !app.save_all().await {
+            return;
+        }
         if let Err(error) = api::debug_start(&spec).await {
             app.error("Could not start debugging", &error);
         }
@@ -779,6 +820,7 @@ pub fn DebugPanel() -> impl IntoView {
                                 let place = frame.path.as_deref().map(|path| format!("{}:{}", file_name(path), frame.line + 1)).unwrap_or_default();
                                 let location = frame.path.clone().map(|path| (path, Range::point(Pos::new(frame.line, frame.col))));
                                 let id = frame.id;
+                                let chosen = frame.clone();
                                 view! {
                                     <button
                                         type="button"
@@ -786,6 +828,11 @@ pub fn DebugPanel() -> impl IntoView {
                                         class=(["bg-secondary-container", "text-on-secondary-container"], is_selected)
                                         class:opacity-60=frame.subtle
                                         on:click=move |_| {
+                                            app.debug.update(|debug| {
+                                                if let Some(stopped) = debug.stopped.as_mut() {
+                                                    stopped.frame = Some(chosen.clone());
+                                                }
+                                            });
                                             if let Some((path, range)) = location.clone() {
                                                 app.open_file(path, Some(range));
                                             }
@@ -820,24 +867,46 @@ pub fn DebugPanel() -> impl IntoView {
                         return view! { <p class="px-3 py-1.5 text-xs text-on-surface-variant">"Click next to a line number, or press F9, to pause the program there."</p> }
                             .into_any();
                     }
+                    let (debugging, statuses) = app.debug.with(|debug| {
+                        (debug.is_active(), debug.breakpoints.clone())
+                    });
                     all.into_iter()
                         .flat_map(|(path, points)| points.into_iter().map(move |point| (path.clone(), point)))
                         .map(|(path, point)| {
                             let shown = relative_path(&root, &path).to_owned();
                             let open_path = path.clone();
                             let line = point.line;
-                            let note = point
-                                .condition
-                                .clone()
-                                .map(|condition| format!("when {condition}"))
-                                .or_else(|| point.log_message.clone().map(|message| format!("logs {message}")))
-                                .unwrap_or_default();
+                            let status = debugging
+                                .then(|| {
+                                    statuses.get(&path).and_then(|list| {
+                                        list.iter().find(|s| s.requested_line == line || s.line == line)
+                                    })
+                                })
+                                .flatten();
+                            let unverified = point.enabled && status.is_some_and(|s| !s.verified);
+                            let reason = status.and_then(|s| s.message.clone()).filter(|m| !m.is_empty());
+                            let note = if unverified {
+                                reason.clone().unwrap_or_else(|| "Unverified".to_owned())
+                            } else {
+                                point
+                                    .condition
+                                    .clone()
+                                    .map(|condition| format!("when {condition}"))
+                                    .or_else(|| point.log_message.clone().map(|message| format!("logs {message}")))
+                                    .unwrap_or_default()
+                            };
+                            let dot_class = if unverified {
+                                "ml-1 size-2.5 flex-none rounded-full bg-transparent ring-2 ring-inset ring-error"
+                            } else {
+                                "ml-1 size-2.5 flex-none rounded-full bg-error"
+                            };
                             view! {
                                 <div
                                     class="group row state cursor-pointer text-xs"
+                                    data-tip=reason
                                     on:click=move |_| app.open_file(open_path.clone(), Some(Range::point(Pos::new(line, 0))))
                                 >
-                                    <span class="ml-1 size-2.5 flex-none rounded-full bg-error" class:opacity-40=!point.enabled></span>
+                                    <span class=dot_class class:opacity-40=!point.enabled></span>
                                     <span class="min-w-0 truncate">{format!("{shown}:{}", line + 1)}</span>
                                     <span class="min-w-0 flex-1 truncate text-on-surface-variant">{note}</span>
                                     <span class="hidden flex-none group-hover:block">
@@ -867,6 +936,9 @@ pub fn DebugConsolePanel() -> impl IntoView {
     let app = use_app();
     let debugger = use_debugger();
     let input = RwSignal::new(String::new());
+    let history = RwSignal::new(Vec::<String>::new());
+    let history_at = RwSignal::new(None::<usize>);
+    let draft = RwSignal::new(String::new());
     let log = NodeRef::<leptos::html::Div>::new();
     // Keep the newest line in view.
     Effect::new(move |_| {
@@ -887,6 +959,51 @@ pub fn DebugConsolePanel() -> impl IntoView {
             "Start debugging to use the console".to_owned()
         }
     });
+    let on_keydown =
+        Callback::new(
+            move |event: web_sys::KeyboardEvent| match event.key().as_str() {
+                "ArrowUp" => {
+                    let len = history.with_untracked(Vec::len);
+                    if len == 0 {
+                        return;
+                    }
+                    event.prevent_default();
+                    let next = match history_at.get_untracked() {
+                        None => {
+                            draft.set(input.get_untracked());
+                            len - 1
+                        }
+                        Some(index) => index.saturating_sub(1),
+                    };
+                    history_at.set(Some(next));
+                    if let Some(entry) =
+                        history.with_untracked(|entries| entries.get(next).cloned())
+                    {
+                        input.set(entry);
+                    }
+                }
+                "ArrowDown" => {
+                    let Some(index) = history_at.get_untracked() else {
+                        return;
+                    };
+                    event.prevent_default();
+                    let len = history.with_untracked(Vec::len);
+                    if index + 1 < len {
+                        let next = index + 1;
+                        history_at.set(Some(next));
+                        if let Some(entry) =
+                            history.with_untracked(|entries| entries.get(next).cloned())
+                        {
+                            input.set(entry);
+                        }
+                    } else {
+                        history_at.set(None);
+                        input.set(draft.get_untracked());
+                    }
+                }
+                _ => {}
+            },
+        );
     view! {
         <div class="flex min-h-0 flex-1 flex-col">
             <div node_ref=log class="selectable min-h-0 flex-1 overflow-y-auto px-3 py-1 font-mono text-xs leading-relaxed">
@@ -919,22 +1036,32 @@ pub fn DebugConsolePanel() -> impl IntoView {
             </div>
             <div class="flex flex-none items-center gap-2 px-2 pb-2">
                 <div class="min-w-0 flex-1">
-                    {move || {
-                        view! {
-                            <TextField
-                                value=input
-                                placeholder=placeholder.get()
-                                icon="chevron_right"
-                                label="Debug console input"
-                                mono=true
-                                disabled=Signal::derive(move || !active.get())
-                                on_enter=Callback::new(move |text: String| {
-                                    debugger.submit(app, text);
-                                    input.set(String::new());
-                                })
-                            />
-                        }
-                    }}
+                    <TextField
+                        value=input
+                        placeholder=move || placeholder.get()
+                        icon="chevron_right"
+                        label="Debug console input"
+                        mono=true
+                        disabled=Signal::derive(move || !active.get())
+                        on_keydown=on_keydown
+                        on_enter=Callback::new(move |text: String| {
+                            let trimmed = text.trim_end().to_owned();
+                            if !trimmed.is_empty() {
+                                history.update(|entries| {
+                                    if entries.last().map(String::as_str) != Some(trimmed.as_str()) {
+                                        entries.push(trimmed.clone());
+                                        if entries.len() > 200 {
+                                            entries.remove(0);
+                                        }
+                                    }
+                                });
+                            }
+                            history_at.set(None);
+                            draft.set(String::new());
+                            debugger.submit(app, text);
+                            input.set(String::new());
+                        })
+                    />
                 </div>
                 <IconButton icon="delete_sweep" label="Clear the console" small=true on_click=move |_| debugger.console.set(Vec::new()) />
             </div>

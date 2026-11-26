@@ -52,6 +52,32 @@ fn mode_of(text: &str) -> (PaletteMode, &str) {
     }
 }
 
+/// Split a Quick Open file query into `(file_query, optional_position)` for
+/// `file:line` and `file:line:col`. Trailing colons are trimmed while typing
+/// so the file list stays visible before digits are entered.
+fn split_file_target(query: &str) -> (&str, Option<Pos>) {
+    let trimmed = query.trim_end_matches(':');
+    if let Some((before, last)) = trimmed.rsplit_once(':')
+        && !before.is_empty()
+        && let Ok(n) = last.parse::<u32>()
+        && n > 0
+    {
+        if let Some((file, line_str)) = before.rsplit_once(':')
+            && !file.is_empty()
+            && let Ok(line) = line_str.parse::<u32>()
+            && line > 0
+        {
+            return (file, Some(Pos::new(line - 1, n - 1)));
+        }
+        return (before, Some(Pos::new(n - 1, 0)));
+    }
+    if trimmed.is_empty() {
+        (query, None)
+    } else {
+        (trimmed, None)
+    }
+}
+
 /// Case-insensitive subsequence match. Returns a score (higher is better)
 /// and the matched character indices of `candidate`.
 pub fn fuzzy(query: &str, candidate: &str) -> Option<(i32, Vec<u32>)> {
@@ -152,6 +178,9 @@ pub fn Palette() -> impl IntoView {
     let list = NodeRef::<html::Div>::new();
     let close = move || app.overlay.set(Overlay::None);
     let ticket = StoredValue::new(0u32);
+    // Enter pressed while an async query is still in flight opens the first
+    // result as soon as it arrives.
+    let pending_enter = StoredValue::new(false);
     // The outline of the focused file, fetched once.
     let outline = RwSignal::new(None::<Vec<(DocSymbol, String)>>);
 
@@ -181,11 +210,22 @@ pub fn Palette() -> impl IntoView {
         let query = query.to_owned();
         let my_ticket = ticket.get_value().wrapping_add(1);
         ticket.set_value(my_ticket);
+        pending_enter.set_value(false);
         let publish = move |list: Vec<Item>| {
-            if ticket.get_value() == my_ticket {
-                items.set(list);
-                active.set(0);
-                busy.set(false);
+            if ticket.try_get_value() == Some(my_ticket) {
+                let run_first = pending_enter.try_get_value() == Some(true);
+                pending_enter.try_set_value(false);
+                if run_first && let Some(first) = list.first() {
+                    let run = first.run;
+                    items.try_set(list);
+                    active.try_set(0);
+                    busy.try_set(false);
+                    run.run(());
+                    return;
+                }
+                items.try_set(list);
+                active.try_set(0);
+                busy.try_set(false);
             }
         };
         match mode {
@@ -253,8 +293,18 @@ pub fn Palette() -> impl IntoView {
                     return publish(Vec::new());
                 }
                 busy.set(true);
+                let (file_query, pos) = split_file_target(&query);
+                let file_query = file_query.to_owned();
+                let range = pos.map(Range::point);
+                let suffix = pos.map(|pos| {
+                    if pos.col > 0 {
+                        format!(" (line {}, col {})", pos.line + 1, pos.col + 1)
+                    } else {
+                        format!(" (line {})", pos.line + 1)
+                    }
+                });
                 spawn(async move {
-                    let found = api::quick_open(&query, 60).await.unwrap_or_default();
+                    let found = api::quick_open(&file_query, 60).await.unwrap_or_default();
                     let list = found
                         .into_iter()
                         .map(|file| {
@@ -268,13 +318,18 @@ pub fn Palette() -> impl IntoView {
                                 .filter(|index| **index >= name_start)
                                 .map(|index| index - name_start)
                                 .collect();
+                            let mut detail =
+                                parent_dir(&file.rel_path).unwrap_or_default().to_owned();
+                            if let Some(suffix) = &suffix {
+                                detail.push_str(suffix);
+                            }
                             Item {
                                 lead: Lead::File(file.path.clone()),
                                 label: quark_ui_kit::util::file_name(&file.rel_path).to_owned(),
                                 marks,
-                                detail: parent_dir(&file.rel_path).unwrap_or_default().to_owned(),
+                                detail,
                                 keys: None,
-                                run: open_at(file.path, None),
+                                run: open_at(file.path, range),
                             }
                         })
                         .collect();
@@ -364,7 +419,7 @@ pub fn Palette() -> impl IntoView {
                             let mut flat = Vec::new();
                             flatten_symbols(&tree, "", &mut flat);
                             publish(build(&flat));
-                            outline.set(Some(flat));
+                            outline.try_set(Some(flat));
                         });
                     }
                 }
@@ -386,18 +441,38 @@ pub fn Palette() -> impl IntoView {
     let on_keydown = move |event: web_sys::KeyboardEvent| {
         let count = items.with_untracked(Vec::len);
         match event.key().as_str() {
-            "ArrowDown" if count > 0 => active.update(|index| *index = (*index + 1) % count),
-            "ArrowUp" if count > 0 => active.update(|index| *index = (*index + count - 1) % count),
-            "PageDown" if count > 0 => active.update(|index| *index = (*index + 8).min(count - 1)),
-            "PageUp" => active.update(|index| *index = index.saturating_sub(8)),
+            "ArrowDown" if count > 0 => {
+                pending_enter.set_value(false);
+                active.update(|index| *index = (*index + 1) % count);
+            }
+            "ArrowUp" if count > 0 => {
+                pending_enter.set_value(false);
+                active.update(|index| *index = (*index + count - 1) % count);
+            }
+            "PageDown" if count > 0 => {
+                pending_enter.set_value(false);
+                active.update(|index| *index = (*index + 8).min(count - 1));
+            }
+            "PageUp" => {
+                pending_enter.set_value(false);
+                active.update(|index| *index = index.saturating_sub(8));
+            }
             "Enter" => {
-                let run = items
-                    .with_untracked(|items| items.get(active.get_untracked()).map(|item| item.run));
-                if let Some(run) = run {
-                    run.run(());
+                if busy.get_untracked() {
+                    pending_enter.set_value(true);
+                } else {
+                    let run = items.with_untracked(|items| {
+                        items.get(active.get_untracked()).map(|item| item.run)
+                    });
+                    if let Some(run) = run {
+                        run.run(());
+                    }
                 }
             }
-            "Escape" => close(),
+            "Escape" => {
+                pending_enter.set_value(false);
+                close();
+            }
             _ => return,
         }
         event.prevent_default();
@@ -543,5 +618,32 @@ mod tests {
         assert_eq!(mode_of("@new"), (PaletteMode::Outline, "new"));
         assert_eq!(mode_of(":42"), (PaletteMode::Line, "42"));
         assert_eq!(mode_of(""), (PaletteMode::Files, ""));
+    }
+
+    #[test]
+    fn file_target_parses_line_and_column() {
+        assert_eq!(split_file_target("main.rs"), ("main.rs", None));
+        assert_eq!(split_file_target("main.rs:"), ("main.rs", None));
+        assert_eq!(
+            split_file_target("main.rs:42"),
+            ("main.rs", Some(Pos::new(41, 0)))
+        );
+        assert_eq!(
+            split_file_target("main.rs:42:"),
+            ("main.rs", Some(Pos::new(41, 0)))
+        );
+        assert_eq!(
+            split_file_target("src/main.rs:42:7"),
+            ("src/main.rs", Some(Pos::new(41, 6)))
+        );
+        assert_eq!(
+            split_file_target("C:\\work\\main.rs:12"),
+            ("C:\\work\\main.rs", Some(Pos::new(11, 0)))
+        );
+        assert_eq!(
+            split_file_target("C:\\work\\main.rs"),
+            ("C:\\work\\main.rs", None)
+        );
+        assert_eq!(split_file_target("main.rs:0"), ("main.rs:0", None));
     }
 }

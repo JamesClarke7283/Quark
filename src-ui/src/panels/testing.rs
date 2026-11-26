@@ -98,6 +98,10 @@ impl Tests {
             tests.tree.set(Vec::new());
             tests.outcomes.set(HashMap::new());
             tests.summary.set(None);
+            tests.output.set(String::new());
+            tests.run.set(None);
+            tests.starting.set_value(false);
+            tests.early.set_value(Vec::new());
             tests.discovered.set(false);
         });
         tests
@@ -178,6 +182,12 @@ impl Tests {
         self.starting.set_value(true);
         self.early.set_value(Vec::new());
         spawn(async move {
+            // The test runner reads files from disk.
+            if !app.save_all().await {
+                self.starting.set_value(false);
+                self.early.set_value(Vec::new());
+                return;
+            }
             // Mark what is about to run before the first event arrives.
             let mut queued = Vec::new();
             self.tree.with_untracked(|tree| {

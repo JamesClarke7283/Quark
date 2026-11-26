@@ -95,8 +95,7 @@ pub fn Welcome() -> impl IntoView {
                                                 class="state flex h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm"
                                                 data-tip=folder.path.clone()
                                                 on:click=move |_| {
-                                                    let path = path.clone();
-                                                    spawn(async move { workspace::open(app, path, false).await });
+                                                    workspace::open_confirmed(app, path.clone());
                                                 }
                                             >
                                                 <span class="icon text-on-surface-variant" aria-hidden="true">"folder"</span>

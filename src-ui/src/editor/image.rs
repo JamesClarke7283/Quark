@@ -21,7 +21,7 @@ pub fn ImageView(path: String) -> impl IntoView {
         move || {
             let path = path.clone();
             spawn(async move {
-                file.set(Some(
+                file.try_set(Some(
                     api::fs_read_bytes(&path)
                         .await
                         .map_err(|error| error.message),
@@ -34,9 +34,12 @@ pub fn ImageView(path: String) -> impl IntoView {
     {
         let path = path.clone();
         let load = load.clone();
-        Effect::new(move |previous: Option<()>| {
-            let changed = app.fs_changed.with(|paths| paths.contains(&path));
-            if previous.is_some() && changed {
+        let fs_seen = StoredValue::new(app.fs_changed.with_untracked(|log| log.serial()));
+        Effect::new(move |_| {
+            let mut seen = fs_seen.get_value();
+            let changed = app.fs_changed.with(|log| log.since(&mut seen));
+            fs_seen.set_value(seen);
+            if changed.iter().any(|item| item == &path) {
                 load();
             }
         });

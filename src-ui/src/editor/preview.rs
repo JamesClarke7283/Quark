@@ -8,12 +8,38 @@ use quark_ui_kit::{
     prelude::*,
     util::{event_closest, join_path, parent_dir, sleep},
 };
+use wasm_bindgen::JsCast;
 
 use super::docs::DocHandle;
 use crate::markdown;
 
+/// Scroll to a heading `#anchor` inside `container` (or the document).
+fn scroll_to_anchor(container: Option<&web_sys::Element>, fragment: &str) {
+    let target = fragment.trim_start_matches('#');
+    if target.is_empty() {
+        return;
+    }
+    let found = container
+        .and_then(|root| root.query_selector_all("[id]").ok())
+        .and_then(|list| {
+            (0..list.length()).find_map(|index| {
+                let el = list.item(index)?.dyn_into::<web_sys::Element>().ok()?;
+                let id = el.id();
+                (id == target || id.eq_ignore_ascii_case(target)).then_some(el)
+            })
+        })
+        .or_else(|| document().get_element_by_id(target));
+    if let Some(element) = found {
+        let options = web_sys::ScrollIntoViewOptions::new();
+        options.set_behavior(web_sys::ScrollBehavior::Smooth);
+        options.set_block(web_sys::ScrollLogicalPosition::Start);
+        element.scroll_into_view_with_scroll_into_view_options(&options);
+    }
+}
+
 /// Follow a link clicked in rendered Markdown: web addresses open in the
-/// system browser, relative paths open in the editor.
+/// system browser, `#anchors` scroll to the matching heading, and relative
+/// paths open in the editor.
 pub fn follow_link(app: App, base_dir: &str, event: &web_sys::MouseEvent) {
     let Some(anchor) = event_closest(event, "a[href]") else {
         return;
@@ -23,6 +49,10 @@ pub fn follow_link(app: App, base_dir: &str, event: &web_sys::MouseEvent) {
         return;
     };
     if target.starts_with('#') {
+        let scope = event
+            .current_target()
+            .and_then(|node| node.dyn_into::<web_sys::Element>().ok());
+        scroll_to_anchor(scope.as_ref(), &target);
         return;
     }
     if target.contains("://") || target.starts_with("mailto:") {
@@ -87,12 +117,12 @@ pub fn MarkdownPreview(
         spawn(async move {
             if !first {
                 sleep(120).await;
-                if handle.text_rev.get_untracked() != stamp {
+                if handle.text_rev.try_get_untracked() != Some(stamp) {
                     return;
                 }
             }
             if let Some(text) = handle.with(|doc| doc.editor.text()) {
-                rendered.set(markdown::render(&text));
+                rendered.try_set(markdown::render(&text));
             }
         });
     });

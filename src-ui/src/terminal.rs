@@ -10,7 +10,7 @@ use base64::Engine as _;
 use leptos::{html, prelude::*};
 use quark_protocol::{
     events,
-    task::{TaskFinished, TaskRun},
+    task::{TaskFinished, TaskRun, TaskSpec},
     term::{TermData, TermExit, TermId, TermOptions},
 };
 use quark_ui_kit::{
@@ -26,11 +26,7 @@ pub enum TermKind {
     /// An interactive shell in the Terminal panel.
     Shell,
     /// The output of a build or run task, in the Run log.
-    Task {
-        run_id: u32,
-        label: String,
-        command: String,
-    },
+    Task { run_id: u32, spec: Box<TaskSpec> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,8 +118,7 @@ impl Terms {
                 title: run.task.label.clone(),
                 kind: TermKind::Task {
                     run_id: run.run_id,
-                    label: run.task.label.clone(),
-                    command: run.task.detail.clone(),
+                    spec: Box::new(run.task),
                 },
                 exited: None,
                 duration_ms: None,
@@ -180,8 +175,7 @@ impl Terms {
                             title: run.task.label.clone(),
                             kind: TermKind::Task {
                                 run_id: run.run_id,
-                                label: run.task.label.clone(),
-                                command: run.task.detail.clone(),
+                                spec: Box::new(run.task.clone()),
                             },
                             exited: None,
                             duration_ms: None,
@@ -775,6 +769,13 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
         if text.is_empty() {
             return;
         }
+        // Typing while scrolled into history jumps back to the live prompt.
+        terms.with_screen(id, |screen| {
+            if screen.parser.screen().scrollback() > 0 {
+                screen.parser.screen_mut().set_scrollback(0);
+                screen.rev.update(|rev| *rev += 1);
+            }
+        });
         spawn(async move {
             if let Err(error) = api::term_write(id, &text).await {
                 log::debug!("term_write: {error}");
@@ -879,6 +880,13 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
         })
     };
 
+    let scrolled_up = Signal::derive(move || {
+        rev.get();
+        terms.with_screen(id, |screen| screen.parser.screen().scrollback() > 0)
+    });
+    let cursor_blink =
+        Signal::derive(move || app.settings.with(|settings| settings.terminal.cursor_blink));
+
     view! {
         <div
             node_ref=container
@@ -960,7 +968,32 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                 {"0".repeat(100)}
             </span>
             <div class="px-2" inner_html=rows_html></div>
-            <div class="term-cursor" style=cursor_style></div>
+            <div
+                class="term-cursor"
+                data-blink=move || cursor_blink.get().then_some("")
+                style=cursor_style
+            ></div>
+            <Show when=move || scrolled_up.get()>
+                <button
+                    type="button"
+                    class="btn btn-tonal btn-sm absolute right-3 bottom-2 z-10 shadow-sm"
+                    on:click=move |event| {
+                        event.stop_propagation();
+                        terms.with_screen(id, |screen| {
+                            screen.parser.screen_mut().set_scrollback(0);
+                            screen.rev.update(|rev| *rev += 1);
+                        });
+                        if interactive
+                            && let Some(element) = input.get_untracked()
+                        {
+                            _ = element.focus();
+                        }
+                    }
+                >
+                    <span class="icon text-[1rem]" aria-hidden="true">"arrow_downward"</span>
+                    <span>"Jump to bottom"</span>
+                </button>
+            </Show>
             {interactive
                 .then(|| {
                     view! {
@@ -977,6 +1010,29 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                             on:keydown=move |event| {
                                 if event.is_composing() {
                                     return;
+                                }
+                                // Shift+PageUp / Shift+PageDown scroll the terminal history.
+                                if event.shift_key() && !event.ctrl_key() && !event.alt_key() && !event.meta_key() {
+                                    let dir = match event.key().as_str() {
+                                        "PageUp" => Some(1isize),
+                                        "PageDown" => Some(-1isize),
+                                        _ => None,
+                                    };
+                                    if let Some(dir) = dir {
+                                        event.prevent_default();
+                                        event.stop_propagation();
+                                        terms.with_screen(id, |screen| {
+                                            let (rows, _) = screen.parser.screen().size();
+                                            let step = (rows.get() as isize).saturating_sub(2).max(1);
+                                            let current = screen.parser.screen().scrollback() as isize;
+                                            screen
+                                                .parser
+                                                .screen_mut()
+                                                .set_scrollback((current + dir * step).max(0) as usize);
+                                            screen.rev.update(|rev| *rev += 1);
+                                        });
+                                        return;
+                                    }
                                 }
                                 // Copy and paste keep their terminal shortcuts.
                                 if event.ctrl_key() && event.shift_key() {
@@ -1161,7 +1217,9 @@ pub fn RunLogPanel() -> impl IntoView {
                     .into_any()
             }
             Some(meta) => {
-                let TermKind::Task { run_id, label, command } = meta.kind.clone() else { return ().into_any() };
+                let TermKind::Task { run_id, spec } = meta.kind.clone() else { return ().into_any() };
+                let label = spec.label.clone();
+                let command = spec.detail.clone();
                 let (icon, tone, status) = match meta.exited {
                     None => ("", "text-on-surface-variant", "Running".to_owned()),
                     Some(Some(0)) => ("check_circle", "text-success", "Finished".to_owned()),
@@ -1221,7 +1279,7 @@ pub fn RunLogPanel() -> impl IntoView {
                                     small=true
                                     kind=quark_ui_kit::ui::button::ButtonKind::Tonal
                                     on_click=move |_| {
-                                        app.exec("run.run");
+                                        app.run_task((*spec).clone());
                                     }
                                 />
                             }

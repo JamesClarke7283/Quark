@@ -176,7 +176,9 @@ impl Docs {
 
         app.install_hooks(|hooks| {
             hooks.active_document = Callback::new(move |()| docs.active_document());
-            hooks.save_all = Callback::new(move |()| docs.save_all());
+            hooks.save_all = Callback::new(move |done: Option<Callback<bool>>| {
+                docs.save_all_then(done);
+            });
             hooks.save = Callback::new(move |(path, done): (String, Callback<bool>)| {
                 docs.save(path, Some(done))
             });
@@ -202,8 +204,11 @@ impl Docs {
         });
 
         // Files changed on disk: reload the ones without unsaved changes.
+        let fs_seen = StoredValue::new(0u64);
         Effect::new(move |_| {
-            let changed = app.fs_changed.get();
+            let mut seen = fs_seen.get_value();
+            let changed = app.fs_changed.with(|log| log.since(&mut seen));
+            fs_seen.set_value(seen);
             for path in changed {
                 if let Some(handle) = docs.get(&path)
                     && handle.load.get_untracked() == Load::Text
@@ -214,20 +219,64 @@ impl Docs {
         });
 
         // Editing options follow the settings.
-        Effect::new(move |_| {
-            let (close, indent) = app.settings.with(|settings| {
+        Effect::new(move |previous: Option<()>| {
+            let (close, indent, tab_size, insert_spaces, detect) = app.settings.with(|settings| {
                 (
                     settings.editor.auto_close_brackets,
                     settings.editor.auto_indent,
+                    settings.editor.tab_size.clamp(1, 16),
+                    settings.editor.insert_spaces,
+                    settings.editor.detect_indentation,
                 )
             });
+            if previous.is_none() {
+                return;
+            }
             docs.map.with_value(|map| {
                 for handle in map.values() {
-                    handle.update(|doc| {
+                    let changed = handle.update(|doc| {
+                        let detected = if detect {
+                            detect_indentation(&doc.editor.text())
+                        } else {
+                            None
+                        };
+                        let (spaces, size) = detected.unwrap_or((insert_spaces, tab_size));
+                        let size = size.clamp(1, 16);
+                        let diff = doc.options.auto_close_brackets != close
+                            || doc.options.auto_indent != indent
+                            || doc.options.insert_spaces != spaces
+                            || doc.options.tab_size != size;
                         doc.options.auto_close_brackets = close;
                         doc.options.auto_indent = indent;
+                        doc.options.insert_spaces = spaces;
+                        doc.options.tab_size = size;
                         doc.editor.set_options(doc.options.clone());
+                        diff
                     });
+                    if changed == Some(true) {
+                        handle.touch();
+                    }
+                }
+            });
+        });
+
+        // Git gutter change bars follow the setting.
+        Effect::new(move |previous: Option<()>| {
+            let gutter = app.settings.with(|settings| settings.git.gutter);
+            if previous.is_none() {
+                return;
+            }
+            docs.map.with_value(|map| {
+                for (path, handle) in map {
+                    if !gutter {
+                        if handle.update(|doc| !std::mem::take(&mut doc.changes).is_empty())
+                            == Some(true)
+                        {
+                            handle.touch();
+                        }
+                    } else if handle.load.get_untracked() == Load::Text {
+                        refresh_changes(app, *handle, path.clone());
+                    }
                 }
             });
         });
@@ -253,10 +302,18 @@ impl Docs {
             map.insert(path.to_owned(), handle);
         });
         let app = self.app;
+        let docs = *self;
         let path = path.to_owned();
         spawn(async move {
             match api::fs_read_text(&path).await {
                 Ok(file) => {
+                    // The tab may have closed while the file was being read.
+                    if docs
+                        .get(&path)
+                        .is_none_or(|current| current.rev != handle.rev)
+                    {
+                        return;
+                    }
                     let language = Language::from_path(&path);
                     let options = edit_options(app, &file.text);
                     let editor =
@@ -350,6 +407,9 @@ impl Docs {
             app.set_dirty(tab, dirty);
         }
         // Breakpoints stay on their lines as lines come and go above them.
+        let last_line = handle
+            .with(|doc| doc.editor.len_lines().saturating_sub(1) as u32)
+            .unwrap_or(0);
         let moved = app.breakpoints.with_untracked(|all| {
             let list = all.get(&path)?;
             let mut lines: Vec<u32> = list.iter().map(|breakpoint| breakpoint.line).collect();
@@ -362,6 +422,9 @@ impl Docs {
                         *line = now.start.line;
                     }
                 }
+            }
+            for line in &mut lines {
+                *line = (*line).min(last_line);
             }
             list.iter()
                 .zip(&lines)
@@ -413,7 +476,9 @@ impl Docs {
             });
             if mode == quark_protocol::settings::AutoSave::AfterDelay {
                 sleep(delay.saturating_sub(350)).await;
-                if handle.text_rev.get_untracked() == stamp {
+                if handle.text_rev.get_untracked() == stamp
+                    && handle.with(|doc| doc.editor.is_dirty()) == Some(true)
+                {
                     docs.save(path, None);
                 }
             }
@@ -460,13 +525,31 @@ impl Docs {
                     .unwrap_or_default();
                 docs.changed(handle, changes);
             }
-            let snapshot = handle.update(|doc| {
-                let mut text = doc.editor.text();
-                if final_newline && !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
+            if final_newline {
+                let needs_newline = handle.with(|doc| {
+                    let text = doc.editor.text();
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        let last = doc.editor.len_lines().saturating_sub(1);
+                        let col = doc.editor.line(last).chars().count() as u32;
+                        Some(quark_protocol::Pos::new(last as u32, col))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(Some(end)) = needs_newline {
+                    let edit = quark_protocol::TextEdit {
+                        range: quark_protocol::Range::point(end),
+                        text: "\n".to_owned(),
+                    };
+                    let changes = handle
+                        .update(|doc| doc.editor.apply_edits(&[edit]))
+                        .unwrap_or_default();
+                    docs.changed(handle, changes);
                 }
+            }
+            let snapshot = handle.with(|doc| {
                 (
-                    text,
+                    doc.editor.text(),
                     doc.eol,
                     doc.encoding.clone(),
                     doc.bom,
@@ -577,14 +660,47 @@ impl Docs {
 
     /// Save every document with unsaved changes.
     pub fn save_all(&self) {
+        self.save_all_then(None);
+    }
+
+    /// Save every document with unsaved changes, then tell `done` whether
+    /// every save succeeded.
+    pub fn save_all_then(&self, done: Option<Callback<bool>>) {
         let dirty: Vec<String> = self.map.with_value(|map| {
             map.iter()
                 .filter(|(_, handle)| handle.with(|doc| doc.editor.is_dirty()).unwrap_or(false))
                 .map(|(path, _)| path.clone())
                 .collect()
         });
+        if dirty.is_empty() {
+            if let Some(done) = done {
+                done.run(true);
+            }
+            return;
+        }
+        let Some(done) = done else {
+            for path in dirty {
+                self.save(path, None);
+            }
+            return;
+        };
+        let state = std::sync::Arc::new(std::sync::Mutex::new((dirty.len(), true)));
+        let owner = self.owner.get_value();
         for path in dirty {
-            self.save(path, None);
+            let state = std::sync::Arc::clone(&state);
+            let each = owner.with(|| {
+                Callback::new(move |ok: bool| {
+                    let finished = state.lock().ok().and_then(|mut guard| {
+                        guard.1 &= ok;
+                        guard.0 = guard.0.saturating_sub(1);
+                        (guard.0 == 0).then_some(guard.1)
+                    });
+                    if let Some(all_ok) = finished {
+                        done.run(all_ok);
+                    }
+                })
+            });
+            self.save(path, Some(each));
         }
     }
 

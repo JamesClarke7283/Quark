@@ -1550,3 +1550,20 @@ mod tests {
     let row = rows.iter().find(|row| row.id == "rust-analyzer").unwrap();
     assert_eq!(row.state, ServerState::Stopped);
 }
+
+#[tokio::test]
+async fn switching_workspace_closes_previous_documents() {
+    let bench = Bench::new(&[], json!({})).await;
+    let file = bench
+        .open("a.py", Language::Python, "x = unknown_name\n")
+        .await;
+    assert!(bench.service.document_text(&file).is_some());
+
+    let next = tempfile::tempdir().unwrap();
+    bench
+        .service
+        .set_workspace(Some(next.path().to_path_buf()), LangSettings::default())
+        .await;
+    assert!(bench.service.document_text(&file).is_none());
+    assert!(bench.service.diagnostics(Some(&file)).is_empty());
+}

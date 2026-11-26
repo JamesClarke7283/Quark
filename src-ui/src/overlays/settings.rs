@@ -4,7 +4,7 @@
 //! The settings. Every change applies immediately and is saved; there is no
 //! "Apply" button.
 
-use leptos::prelude::*;
+use leptos::{ev, html, prelude::*};
 use quark_protocol::{
     ai::{AiMode, ApprovalPolicy},
     lang::ServerState,
@@ -586,12 +586,18 @@ fn Languages() -> impl IntoView {
     let app = use_app();
     spawn(async move {
         if let Ok(servers) = api::lang_servers().await {
-            app.servers.set(servers);
+            app.servers.update(|known| {
+                for server in servers {
+                    if !known.iter().any(|heard| heard.id == server.id) {
+                        known.push(server);
+                    }
+                }
+            });
         }
     });
     let debuggers = RwSignal::new(None::<Vec<quark_protocol::debug::DebugAdapterInfo>>);
     spawn(async move {
-        debuggers.set(Some(api::debug_adapters().await.unwrap_or_default()));
+        debuggers.try_set(Some(api::debug_adapters().await.unwrap_or_default()));
     });
     let restart = move |id: String| {
         spawn(async move {
@@ -884,6 +890,11 @@ fn Keyboard() -> impl IntoView {
             .commands()
             .into_iter()
             .filter(|command| {
+                let default_keys = if command.keys.is_empty() {
+                    command.shown_keys
+                } else {
+                    command.keys
+                };
                 needle.is_empty()
                     || format!("{} {}", command.category, command.title)
                         .to_lowercase()
@@ -892,8 +903,19 @@ fn Keyboard() -> impl IntoView {
                         .chords_of(command)
                         .iter()
                         .any(|chord| chord.display().to_lowercase().contains(&needle))
+                    || default_keys
+                        .split('|')
+                        .filter_map(Chord::parse)
+                        .any(|chord| chord.display().to_lowercase().contains(&needle))
             })
-            .map(|command| (command.id, command.category, command.title, command.keys))
+            .map(|command| {
+                let default_keys = if command.keys.is_empty() {
+                    command.shown_keys
+                } else {
+                    command.keys
+                };
+                (command.id, command.category, command.title, default_keys)
+            })
             .collect();
         list.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
         list
@@ -1006,6 +1028,23 @@ pub fn SettingsDialog() -> impl IntoView {
         _ => SettingsSection::default(),
     });
     let close = move || app.overlay.set(Overlay::None);
+    let dialog = NodeRef::<html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(element) = dialog.get() {
+            _ = element.focus();
+        }
+    });
+    let escape = window_event_listener(ev::keydown, move |event| {
+        if event.key() == "Escape"
+            && !event.default_prevented()
+            && app.dialog.with_untracked(Option::is_none)
+            && app.menu.with_untracked(Option::is_none)
+        {
+            event.prevent_default();
+            close();
+        }
+    });
+    on_cleanup(move || escape.remove());
     view! {
         <div
             class="scrim"
@@ -1014,13 +1053,15 @@ pub fn SettingsDialog() -> impl IntoView {
                     close();
                 }
             }
-            on:keydown=move |event| {
-                if event.key() == "Escape" && !event.default_prevented() {
-                    close();
-                }
-            }
         >
-            <div class="dialog h-[44rem] w-[60rem] flex-row overflow-hidden" role="dialog" aria-modal="true" aria-label="Settings">
+            <div
+                node_ref=dialog
+                tabindex="-1"
+                class="dialog h-[44rem] w-[60rem] flex-row overflow-hidden outline-none"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Settings"
+            >
                 <nav class="flex w-56 flex-none flex-col gap-0.5 bg-surface-container p-3">
                     <h2 class="px-3 pb-3 pt-2 font-display text-xl font-[800] tracking-[-0.02em]">"Settings"</h2>
                     {SECTIONS

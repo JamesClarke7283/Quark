@@ -35,6 +35,18 @@ fn enclosing(symbols: &[DocSymbol], line: u32, path: &mut Vec<String>) -> bool {
     false
 }
 
+fn collect_keys(symbols: &[DocSymbol], trail: &mut Vec<String>, out: &mut HashSet<String>) {
+    for symbol in symbols {
+        if symbol.children.is_empty() {
+            continue;
+        }
+        trail.push(symbol.name.clone());
+        out.insert(trail.join("\u{1f}"));
+        collect_keys(&symbol.children, trail, out);
+        trail.pop();
+    }
+}
+
 fn symbol_view(
     app: App,
     path: StoredValue<String>,
@@ -107,8 +119,19 @@ pub fn OutlinePanel() -> impl IntoView {
     let filter = RwSignal::new(String::new());
     let request = StoredValue::new(0u64);
 
+    // Refresh when a language server finishes starting or indexing.
+    let tools = Memo::new(move |_| {
+        app.servers.with(|servers| {
+            servers
+                .iter()
+                .map(|server| (server.id.clone(), server.state, server.progress.is_some()))
+                .collect::<Vec<_>>()
+        })
+    });
+
     // Follow the active file and its text; ask again once typing pauses.
     Effect::new(move |_| {
+        tools.track();
         let Some(path) = app.active_path() else {
             symbols.set(Vec::new());
             loaded_for.set(None);
@@ -125,16 +148,16 @@ pub fn OutlinePanel() -> impl IntoView {
             if !fresh {
                 sleep(350).await;
             }
-            if request.get_value() != serial {
+            if request.try_get_value() != Some(serial) {
                 return;
             }
             let found = api::lang_document_symbols(&path).await.unwrap_or_default();
-            if request.get_value() == serial {
+            if request.try_get_value() == Some(serial) {
                 if fresh {
-                    collapsed.set(HashSet::new());
+                    collapsed.try_set(HashSet::new());
                 }
-                symbols.set(found);
-                loaded_for.set(Some(path));
+                symbols.try_set(found);
+                loaded_for.try_set(Some(path));
             }
         });
     });
@@ -151,7 +174,10 @@ pub fn OutlinePanel() -> impl IntoView {
                 label="Collapse all"
                 small=true
                 on_click=move |_| {
-                    let keys: HashSet<String> = symbols.with_untracked(|symbols| symbols.iter().map(|symbol| symbol.name.clone()).collect());
+                    let mut keys = HashSet::new();
+                    symbols.with_untracked(|symbols| {
+                        collect_keys(symbols, &mut Vec::new(), &mut keys);
+                    });
                     collapsed.set(keys);
                 }
             />

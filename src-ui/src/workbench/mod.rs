@@ -25,6 +25,14 @@ pub fn EditorArea() -> impl IntoView {
 
     // Rebuild the content only when the active tab's identity changes.
     let active = Memo::new(move |_| app.active().map(|tab| (tab.id, tab.kind)));
+    // Non-file views (start page, diffs, empty workbench) have no text cursor.
+    Effect::new(move |_| {
+        if !matches!(active.get(), Some((_, TabKind::File { .. })))
+            && app.cursor.with_untracked(Option::is_some)
+        {
+            app.cursor.set(None);
+        }
+    });
 
     view! {
         <main class="island flex min-h-0 min-w-0 flex-1 flex-col" style="background:var(--color-editor)">

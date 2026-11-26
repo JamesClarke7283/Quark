@@ -68,11 +68,23 @@ fn Breadcrumbs(path: String, children: Children) -> impl IntoView {
 /// The view for a file tab.
 #[component]
 pub fn FileView(path: String) -> impl IntoView {
+    let app = use_app();
     let docs = use_docs();
     let handle = docs.open(&path);
     let is_markdown = Language::from_path(&path) == Language::Markdown;
     let mode = RwSignal::new(MarkdownMode::Source);
     let path = StoredValue::new(path);
+
+    // Images, binary files and failed loads have no text cursor to show in
+    // the status bar.
+    Effect::new(move |_| {
+        if handle.load.get() != Load::Text
+            && app.active_path_untracked().as_deref() == Some(path.get_value().as_str())
+            && app.cursor.with_untracked(Option::is_some)
+        {
+            app.cursor.set(None);
+        }
+    });
 
     view! {
         {move || match handle.load.get() {

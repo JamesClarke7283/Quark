@@ -9,8 +9,69 @@
 //! highlighted with `quark-syntax`. Images that are not remote keep their
 //! path in `data-src`; the view loads them through the backend.
 
+use std::collections::{HashMap, hash_map::Entry};
+
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use quark_syntax::{escape_html, highlight, language_from_fence, line_to_html};
+
+/// GitHub-style anchor slug for a Markdown heading.
+fn heading_slug(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.trim().chars() {
+        if c == ' ' || c == '-' {
+            out.push('-');
+        } else if c == '_' {
+            out.push('_');
+        } else if c.is_alphanumeric() {
+            for lower in c.to_lowercase() {
+                out.push(lower);
+            }
+        }
+    }
+    out
+}
+
+/// Give every heading without an explicit `{#id}` a unique anchor `id` so
+/// `#section` links inside the document can scroll to it.
+fn assign_heading_ids(events: &mut [Event<'_>]) {
+    let mut used: HashMap<String, usize> = HashMap::new();
+    for index in 0..events.len() {
+        let explicit = match &events[index] {
+            Event::Start(Tag::Heading { id, .. }) => id.as_ref().map(|s| s.to_string()),
+            _ => continue,
+        };
+        if let Some(existing) = explicit {
+            used.entry(existing).or_insert(0);
+            continue;
+        }
+        let mut plain = String::new();
+        for event in &events[index + 1..] {
+            match event {
+                Event::End(TagEnd::Heading(_)) => break,
+                Event::Text(text) | Event::Code(text) => plain.push_str(text),
+                Event::SoftBreak | Event::HardBreak => plain.push(' '),
+                _ => {}
+            }
+        }
+        let base = heading_slug(&plain);
+        if base.is_empty() {
+            continue;
+        }
+        let unique = match used.entry(base.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(0);
+                base
+            }
+            Entry::Occupied(mut slot) => {
+                *slot.get_mut() += 1;
+                format!("{base}-{}", *slot.get())
+            }
+        };
+        if let Event::Start(Tag::Heading { id, .. }) = &mut events[index] {
+            *id = Some(CowStr::from(unique));
+        }
+    }
+}
 
 /// Highlighted HTML for a block of code.
 pub fn code_html(language: &str, code: &str) -> String {
@@ -134,6 +195,7 @@ fn render_with(source: &str, code_tools: bool) -> String {
             other => events.push(other),
         }
     }
+    assign_heading_ids(&mut events);
     // Local images were opened as raw `<img data-src=… alt="`; close them
     // where pulldown would have written the image itself.
     let mut out = String::with_capacity(source.len() * 3 / 2);
@@ -167,7 +229,7 @@ mod tests {
         let out = render(
             "# Title\n\nSome *emphasis* and `code`.\n\n- [x] done\n- [ ] todo\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
         );
-        assert!(out.contains("<h1>Title</h1>"), "{out}");
+        assert!(out.contains("<h1 id=\"title\">Title</h1>"), "{out}");
         assert!(out.contains("<em>emphasis</em>") && out.contains("<code>code</code>"));
         assert!(out.contains("type=\"checkbox\"") && out.contains("<table>"));
     }
@@ -224,5 +286,25 @@ mod tests {
             out.contains("<img src=\"https://example.com/a.png\" alt=\"remote\""),
             "{out}"
         );
+    }
+
+    #[test]
+    fn headings_get_unique_slug_ids() {
+        let out = render(
+            "# Getting started\n\n## API & `Tools`\n\n## Getting started\n\n## Custom {#explicit}\n",
+        );
+        assert!(
+            out.contains("<h1 id=\"getting-started\">Getting started</h1>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<h2 id=\"api--tools\">API &amp; <code>Tools</code></h2>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<h2 id=\"getting-started-1\">Getting started</h2>"),
+            "{out}"
+        );
+        assert!(out.contains("<h2 id=\"explicit\">Custom</h2>"), "{out}");
     }
 }

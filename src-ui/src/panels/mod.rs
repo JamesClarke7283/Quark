@@ -3,7 +3,7 @@
 
 //! The panels that live in the docks.
 
-mod browser;
+pub mod browser;
 mod explorer;
 mod outline;
 pub mod problems;

@@ -60,7 +60,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
     let input = NodeRef::<html::Textarea>::new();
     let probe = NodeRef::<html::Span>::new();
 
-    let scroll = RwSignal::new((0.0_f64, 0.0_f64));
+    let scroll = RwSignal::new(handle.with(|doc| doc.scroll).unwrap_or((0.0, 0.0)));
     let (width, height) = use_element_size(scroller);
     // The minimap needs room: a narrow editor keeps its width for text.
     let (whole_width, _) = use_element_size(root);
@@ -1166,6 +1166,14 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         app.breakpoints
             .with(|all| all.get(&path.get_value()).cloned().unwrap_or_default())
     });
+    let breakpoint_statuses = Memo::new(move |_| {
+        app.debug.with(|debug| {
+            debug
+                .is_active()
+                .then(|| debug.breakpoints.get(&path.get_value()).cloned())
+                .flatten()
+        })
+    });
     let exec_line = Memo::new(move |_| {
         app.debug.with(|debug| {
             debug
@@ -1446,14 +1454,22 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             }
         });
         let size = (m.line * 0.5).clamp(8.0, 14.0);
+        let statuses = breakpoint_statuses.get();
         breakpoints.with(|list| {
             for breakpoint in list {
                 let line = breakpoint.line as usize;
                 if line < first || line >= last {
                     continue;
                 }
+                let unverified = statuses.as_ref().is_some_and(|list| {
+                    list.iter()
+                        .find(|s| s.requested_line == breakpoint.line || s.line == breakpoint.line)
+                        .is_some_and(|s| !s.verified)
+                });
                 let state = if !breakpoint.enabled {
                     "disabled"
+                } else if unverified {
+                    "unverified"
                 } else if breakpoint.condition.is_some() || breakpoint.log_message.is_some() {
                     "conditional"
                 } else {
@@ -2028,7 +2044,7 @@ pub fn edit_breakpoint(app: App, path: &str, line: u32, log: bool) {
             "Expression in the program's language",
         )
     };
-    quark_ui_kit::ui::dialog::prompt(
+    quark_ui_kit::ui::dialog::prompt_optional(
         app,
         title,
         label,

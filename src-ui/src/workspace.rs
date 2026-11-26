@@ -10,7 +10,7 @@ use quark_protocol::{
     Pos, Range,
     settings::{TabState, WorkspaceSession},
 };
-use quark_ui_kit::{prelude::*, state::Diagnostics, util};
+use quark_ui_kit::{prelude::*, state::Diagnostics, ui::dialog, util};
 
 /// State of the workspace that only the workbench needs.
 #[derive(Clone, Copy)]
@@ -37,20 +37,92 @@ pub fn use_session() -> Session {
     expect_context::<Session>()
 }
 
-/// Let the user pick a folder and open it.
+/// If any open tab has unsaved changes, ask the user whether to save them,
+/// discard them or cancel; otherwise run `proceed` straight away.
+pub fn confirm_unsaved(
+    app: App,
+    title: &'static str,
+    discard_label: &'static str,
+    save_label: &'static str,
+    proceed: impl Fn() + Send + Sync + 'static,
+) {
+    let unsaved: Vec<String> = app.tabs.with_untracked(|tabs| {
+        tabs.iter()
+            .filter(|tab| tab.dirty)
+            .map(|tab| tab.title())
+            .collect()
+    });
+    if unsaved.is_empty() {
+        return proceed();
+    }
+    let message = match unsaved.as_slice() {
+        [one] => format!("{one} has changes that are not saved."),
+        many => format!(
+            "{} files have changes that are not saved: {}.",
+            many.len(),
+            many.join(", ")
+        ),
+    };
+    let proceed = std::sync::Arc::new(proceed);
+    let after_discard = std::sync::Arc::clone(&proceed);
+    let after_save = std::sync::Arc::clone(&proceed);
+    app.dialog.set(Some(dialog::DialogState {
+        icon: "",
+        title: title.to_owned(),
+        message,
+        input: None,
+        buttons: vec![
+            dialog::DialogButton::new(discard_label, ButtonKind::Text, move |_| after_discard()),
+            dialog::DialogButton::cancel(),
+            dialog::DialogButton::new(save_label, ButtonKind::Filled, move |_| {
+                let after_save = std::sync::Arc::clone(&after_save);
+                spawn(async move {
+                    if app.save_all().await {
+                        after_save();
+                    }
+                });
+            })
+            .primary(),
+        ],
+    }));
+}
+
+/// Let the user pick a folder and open it, asking about unsaved changes first.
 pub fn pick_and_open(app: App) {
     spawn(async move {
         match api::dialog_pick_folder().await {
-            Ok(Some(path)) => open(app, path, false).await,
+            Ok(Some(path)) => open_confirmed(app, path),
             Ok(None) => {}
             Err(error) => app.error("Could not show the folder picker", &error),
         }
     });
 }
 
+/// Open a folder as the workspace, asking first if the current folder has
+/// unsaved changes.
+pub fn open_confirmed(app: App, path: String) {
+    let same = app
+        .workspace
+        .with_untracked(|workspace| workspace.as_ref().is_some_and(|w| w.root == path));
+    if same {
+        return;
+    }
+    confirm_unsaved(
+        app,
+        "Save your changes before switching folders?",
+        "Switch without saving",
+        "Save all and switch",
+        move || {
+            let path = path.clone();
+            spawn(async move { open(app, path, false).await });
+        },
+    );
+}
+
 /// Open a folder as the workspace. `quiet` is for start-up: a folder that
 /// no longer exists then just leads to the start page.
 pub async fn open(app: App, path: String, quiet: bool) {
+    save_now(app).await;
     let info = match api::workspace_open(&path).await {
         Ok(info) => info,
         Err(error) => {
@@ -166,24 +238,42 @@ fn restore(app: App, session: Option<Session>, root: &str, stored: WorkspaceSess
     }
 }
 
-/// Close the folder and return to the start page.
+/// Close the folder and return to the start page, asking about unsaved
+/// changes first.
 pub fn close(app: App) {
-    spawn(async move {
-        save_now(app).await;
-        if let Err(error) = api::workspace_close().await {
-            app.error("Could not close the folder", &error);
-            return;
-        }
-        app.workspace.set(None);
-        app.tabs.set(Vec::new());
-        app.active_tab.set(None);
-        app.cursor.set(None);
-        app.diagnostics.set(Diagnostics::default());
-        app.git.set(Default::default());
-        app.run_targets.set(Default::default());
-        app.open_tab(TabKind::Welcome, false);
-        _ = api::window_set_title("Quark").await;
-    });
+    confirm_unsaved(
+        app,
+        "Save your changes before closing the folder?",
+        "Close without saving",
+        "Save all and close",
+        move || {
+            spawn(async move {
+                save_now(app).await;
+                if let Err(error) = api::workspace_close().await {
+                    app.error("Could not close the folder", &error);
+                    return;
+                }
+                app.workspace.set(None);
+                app.tabs.set(Vec::new());
+                app.active_tab.set(None);
+                app.cursor.set(None);
+                app.diagnostics.set(Diagnostics::default());
+                app.servers.set(Vec::new());
+                app.breakpoints.set(Default::default());
+                app.selected_run.set(None);
+                app.selected_build.set(None);
+                app.git.set(Default::default());
+                app.run_targets.set(Default::default());
+                app.debug.update(|debug| {
+                    if debug.sessions.is_empty() {
+                        debug.breakpoints.clear();
+                    }
+                });
+                app.open_tab(TabKind::Welcome, false);
+                _ = api::window_set_title("Quark").await;
+            });
+        },
+    );
 }
 
 fn snapshot(app: App, session: Session) -> WorkspaceSession {
@@ -227,7 +317,7 @@ fn snapshot(app: App, session: Session) -> WorkspaceSession {
     }
 }
 
-async fn save_now(app: App) {
+pub async fn save_now(app: App) {
     let Some(session) = use_session_untracked() else {
         return;
     };

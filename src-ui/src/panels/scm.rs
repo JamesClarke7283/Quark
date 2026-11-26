@@ -205,12 +205,15 @@ pub fn SourceControl() -> impl IntoView {
             app.toast(Toast::warning("Write a commit message first."));
             return;
         }
+        let sign_off = app
+            .settings
+            .with_untracked(|settings| settings.git.sign_off);
         act(app, busy, "Committing", "Could not commit", async move {
             let options = CommitOptions {
                 message: text,
                 amend,
                 all,
-                sign_off: false,
+                sign_off,
             };
             let made = api::git_commit(&options).await?;
             message.set(String::new());

@@ -13,7 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use leptos::prelude::*;
 use quark_protocol::{
     Error, Range, Severity,
-    debug::{DebugSessionId, DebugSessionInfo, SessionState, SourceBreakpoint, StackFrame},
+    debug::{
+        BreakpointStatus, DebugSessionId, DebugSessionInfo, SessionState, SourceBreakpoint,
+        StackFrame,
+    },
     fs::{AppInfo, Eol, RecentWorkspace, WorkspaceInfo},
     git::{DiffTarget, GitStatus},
     lang::{Diagnostic, FileDiagnostics, ServerStatus},
@@ -269,6 +272,46 @@ fn count<'a>(reports: impl Iterator<Item = &'a FileDiagnostics>) -> (usize, usiz
     (errors, warnings)
 }
 
+/// File-system change batches reported by the watcher, kept in a short
+/// ring so that rapid events arriving before an effect runs are never lost.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FsChanges {
+    serial: u64,
+    batches: Vec<(u64, Vec<String>)>,
+}
+
+impl FsChanges {
+    const KEEP: usize = 64;
+
+    pub fn push(&mut self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.serial += 1;
+        self.batches.push((self.serial, paths));
+        if self.batches.len() > Self::KEEP {
+            let excess = self.batches.len() - Self::KEEP;
+            self.batches.drain(..excess);
+        }
+    }
+
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// Every path reported after `seen`, advancing `seen` to the latest batch.
+    pub fn since(&self, seen: &mut u64) -> Vec<String> {
+        let mut out = Vec::new();
+        for (serial, paths) in &self.batches {
+            if *serial > *seen {
+                out.extend(paths.iter().cloned());
+                *seen = *serial;
+            }
+        }
+        out
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Debugging
 // ---------------------------------------------------------------------------
@@ -281,6 +324,8 @@ pub struct DebugState {
     pub active: Option<DebugSessionId>,
     /// Where the active session is stopped.
     pub stopped: Option<StoppedAt>,
+    /// Verification status reported by the active debugger, per source file.
+    pub breakpoints: BTreeMap<String, Vec<BreakpointStatus>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -308,6 +353,14 @@ impl DebugState {
     pub fn is_stopped(&self) -> bool {
         self.active_session()
             .is_some_and(|session| session.state == SessionState::Stopped)
+    }
+
+    /// The status the debugger reported for the breakpoint at `line` of `path`.
+    pub fn breakpoint_status(&self, path: &str, line: u32) -> Option<&BreakpointStatus> {
+        self.breakpoints
+            .get(path)?
+            .iter()
+            .find(|status| status.requested_line == line || status.line == line)
     }
 }
 
@@ -463,8 +516,9 @@ pub struct ActiveDocument {
 pub struct Hooks {
     /// The focused document and selection (installed by the editor).
     pub active_document: Callback<(), Option<ActiveDocument>>,
-    /// Save every modified document (installed by the editor).
-    pub save_all: Callback<(), ()>,
+    /// Save every modified document and report whether all saves succeeded
+    /// (installed by the editor).
+    pub save_all: Callback<Option<Callback<bool>>, ()>,
     /// Save the document at this path, then report whether it worked
     /// (installed by the editor).
     pub save: Callback<(String, Callback<bool>), ()>,
@@ -477,7 +531,11 @@ impl Default for Hooks {
     fn default() -> Self {
         Self {
             active_document: Callback::new(|()| None),
-            save_all: Callback::new(|()| ()),
+            save_all: Callback::new(|done: Option<Callback<bool>>| {
+                if let Some(done) = done {
+                    done.run(true);
+                }
+            }),
             save: Callback::new(|(_, done): (String, Callback<bool>)| done.run(true)),
             insert: Callback::new(|_: String| false),
         }
@@ -496,6 +554,10 @@ pub struct App {
     /// until then "nothing is open" is not yet a fact worth showing.
     pub starting: RwSignal<bool>,
     pub settings: RwSignal<Settings>,
+    /// Incremented after `settings_save` has been applied by the backend, so
+    /// views that ask the backend using settings (such as the file tree) reload
+    /// after the new settings are in place.
+    pub settings_saved: RwSignal<u64>,
     /// Whether the system asks for a dark appearance.
     pub system_dark: RwSignal<bool>,
     pub workspace: RwSignal<Option<WorkspaceInfo>>,
@@ -520,8 +582,9 @@ pub struct App {
     pub breakpoints: RwSignal<BTreeMap<String, Vec<SourceBreakpoint>>>,
     pub debug: RwSignal<DebugState>,
 
-    /// Paths reported changed on disk, most recent batch.
-    pub fs_changed: RwSignal<Vec<String>>,
+    /// Paths reported changed on disk, kept in a short ring so rapid batches
+    /// are never dropped before effects drain them.
+    pub fs_changed: RwSignal<FsChanges>,
 
     pub overlay: RwSignal<Overlay>,
     pub toasts: RwSignal<Vec<Toast>>,
@@ -534,6 +597,8 @@ pub struct App {
     commands: RwSignal<Vec<Command>>,
     hooks: RwSignal<Hooks>,
     next_id: StoredValue<u32>,
+    settings_saving: StoredValue<bool>,
+    settings_dirty: StoredValue<bool>,
     /// The owner of everything that lives as long as the application.
     root: StoredValue<Owner>,
 }
@@ -557,6 +622,7 @@ impl App {
             }),
             starting: RwSignal::new(true),
             settings: RwSignal::new(Settings::default()),
+            settings_saved: RwSignal::new(0),
             system_dark: RwSignal::new(crate::theme::system_prefers_dark()),
             workspace: RwSignal::new(None),
             recent: RwSignal::new(Vec::new()),
@@ -574,7 +640,7 @@ impl App {
             selected_build: RwSignal::new(None),
             breakpoints: RwSignal::new(BTreeMap::new()),
             debug: RwSignal::new(DebugState::default()),
-            fs_changed: RwSignal::new(Vec::new()),
+            fs_changed: RwSignal::new(FsChanges::default()),
             overlay: RwSignal::new(Overlay::None),
             toasts: RwSignal::new(Vec::new()),
             menu: RwSignal::new(None),
@@ -584,6 +650,8 @@ impl App {
             commands: RwSignal::new(Vec::new()),
             hooks: RwSignal::new(Hooks::default()),
             next_id: StoredValue::new(1),
+            settings_saving: StoredValue::new(false),
+            settings_dirty: StoredValue::new(false),
             root: StoredValue::new(Owner::current().unwrap_or_default()),
         };
         provide_context(app);
@@ -623,12 +691,28 @@ impl App {
     }
 
     /// Write the current settings (including the panel layout) to disk.
+    /// Concurrent saves are serialised so an earlier snapshot can never
+    /// overwrite a later one.
     pub fn save_settings(&self) {
-        let mut settings = self.settings.get_untracked();
-        settings.layout = self.layout.get_untracked();
+        self.settings_dirty.set_value(true);
+        if self.settings_saving.get_value() {
+            return;
+        }
+        self.settings_saving.set_value(true);
+        let app = *self;
         spawn(async move {
-            if let Err(error) = api::settings_save(&settings).await {
-                log::error!("Could not save the settings: {error}");
+            loop {
+                app.settings_dirty.set_value(false);
+                let mut settings = app.settings.get_untracked();
+                settings.layout = app.layout.get_untracked();
+                match api::settings_save(&settings).await {
+                    Ok(()) => app.settings_saved.update(|n| *n = n.wrapping_add(1)),
+                    Err(error) => log::error!("Could not save the settings: {error}"),
+                }
+                if !app.settings_dirty.get_value() {
+                    app.settings_saving.set_value(false);
+                    return;
+                }
             }
         });
     }
@@ -1069,14 +1153,30 @@ impl App {
         });
     }
 
+    /// Save every modified document and wait until all writes finish;
+    /// returns `false` if any save failed.
+    pub async fn save_all(&self) -> bool {
+        let (done, wait) = futures::channel::oneshot::channel::<bool>();
+        let done = std::sync::Mutex::new(Some(done));
+        let notify = self.lasting(|| {
+            Callback::new(move |ok: bool| {
+                if let Some(done) = done.lock().ok().and_then(|mut done| done.take()) {
+                    let _ = done.send(ok);
+                }
+            })
+        });
+        self.hooks().save_all.run(Some(notify));
+        wait.await.unwrap_or(false)
+    }
+
     /// Start a task in the run log, saving modified files first.
     pub fn run_task(&self, task: TaskSpec) {
         let app = *self;
-        app.hooks().save_all.run(());
         app.reveal_panel(PanelId::RunLog);
         spawn(async move {
-            // Give the saves a moment to reach the disk before the build reads it.
-            crate::util::sleep(60).await;
+            if !app.save_all().await {
+                return;
+            }
             match api::task_run(&task, 120, 30).await {
                 Ok(_) => {}
                 Err(error) => app.error(&format!("Could not start “{}”", task.label), &error),
@@ -1280,5 +1380,21 @@ mod tests {
             ..file.clone()
         };
         assert_eq!(diff.title(), "a.rs (staged)");
+    }
+
+    #[test]
+    fn rapid_fs_change_batches_are_not_lost() {
+        let mut log = FsChanges::default();
+        let mut reader_a = log.serial();
+        log.push(vec!["/w/a.rs".into()]);
+        log.push(vec!["/w/b.rs".into()]);
+        let mut reader_b = log.serial();
+        log.push(vec!["/w/c.rs".into()]);
+        assert_eq!(
+            log.since(&mut reader_a),
+            vec!["/w/a.rs", "/w/b.rs", "/w/c.rs"]
+        );
+        assert!(log.since(&mut reader_a).is_empty());
+        assert_eq!(log.since(&mut reader_b), vec!["/w/c.rs"]);
     }
 }

@@ -23,31 +23,56 @@ use quark_ui_kit::{
 
 use crate::shell::PanelVisible;
 
+/// Browser state that outlives the panel (for example, while it is dragged
+/// to another dock).
+#[derive(Clone, Copy)]
+pub struct BrowserStore {
+    state: RwSignal<BrowserState>,
+    address: RwSignal<String>,
+    available: RwSignal<bool>,
+    console_open: RwSignal<bool>,
+    console: RwSignal<Vec<ConsoleEntry>>,
+}
+
+impl BrowserStore {
+    pub fn provide() -> Self {
+        let store = Self {
+            state: RwSignal::new(BrowserState::default()),
+            address: RwSignal::new(String::new()),
+            available: RwSignal::new(true),
+            console_open: RwSignal::new(false),
+            console: RwSignal::new(Vec::new()),
+        };
+        provide_context(store);
+        ipc::on::<BrowserState>(events::BROWSER_STATE, move |new| {
+            // The address follows the page, unless the user is typing one.
+            let typing = quark_ui_kit::util::active_element().is_some_and(|element| {
+                element.get_attribute("aria-label").as_deref() == Some("Address")
+            });
+            if !typing && store.state.with_untracked(|old| old.url != new.url) {
+                store.address.set(new.url.clone());
+            }
+            store.state.set(new);
+        });
+        store
+    }
+}
+
 #[component]
 pub fn BrowserPanel() -> impl IntoView {
     let app = use_app();
+    let store = expect_context::<BrowserStore>();
     let visible = use_context::<PanelVisible>()
         .map(|visible| visible.0)
         .unwrap_or(Signal::stored(true));
     let area = NodeRef::<html::Div>::new();
     let (width, height) = use_element_size(area);
-    let state = RwSignal::new(BrowserState::default());
-    let address = RwSignal::new(String::new());
-    let available = RwSignal::new(true);
-    let console_open = RwSignal::new(false);
-    let console = RwSignal::new(Vec::<ConsoleEntry>::new());
+    let state = store.state;
+    let address = store.address;
+    let available = store.available;
+    let console_open = store.console_open;
+    let console = store.console;
     let serial = StoredValue::new(0u32);
-
-    ipc::on::<BrowserState>(events::BROWSER_STATE, move |new| {
-        // The address follows the page, unless the user is typing one.
-        let typing = quark_ui_kit::util::active_element().is_some_and(|element| {
-            element.get_attribute("aria-label").as_deref() == Some("Address")
-        });
-        if !typing && state.with_untracked(|old| old.url != new.url) {
-            address.set(new.url.clone());
-        }
-        state.set(new);
-    });
 
     // Anything of the interface that floats would be hidden behind the
     // native pane, so the pane steps aside for it.
@@ -69,14 +94,14 @@ pub fn BrowserPanel() -> impl IntoView {
         spawn(async move {
             // Let the layout settle; only the newest request goes through.
             sleep(40).await;
-            if serial.get_value() != ticket {
+            if serial.try_get_value() != Some(ticket) {
                 return;
             }
             if !show {
                 _ = api::browser_hide().await;
                 return;
             }
-            let Some(element) = area.get_untracked() else {
+            let Some(element) = area.try_get_untracked().flatten() else {
                 return;
             };
             let rect = element.get_bounding_client_rect();
@@ -90,7 +115,22 @@ pub fn BrowserPanel() -> impl IntoView {
                 height: rect.height(),
             };
             match api::browser_show(None, bounds).await {
-                Ok(now) => state.set(now),
+                Ok(now) => {
+                    if serial.try_get_value() != Some(ticket) {
+                        return;
+                    }
+                    let typing = quark_ui_kit::util::active_element().is_some_and(|element| {
+                        element.get_attribute("aria-label").as_deref() == Some("Address")
+                    });
+                    if !typing
+                        && !now.url.is_empty()
+                        && (state.with_untracked(|old| old.url != now.url)
+                            || address.with_untracked(String::is_empty))
+                    {
+                        address.set(now.url.clone());
+                    }
+                    state.set(now);
+                }
                 Err(error) if error.kind == ErrorKind::Unsupported => available.set(false),
                 Err(error) => app.error("Could not show the browser pane", &error),
             }
@@ -108,7 +148,7 @@ pub fn BrowserPanel() -> impl IntoView {
             return;
         }
         spawn(async move {
-            while console_open.get_untracked() && visible.get_untracked() {
+            while console_open.get_untracked() && visible.try_get_untracked() == Some(true) {
                 if let Ok(entries) = api::browser_console().await
                     && console.with_untracked(|old| old.len() != entries.len())
                 {

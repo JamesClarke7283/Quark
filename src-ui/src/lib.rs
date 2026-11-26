@@ -49,6 +49,7 @@ pub fn Root() -> impl IntoView {
     editor::docs::Docs::provide(app);
     terminal::Terms::provide(app);
     panels::testing::Tests::provide(app);
+    panels::browser::BrowserStore::provide();
     debugger::Debugger::provide(app);
     assistant::Assistant::provide(app);
     boot::start(app);

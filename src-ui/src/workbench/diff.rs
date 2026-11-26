@@ -69,17 +69,23 @@ fn rows_html(diff: &FileDiff) -> (String, bool) {
                 DiffLineKind::Added => (
                     "diff-row diff-add",
                     "+",
-                    line.new_line.and_then(|n| new_tokens.get(n as usize - 1)),
+                    line.new_line
+                        .and_then(|n| n.checked_sub(1))
+                        .and_then(|i| new_tokens.get(i as usize)),
                 ),
                 DiffLineKind::Removed => (
                     "diff-row diff-del",
                     "\u{2212}",
-                    line.old_line.and_then(|n| old_tokens.get(n as usize - 1)),
+                    line.old_line
+                        .and_then(|n| n.checked_sub(1))
+                        .and_then(|i| old_tokens.get(i as usize)),
                 ),
                 DiffLineKind::Context => (
                     "diff-row",
                     " ",
-                    line.new_line.and_then(|n| new_tokens.get(n as usize - 1)),
+                    line.new_line
+                        .and_then(|n| n.checked_sub(1))
+                        .and_then(|i| new_tokens.get(i as usize)),
                 ),
             };
             out.push_str("<div class=\"");
@@ -104,6 +110,7 @@ pub fn DiffView(source: DiffSource) -> impl IntoView {
     let app = use_app();
     let diff = RwSignal::new(None::<Result<FileDiff, String>>);
     let source = StoredValue::new(source);
+    let ticket = StoredValue::new(0u64);
     let working = matches!(source.get_value(), DiffSource::Working { .. });
 
     // A working-tree diff follows the repository and the disk.
@@ -112,14 +119,19 @@ pub fn DiffView(source: DiffSource) -> impl IntoView {
             app.git.track();
             app.fs_changed.track();
         }
+        let my_ticket = ticket.get_value().wrapping_add(1);
+        ticket.set_value(my_ticket);
+        let request = source.get_value();
         spawn(async move {
-            let loaded = match source.get_value() {
+            let loaded = match request {
                 DiffSource::Working { path, target } => api::git_diff_file(&path, target).await,
                 DiffSource::Commit {
                     commit, rel_path, ..
                 } => api::git_diff_commit_file(&commit, &rel_path).await,
             };
-            diff.set(Some(loaded.map_err(|error| error.message)));
+            if ticket.try_get_value() == Some(my_ticket) {
+                diff.try_set(Some(loaded.map_err(|error| error.message)));
+            }
         });
     });
 

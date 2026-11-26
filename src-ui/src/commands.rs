@@ -13,56 +13,18 @@ use crate::workspace;
 
 /// Quit, after asking what to do with unsaved changes.
 pub fn quit(app: App) {
-    let unsaved: Vec<String> = app.tabs.with_untracked(|tabs| {
-        tabs.iter()
-            .filter(|tab| tab.dirty)
-            .map(|tab| tab.title())
-            .collect()
-    });
-    let leave = move || {
-        spawn(async {
-            _ = api::app_quit().await;
-        });
-    };
-    if unsaved.is_empty() {
-        return leave();
-    }
-    let message = match unsaved.as_slice() {
-        [one] => format!("{one} has changes that are not saved."),
-        many => format!(
-            "{} files have changes that are not saved: {}.",
-            many.len(),
-            many.join(", ")
-        ),
-    };
-    app.dialog.set(Some(dialog::DialogState {
-        icon: "",
-        title: "Save your changes before quitting?".to_owned(),
-        message,
-        input: None,
-        buttons: vec![
-            dialog::DialogButton::new("Quit without saving", ButtonKind::Text, move |_| leave()),
-            dialog::DialogButton::cancel(),
-            dialog::DialogButton::new("Save all and quit", ButtonKind::Filled, move |_| {
-                app.hooks().save_all.run(());
-                // Saving takes a moment. Quit when nothing is unsaved any
-                // more; a save that failed has said so and keeps Quark open.
-                spawn(async move {
-                    for _ in 0..80 {
-                        quark_ui_kit::util::sleep(75).await;
-                        if app
-                            .tabs
-                            .with_untracked(|tabs| tabs.iter().all(|tab| !tab.dirty))
-                        {
-                            _ = api::app_quit().await;
-                            return;
-                        }
-                    }
-                });
-            })
-            .primary(),
-        ],
-    }));
+    workspace::confirm_unsaved(
+        app,
+        "Save your changes before quitting?",
+        "Quit without saving",
+        "Save all and quit",
+        move || {
+            spawn(async move {
+                workspace::save_now(app).await;
+                _ = api::app_quit().await;
+            });
+        },
+    );
 }
 
 pub fn register(app: App) {

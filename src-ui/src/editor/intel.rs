@@ -31,6 +31,8 @@ pub struct Completion {
     pub selected: usize,
     /// Where the word being completed starts.
     pub anchor: Pos,
+    /// Where the cursor was when the server computed the items' edits.
+    pub requested_at: Pos,
     /// The server has more; ask again as the user types.
     pub incomplete: bool,
 }
@@ -192,6 +194,7 @@ impl Intel {
                     shown,
                     selected: 0,
                     anchor,
+                    requested_at: at,
                     incomplete: list.incomplete,
                 }));
         });
@@ -249,11 +252,12 @@ impl Intel {
             return;
         };
         let Some(now) = cursor(handle) else { return };
-        // The item's own range was computed when the list was asked for;
-        // what has been typed since belongs to it too.
+        // The item's own range was computed at `requested_at`; shift its end
+        // by whatever was typed or backspaced since so backspacing never
+        // swallows characters to the right of the cursor.
         let (range, text) = match &item.edit {
             Some(edit) if edit.range.start.line == now.line => (
-                Range::new(edit.range.start, now.max(edit.range.end)),
+                completion_edit_range(edit.range, list.requested_at, now),
                 edit.text.clone(),
             ),
             _ => (
@@ -817,8 +821,10 @@ pub fn run_lens(app: App, runnable: Runnable, x: f64, y: f64) {
             .icon("play_arrow"),
             MenuItem::action(format!("Debug {}", runnable.label), move || {
                 let Some(spec) = debug.clone() else { return };
-                app.hooks().save_all.run(());
                 spawn(async move {
+                    if !app.save_all().await {
+                        return;
+                    }
                     if let Err(error) = api::debug_start(&spec).await {
                         app.error("Could not start debugging", &error);
                     }
@@ -827,4 +833,52 @@ pub fn run_lens(app: App, runnable: Runnable, x: f64, y: f64) {
             .icon("bug_report"),
         ],
     );
+}
+
+/// Adjust a server-computed completion edit range for characters typed or
+/// backspaced on the same line since `requested_at`.
+fn completion_edit_range(edit_range: Range, requested_at: Pos, now: Pos) -> Range {
+    if edit_range.end.line != now.line || requested_at.line != now.line {
+        return Range::new(edit_range.start, now.max(edit_range.end));
+    }
+    let delta = i64::from(now.col) - i64::from(requested_at.col);
+    let shifted = (i64::from(edit_range.end.col) + delta)
+        .max(i64::from(now.col))
+        .max(i64::from(edit_range.start.col)) as u32;
+    Range::new(edit_range.start, Pos::new(now.line, shifted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completion_range_handles_typing_and_backspacing() {
+        // `foo|()`: requested at col 3, server replaces 0..3.
+        let edit = Range::new(Pos::new(0, 0), Pos::new(0, 3));
+        let req = Pos::new(0, 3);
+        // Unchanged.
+        assert_eq!(completion_edit_range(edit, req, Pos::new(0, 3)), edit);
+        // Typed `b` -> `foob|()`: replaces 0..4, keeps `()`.
+        assert_eq!(
+            completion_edit_range(edit, req, Pos::new(0, 4)),
+            Range::new(Pos::new(0, 0), Pos::new(0, 4))
+        );
+        // Backspaced `o` -> `fo|()`: replaces 0..2, does NOT eat `(`.
+        assert_eq!(
+            completion_edit_range(edit, req, Pos::new(0, 2)),
+            Range::new(Pos::new(0, 0), Pos::new(0, 2))
+        );
+        // Mid-word `fo|o()`: server replaces 0..3, user backspaces to `f|o()`.
+        let mid_req = Pos::new(0, 2);
+        assert_eq!(
+            completion_edit_range(edit, mid_req, Pos::new(0, 1)),
+            Range::new(Pos::new(0, 0), Pos::new(0, 2))
+        );
+        // Mid-word `fo|o()`: user types `x` -> `fox|o()`, replaces 0..4.
+        assert_eq!(
+            completion_edit_range(edit, mid_req, Pos::new(0, 3)),
+            Range::new(Pos::new(0, 0), Pos::new(0, 4))
+        );
+    }
 }

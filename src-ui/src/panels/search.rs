@@ -77,23 +77,31 @@ pub fn SearchPanel() -> impl IntoView {
         let query = query();
         spawn(async move {
             let outcome = api::search_run(&query).await;
-            if ticket.get_value() != mine {
+            if ticket.try_get_value() != Some(mine) {
                 return;
             }
-            busy.set(false);
+            busy.try_set(false);
             match outcome {
                 Ok(found) => {
-                    problem.set(None);
-                    results.set(Some(found));
+                    problem.try_set(None);
+                    results.try_set(Some(found));
                 }
                 Err(error) if error.kind == quark_protocol::ErrorKind::Cancelled => {}
                 Err(error) => {
-                    results.set(None);
-                    problem.set(Some(error.message));
+                    results.try_set(None);
+                    problem.try_set(Some(error.message));
                 }
             }
         });
     };
+    // A different folder starts with a clean search.
+    Effect::new(move |_| {
+        app.workspace.track();
+        ticket.update_value(|serial| *serial = serial.wrapping_add(1));
+        results.set(None);
+        problem.set(None);
+        busy.set(false);
+    });
     // Options take effect at once; the pattern on Enter.
     Effect::new(move |previous: Option<()>| {
         case.track();

@@ -8,6 +8,8 @@
 mod chat;
 mod providers;
 
+use std::collections::{HashMap, HashSet};
+
 use leptos::prelude::*;
 use quark_protocol::{
     ai::{
@@ -46,6 +48,11 @@ pub struct Assistant {
     /// Whether the next message takes the file being edited along.
     pub with_file: RwSignal<bool>,
     pub oauth: RwSignal<Option<OAuthProgress>>,
+    /// Per-tool-call open/closed preference so streaming updates never
+    /// collapse a card the user expanded.
+    pub tool_open: RwSignal<HashMap<String, bool>>,
+    /// Reasoning blocks the user expanded, keyed by `(message_id, part_index)`.
+    pub reasoning_open: RwSignal<HashSet<(String, usize)>>,
 }
 
 pub fn use_assistant() -> Assistant {
@@ -67,6 +74,8 @@ impl Assistant {
             draft: RwSignal::new(String::new()),
             with_file: RwSignal::new(false),
             oauth: RwSignal::new(None),
+            tool_open: RwSignal::new(HashMap::new()),
+            reasoning_open: RwSignal::new(HashSet::new()),
         };
         provide_context(assistant);
         ipc::on::<AiEventEnvelope>(events::AI_EVENT, move |envelope| {
@@ -100,6 +109,13 @@ impl Assistant {
         // Conversations belong to the folder they were held in.
         Effect::new(move |_| {
             app.workspace.track();
+            if assistant.busy.get_untracked()
+                && let Some(id) = assistant.session_id.get_untracked()
+            {
+                spawn(async move {
+                    _ = api::ai_cancel(&id).await;
+                });
+            }
             assistant.show(None);
             assistant.load_sessions();
         });
@@ -153,6 +169,8 @@ impl Assistant {
                 self.messages.set(Vec::new());
             }
         }
+        self.tool_open.set(HashMap::new());
+        self.reasoning_open.set(HashSet::new());
         self.busy.set(false);
     }
 

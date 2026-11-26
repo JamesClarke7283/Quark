@@ -23,6 +23,8 @@ pub struct DialogInput {
     /// Select only the part before the extension when the dialog opens
     /// (renaming files).
     pub select_stem: bool,
+    /// Allow submitting an empty string (e.g. clearing an optional setting).
+    pub allow_empty: bool,
 }
 
 #[derive(Clone)]
@@ -105,6 +107,52 @@ pub fn prompt(
     validate: Option<Handler<String, Option<String>>>,
     on_submit: impl Fn(String) + Send + Sync + 'static,
 ) {
+    prompt_with(
+        app,
+        title,
+        label,
+        initial,
+        confirm_label,
+        validate,
+        false,
+        on_submit,
+    );
+}
+
+/// Ask for one line of text that may be left empty (for example, to clear a
+/// condition).
+pub fn prompt_optional(
+    app: App,
+    title: impl Into<String>,
+    label: impl Into<String>,
+    initial: impl Into<String>,
+    confirm_label: impl Into<String>,
+    validate: Option<Handler<String, Option<String>>>,
+    on_submit: impl Fn(String) + Send + Sync + 'static,
+) {
+    prompt_with(
+        app,
+        title,
+        label,
+        initial,
+        confirm_label,
+        validate,
+        true,
+        on_submit,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prompt_with(
+    app: App,
+    title: impl Into<String>,
+    label: impl Into<String>,
+    initial: impl Into<String>,
+    confirm_label: impl Into<String>,
+    validate: Option<Handler<String, Option<String>>>,
+    allow_empty: bool,
+    on_submit: impl Fn(String) + Send + Sync + 'static,
+) {
     let initial = initial.into();
     app.dialog.set(Some(DialogState {
         icon: "",
@@ -112,7 +160,8 @@ pub fn prompt(
         message: String::new(),
         input: Some(DialogInput {
             label: label.into(),
-            select_stem: initial.contains('.'),
+            select_stem: !allow_empty && initial.contains('.'),
+            allow_empty,
             // Prompts are often opened from a menu, whose scope ends as it
             // closes; the dialog's text must outlive it.
             value: app.lasting(|| RwSignal::new(initial)),
@@ -153,9 +202,11 @@ fn OpenDialog(dialog: DialogState) -> impl IntoView {
         (Some(value), Some(validate)) => validate.with_value(|validate| validate.run(value.get())),
         _ => None,
     });
+    let allow_empty = input.as_ref().is_some_and(|input| input.allow_empty);
     let blocked = Memo::new(move |_| {
         problem.get().is_some()
-            || value.is_some_and(|value| value.with(|text| text.trim().is_empty()))
+            || (!allow_empty
+                && value.is_some_and(|value| value.with(|text| text.trim().is_empty())))
     });
 
     let select_stem = input.as_ref().is_some_and(|input| input.select_stem);

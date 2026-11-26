@@ -9,7 +9,7 @@ use leptos::{html, prelude::*};
 #[component]
 pub fn TextField(
     value: RwSignal<String>,
-    #[prop(optional, into)] placeholder: String,
+    #[prop(optional, into)] placeholder: TextProp,
     /// Leading icon.
     #[prop(optional)]
     icon: &'static str,
@@ -47,7 +47,7 @@ pub fn TextField(
                 autocomplete="off"
                 autocapitalize="off"
                 aria-label=(!label.is_empty()).then_some(label)
-                placeholder=placeholder
+                placeholder=move || placeholder.get()
                 disabled=move || disabled.get()
                 prop:value=move || value.get()
                 on:input=move |event| value.set(event_target_value(&event))

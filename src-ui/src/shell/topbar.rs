@@ -6,11 +6,7 @@
 
 use leptos::prelude::*;
 use quark_protocol::settings::DockSide;
-use quark_ui_kit::{
-    prelude::*,
-    ui::logo::Logo,
-    util::{display_path, is_mac},
-};
+use quark_ui_kit::{prelude::*, ui::logo::Logo, util::display_path};
 
 use crate::workspace;
 
@@ -37,6 +33,7 @@ pub fn TopBar() -> impl IntoView {
         let items = vec![
             MenuItem::label("File"),
             MenuItem::command(app, "file.new"),
+            MenuItem::command(app, "file.open"),
             MenuItem::command(app, "workspace.openFolder").titled("Open folder…"),
             MenuItem::command(app, "workspace.close")
                 .disabled(app.workspace.with_untracked(Option::is_none)),
@@ -50,6 +47,8 @@ pub fn TopBar() -> impl IntoView {
             MenuItem::command(app, "settings.keyboard"),
             MenuItem::command(app, "workbench.welcome").titled("Start page"),
             MenuItem::command(app, "app.about"),
+            MenuItem::Separator,
+            MenuItem::command(app, "app.quit"),
         ];
         open_menu_for(app, &event, items);
     };
@@ -74,8 +73,7 @@ pub fn TopBar() -> impl IntoView {
                 let path = recent.path.clone();
                 items.push(
                     MenuItem::action(display_path(&recent.path, Some(&home)), move || {
-                        let path = path.clone();
-                        spawn(async move { workspace::open(app, path, false).await });
+                        workspace::open_confirmed(app, path.clone());
                     })
                     .icon("folder"),
                 );
@@ -160,7 +158,7 @@ pub fn TopBar() -> impl IntoView {
             >
                 <span class="icon text-[1.125rem]" aria-hidden="true">"search"</span>
                 <span class="min-w-0 flex-1 truncate text-left">"Search files, symbols and commands"</span>
-                <Kbd keys=if is_mac() { "⌘P" } else { "Ctrl+P" } />
+                {move || app.key_label("workbench.goToFile").map(|keys| view! { <Kbd keys=keys /> })}
             </button>
             <div class="min-w-2 flex-1"></div>
             <div class="flex flex-none items-center">

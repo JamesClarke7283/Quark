@@ -130,7 +130,7 @@ async fn project_folder(file: &str, home: &str) -> String {
 
 fn subscribe(app: App) {
     ipc::on::<FsChanged>(events::FS_CHANGED, move |change| {
-        app.fs_changed.set(change.paths)
+        app.fs_changed.update(|log| log.push(change.paths));
     });
     ipc::on::<serde_json::Value>(events::GIT_CHANGED, move |_| app.refresh_git());
     ipc::on::<FileDiagnostics>(events::LANG_DIAGNOSTICS, move |report| {
@@ -244,7 +244,7 @@ fn on_debug_event(app: App, envelope: DebugEventEnvelope) {
             {
                 let at =
                     quark_protocol::Range::point(quark_protocol::Pos::new(frame.line, frame.col));
-                app.open_file(path.clone(), Some(at));
+                app.open_file_with(path.clone(), Some(at), false, !util::focus_in_text_input());
             }
             app.debug.update(|debug| {
                 debug.active = Some(session);
@@ -258,6 +258,15 @@ fn on_debug_event(app: App, envelope: DebugEventEnvelope) {
             });
         }
         DebugEvent::Error { message } => app.toast(Toast::error(message)),
+        DebugEvent::Breakpoints { path, breakpoints } => {
+            app.debug.update(|debug| {
+                if breakpoints.is_empty() {
+                    debug.breakpoints.remove(&path);
+                } else {
+                    debug.breakpoints.insert(path, breakpoints);
+                }
+            });
+        }
         DebugEvent::Ended => {
             app.debug.update(|debug| {
                 debug.sessions.retain(|info| info.id != session);
@@ -271,11 +280,14 @@ fn on_debug_event(app: App, envelope: DebugEventEnvelope) {
                 if debug.active == Some(session) {
                     debug.active = debug.sessions.last().map(|info| info.id);
                 }
+                if debug.sessions.is_empty() {
+                    debug.breakpoints.clear();
+                }
             });
         }
-        // Output, breakpoint verification and exit codes are shown by the
-        // debug panels, which listen for themselves.
-        DebugEvent::Output { .. } | DebugEvent::Breakpoints { .. } | DebugEvent::Exited { .. } => {}
+        // Output and exit codes are shown by the debug panels, which listen for
+        // themselves.
+        DebugEvent::Output { .. } | DebugEvent::Exited { .. } => {}
     }
 }
 
@@ -316,6 +328,10 @@ fn install_keys(app: App) {
             // Modal surfaces own the keyboard while they are open.
             if app.dialog.with_untracked(Option::is_some)
                 || app.menu.with_untracked(Option::is_some)
+                || matches!(
+                    app.overlay.get_untracked(),
+                    Overlay::Settings(_) | Overlay::About
+                )
             {
                 return;
             }

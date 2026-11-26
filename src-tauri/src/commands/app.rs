@@ -27,6 +27,7 @@ pub fn settings_load(state: App<'_>) -> (Settings, Option<String>) {
 pub async fn settings_save(state: App<'_>, settings: Settings) -> Result<()> {
     state.store.save_settings(&settings)?;
     let lang = settings.lang.clone();
+    state.ai.set_instructions(settings.ai.instructions.clone());
     *state.settings.write() = settings;
     state.lang.update_settings(lang).await;
     Ok(())

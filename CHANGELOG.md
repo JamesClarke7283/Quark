@@ -5,6 +5,49 @@ All notable changes to Quark are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Versions below 1.0
 are alpha quality.
 
+## Unreleased
+
+### Added
+
+- Quick Open supports `file:line` and `file:line:col` suffixes and opens the
+  first match when Enter is pressed while results are still loading.
+- Markdown preview assigns GitHub-style anchor `id` attributes to headings and
+  scrolls smoothly to `#section` links.
+- Debug Console keeps command history (`ArrowUp` / `ArrowDown`), and unverified
+  breakpoints are marked in both the gutter and the Breakpoints list.
+- Terminals support `Shift+PageUp` / `Shift+PageDown` scrollback, a "Jump to
+  bottom" button while scrolled up, and live `terminal.cursor_blink` blinking.
+
+### Fixed
+
+- Closing or switching folders now asks what to do with unsaved changes, saves
+  the outgoing session, resets stale breakpoints/language state, and drops old
+  workspace documents in `quark-lang`.
+- `settings_save` now updates assistant instructions live, serialises
+  concurrent writes, and triggers live Explorer reloads when file visibility
+  filters change; editor indentation, bracket/auto-indent, Git gutter, and
+  `git.sign_off` settings now take effect live.
+- `insert_final_newline` appends the trailing newline through the editor buffer
+  instead of mutating only the saved string, preventing mirror-drift warnings
+  and false disk-reload conflicts.
+- Saving before running tasks, tests, and debug sessions now awaits completion
+  rather than racing on a fixed delay; breakpoint updates and debugger stop
+  fetches are serialised/generation-guarded.
+- Clicking a call stack frame moves the editor execution highlight; clearing a
+  breakpoint condition or log message now accepts empty input.
+- Completion acceptance after Backspace no longer overwrites characters to the
+  right of the cursor.
+- Browser panel state is root-owned so dragging the panel between docks keeps
+  its URL and console history without leaking listeners; assistant tool cards
+  and thinking blocks keep their expanded state during streaming.
+- Right-click "Close other tabs" keeps the clicked tab; Run log "Run again"
+  re-runs the displayed task (such as Build) instead of always running the Run
+  target; Settings and About close immediately on Escape; Keyboard shortcuts
+  display editor shortcuts and search by them; Outline refreshes when language
+  servers finish starting and collapses nested symbols recursively; status bar
+  cursor info clears on non-text tabs; rapid file-watcher batches are buffered
+  instead of overwritten.
+
 ## 0.1.0 — 2026-11-25
 
 The first tagged release.

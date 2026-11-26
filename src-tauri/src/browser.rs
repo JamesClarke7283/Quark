@@ -58,7 +58,8 @@ add('error',['Unhandled promise rejection: '+(e.reason&&e.reason.message||e.reas
 /// Finds the element a tool call names: a reference from the last snapshot,
 /// else a CSS selector.
 const FIND: &str = r#"function find(target){
-var el=document.querySelector('[data-quark-ref="'+String(target).replace(/"/g,'')+'"]');
+var el=null;
+try{el=document.querySelector('[data-quark-ref="'+String(target).replace(/["\\]/g,'')+'"]');}catch(e){}
 if(!el){try{el=document.querySelector(target);}catch(e){}}
 if(!el)throw new Error('No element matches '+target+'. Take a new snapshot: the page may have changed.');
 return el;}
@@ -174,9 +175,15 @@ pub fn normalize_url(text: &str) -> Result<tauri::Url> {
     } else {
         format!("https://{typed}")
     };
-    with_scheme
+    let url: tauri::Url = with_scheme
         .parse()
-        .map_err(|_| Error::invalid(format!("\u{201c}{typed}\u{201d} is not a web address.")))
+        .map_err(|_| Error::invalid(format!("\u{201c}{typed}\u{201d} is not a web address.")))?;
+    if !allowed(&url) {
+        return Err(Error::invalid(
+            "That address belongs to Quark and cannot be opened in the browser pane.",
+        ));
+    }
+    Ok(url)
 }
 
 /// Whether the pane may load `url`. The IDE's own origin is off limits: a
@@ -527,7 +534,13 @@ mod pane {
 
         /// The console entries the assistant has not seen yet, as text.
         pub async fn console_report(&self, app: &AppHandle) -> Result<String> {
-            webview(app).ok_or_else(not_open)?;
+            if webview(app).is_none() {
+                return Err(if self.is_open(app) {
+                    no_page()
+                } else {
+                    not_open()
+                });
+            }
             self.collect_console(app).await;
             let mut data = self.data.lock();
             let fresh: Vec<String> = data.console[data.console_seen.min(data.console.len())..]
@@ -774,6 +787,8 @@ mod tests {
         assert_eq!(url("").unwrap(), "about:blank");
         assert!(url("file:///etc/passwd").is_err());
         assert!(url("tauri://localhost").is_err());
+        assert!(url("http://tauri.localhost/index.html").is_err());
+        assert!(url("https://ipc.localhost/").is_err());
 
         let allows = |text: &str| allowed(&text.parse().unwrap());
         assert!(allows("https://example.org/"));

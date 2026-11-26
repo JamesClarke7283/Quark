@@ -472,6 +472,9 @@
     pointer-events: none;
     border-radius: 2px;
   }
+  .term[data-focused] .term-cursor[data-blink] {
+    animation: var(--animate-caret);
+  }
   .term:not([data-focused]) .term-cursor {
     background: transparent;
     box-shadow: inset 0 0 0 1px var(--color-primary);

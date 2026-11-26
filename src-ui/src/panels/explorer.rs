@@ -44,16 +44,18 @@ impl Tree {
         let tree = *self;
         spawn(async move {
             match api::fs_read_dir(&dir).await {
-                Ok(entries) => tree.dirs.update(|dirs| {
-                    dirs.insert(dir, entries);
-                }),
+                Ok(entries) => {
+                    tree.dirs.try_update(|dirs| {
+                        dirs.insert(dir, entries);
+                    });
+                }
                 Err(error) => {
                     // The directory is gone or unreadable: forget it.
                     log::debug!("Could not list {dir}: {error}");
-                    tree.dirs.update(|dirs| {
+                    tree.dirs.try_update(|dirs| {
                         dirs.remove(&dir);
                     });
-                    tree.expanded.update(|expanded| {
+                    tree.expanded.try_update(|expanded| {
                         expanded.remove(&dir);
                     });
                 }
@@ -256,13 +258,39 @@ impl Tree {
                 spawn(async move {
                     match api::fs_rename(&from, &to).await {
                         Ok(()) => {
-                            // Open tabs follow the file.
+                            // Open tabs, expanded folders and breakpoints follow the rename.
                             app.tabs.update(|tabs| {
                                 for tab in tabs.iter_mut() {
-                                    if let TabKind::File { path } = &mut tab.kind
-                                        && is_within(&from, path)
-                                    {
-                                        *path = format!("{to}{}", &path[from.len()..]);
+                                    match &mut tab.kind {
+                                        TabKind::File { path } | TabKind::Diff { path, .. }
+                                            if is_within(&from, path) =>
+                                        {
+                                            *path = format!("{to}{}", &path[from.len()..]);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            });
+                            tree.expanded.update(|expanded| {
+                                let moved: Vec<String> = expanded
+                                    .iter()
+                                    .filter(|path| is_within(&from, path))
+                                    .cloned()
+                                    .collect();
+                                for old in moved {
+                                    expanded.remove(&old);
+                                    expanded.insert(format!("{to}{}", &old[from.len()..]));
+                                }
+                            });
+                            app.breakpoints.update(|all| {
+                                let moved: Vec<String> = all
+                                    .keys()
+                                    .filter(|path| is_within(&from, path))
+                                    .cloned()
+                                    .collect();
+                                for old in moved {
+                                    if let Some(points) = all.remove(&old) {
+                                        all.insert(format!("{to}{}", &old[from.len()..]), points);
                                     }
                                 }
                             });
@@ -295,6 +323,10 @@ impl Tree {
                         for id in closing {
                             app.close_tab(id);
                         }
+                        tree.expanded
+                            .update(|expanded| expanded.retain(|open| !is_within(&path, open)));
+                        app.breakpoints
+                            .update(|all| all.retain(|open, _| !is_within(&path, open)));
                         if let Some(dir) = parent_dir(&path) {
                             tree.load(dir.to_owned());
                         }
@@ -475,10 +507,22 @@ pub fn Explorer() -> impl IntoView {
         rows,
     };
 
+    let filter_of = move || {
+        app.settings.with_untracked(|settings| {
+            (
+                settings.files.show_hidden,
+                settings.files.show_ignored,
+                settings.files.hidden_names.clone(),
+            )
+        })
+    };
+    let loaded_filter = StoredValue::new(filter_of());
+
     // A new folder: load its root and whatever was expanded last time.
     Effect::new(move |_| {
         dirs.set(HashMap::new());
         selected.set(None);
+        loaded_filter.set_value(filter_of());
         if let Some(root) = root.get() {
             tree.load(root);
         }
@@ -502,8 +546,11 @@ pub fn Explorer() -> impl IntoView {
     });
 
     // Changes on disk: reload the listings they affect.
+    let fs_seen = StoredValue::new(app.fs_changed.with_untracked(|log| log.serial()));
     Effect::new(move |_| {
-        let changed = app.fs_changed.get();
+        let mut seen = fs_seen.get_value();
+        let changed = app.fs_changed.with(|log| log.since(&mut seen));
+        fs_seen.set_value(seen);
         let mut reload = BTreeSet::new();
         dirs.with_untracked(|dirs| {
             for path in &changed {
@@ -520,6 +567,24 @@ pub fn Explorer() -> impl IntoView {
         for dir in reload {
             tree.load(dir);
         }
+    });
+
+    // Listing filters (hidden / ignored / excluded names) take effect once
+    // the backend has accepted the saved settings.
+    Effect::new(move |previous: Option<u64>| {
+        let saved = app.settings_saved.get();
+        if previous.is_none() || previous == Some(saved) {
+            return saved;
+        }
+        let current = filter_of();
+        if loaded_filter.get_value() != current {
+            loaded_filter.set_value(current);
+            let loaded: Vec<String> = dirs.with_untracked(|dirs| dirs.keys().cloned().collect());
+            for dir in loaded {
+                tree.load(dir);
+            }
+        }
+        saved
     });
 
     // Follow the active editor.

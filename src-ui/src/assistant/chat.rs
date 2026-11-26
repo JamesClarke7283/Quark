@@ -193,9 +193,23 @@ fn ToolCard(
 ) -> impl IntoView {
     let app = use_app();
     let assistant = use_assistant();
-    // A call that waits for an answer, or failed, shows its details.
-    let open = RwSignal::new(matches!(status, ToolStatus::AwaitingApproval));
+    // A call that waits for an answer opens by default; once the user toggles
+    // a card, that preference survives streaming redraws.
+    let default_open = matches!(status, ToolStatus::AwaitingApproval);
     let call = StoredValue::new(call_id);
+    let open = move || {
+        assistant
+            .tool_open
+            .with(|map| map.get(&call.get_value()).copied())
+            .unwrap_or(default_open)
+    };
+    let toggle_open = move |_| {
+        let next = !open();
+        let id = call.get_value();
+        assistant.tool_open.update(|map| {
+            map.insert(id, next);
+        });
+    };
     let decide = move |decision: ToolDecision| {
         let Some(session) = assistant.session_id.get_untracked() else {
             return;
@@ -239,12 +253,12 @@ fn ToolCard(
     let waiting = status == ToolStatus::AwaitingApproval;
     view! {
         <div class="overflow-hidden rounded-lg bg-surface-container-high text-sm">
-            <button type="button" class="state flex w-full items-center gap-2 px-3 py-2 text-left" on:click=move |_| open.update(|open| *open = !*open)>
+            <button type="button" class="state flex w-full items-center gap-2 px-3 py-2 text-left" on:click=toggle_open>
                 <span class="icon flex-none text-[1.125rem] text-on-surface-variant" aria-hidden="true">{tool_icon(&name)}</span>
                 <span class="min-w-0 flex-1 truncate">{summary}</span>
                 {indicator}
             </button>
-            <Show when=move || open.get()>
+            <Show when=open>
                 <div class="flex flex-col gap-2 px-3 pb-3">
                     {diff
                         .is_none()
@@ -355,13 +369,16 @@ fn MessageView(message: Message) -> impl IntoView {
         }
         .into_any();
     }
+    let assistant = use_assistant();
+    let message_id = StoredValue::new(message.id);
     view! {
         <div class="flex flex-col gap-2">
             {move || {
                 parts
                     .get()
                     .into_iter()
-                    .map(|part| match part {
+                    .enumerate()
+                    .map(|(index, part)| match part {
                         AiPart::Text { text } => {
                             let html = crate::markdown::render_chat(&text);
                             view! {
@@ -373,16 +390,43 @@ fn MessageView(message: Message) -> impl IntoView {
                             }
                                 .into_any()
                         }
-                        AiPart::Reasoning { text } => view! {
-                            <details class="group rounded-lg text-xs text-on-surface-variant">
-                                <summary class="state flex w-fit cursor-pointer list-none items-center gap-1 rounded-full py-0.5 pr-2.5 pl-1.5">
-                                    <span class="icon text-[1rem] transition-transform group-open:rotate-90" aria-hidden="true">"chevron_right"</span>
-                                    "Thinking"
-                                </summary>
-                                <div class="selectable mt-1 border-l-2 border-outline-variant pl-3 whitespace-pre-wrap italic">{text}</div>
-                            </details>
+                        AiPart::Reasoning { text } => {
+                            let key = (message_id.get_value(), index);
+                            let toggle_key = key.clone();
+                            let open = Signal::derive(move || {
+                                assistant.reasoning_open.with(|set| set.contains(&key))
+                            });
+                            view! {
+                                <div class="rounded-lg text-xs text-on-surface-variant">
+                                    <button
+                                        type="button"
+                                        class="state flex w-fit cursor-pointer items-center gap-1 rounded-full py-0.5 pr-2.5 pl-1.5"
+                                        aria-expanded=move || if open.get() { "true" } else { "false" }
+                                        on:click=move |_| {
+                                            let key = toggle_key.clone();
+                                            assistant.reasoning_open.update(|set| {
+                                                if !set.remove(&key) {
+                                                    set.insert(key);
+                                                }
+                                            });
+                                        }
+                                    >
+                                        <span
+                                            class="icon text-[1rem] transition-transform"
+                                            style:transform=move || if open.get() { "rotate(90deg)" } else { "none" }
+                                            aria-hidden="true"
+                                        >
+                                            "chevron_right"
+                                        </span>
+                                        "Thinking"
+                                    </button>
+                                    <Show when=move || open.get()>
+                                        <div class="selectable mt-1 border-l-2 border-outline-variant pl-3 whitespace-pre-wrap italic">{text.clone()}</div>
+                                    </Show>
+                                </div>
+                            }
+                                .into_any()
                         }
-                            .into_any(),
                         AiPart::ToolCall { call_id, name, args, summary, status, result } => {
                             view! { <ToolCard call_id=call_id name=name args=args summary=summary status=status result=result /> }.into_any()
                         }

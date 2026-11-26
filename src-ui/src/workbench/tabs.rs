@@ -59,7 +59,20 @@ fn tab_menu(app: App, tab: &Tab) -> Vec<MenuItem> {
     let pinned = tab.pinned;
     let mut items = vec![
         MenuItem::action("Close", move || request_close(app, id)).keys(app.key_label("tab.close")),
-        MenuItem::command(app, "tab.closeOthers"),
+        MenuItem::action("Close other tabs", move || {
+            let others: Vec<TabId> = app.tabs.with_untracked(|tabs| {
+                tabs.iter()
+                    .filter(|tab| tab.id != id && !tab.dirty && !tab.pinned)
+                    .map(|tab| tab.id)
+                    .collect()
+            });
+            if !others.is_empty() {
+                app.active_tab.set(Some(id));
+                for other in others {
+                    app.close_tab(other);
+                }
+            }
+        }),
         MenuItem::command(app, "tab.closeAll"),
         MenuItem::Separator,
         MenuItem::action(if pinned { "Unpin tab" } else { "Pin tab" }, move || {

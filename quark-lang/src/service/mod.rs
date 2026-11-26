@@ -425,14 +425,19 @@ impl LangService {
         inner.state.lock().generation += 1;
         inner.stop_all().await;
         inner.clear_diagnostics();
-        {
+        let closed_paths: Vec<String> = {
             let mut state = inner.state.lock();
             state.root = root.clone();
             state.settings = settings;
             state.known_files.clear();
+            let paths = state.docs.drain().map(|(_, doc)| doc.path).collect();
             for slot in &mut state.slots {
                 *slot = SlotState::default();
             }
+            paths
+        };
+        for path in closed_paths {
+            inner.index.set_overlay(std::path::Path::new(&path), None);
         }
         *inner.tokens.lock() = Tokens::default();
         inner.index.set_root(root);

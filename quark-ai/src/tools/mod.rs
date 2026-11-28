@@ -5,8 +5,9 @@
 //! described to the user, and running them.
 
 mod command;
+mod extend;
 pub(crate) mod fetch;
-mod files;
+pub(crate) mod files;
 pub(crate) mod output;
 pub(crate) mod path;
 
@@ -19,7 +20,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::clip,
     host::{BrowserAction, ToolHost},
+    mcp::{self, Mcp, Snapshot},
     net::HttpClients,
+    skills::SkillDirs,
     wire::ToolSpec,
 };
 use output::{DISPLAY_OUTPUT_LIMIT, MODEL_OUTPUT_LIMIT, cap};
@@ -35,6 +38,22 @@ pub(crate) enum Class {
     /// Runs programs, drives the browser or reaches the network.
     Act,
 }
+
+impl Class {
+    /// Whether the user is asked before a tool of this class runs under
+    /// `policy`.
+    pub(crate) fn needs_approval(self, policy: ApprovalPolicy) -> bool {
+        !matches!(
+            (self, policy),
+            (Class::Read, _) | (_, ApprovalPolicy::Auto) | (Class::Edit, ApprovalPolicy::AutoEdit)
+        )
+    }
+}
+
+/// The tool that loads a skill; offered only when there are skills.
+const SKILL_TOOL: &str = "skill";
+/// The most tools a request may carry: what providers accept.
+const MAX_TOOLS: usize = 128;
 
 /// One tool as it is declared.
 pub(crate) struct ToolDef {
@@ -321,6 +340,75 @@ const TOOLS: &[ToolDef] = &[
         params: &[],
     },
     ToolDef {
+        name: SKILL_TOOL,
+        description: "Load a skill: instructions for one kind of task, listed under Skills. \
+                      Call it with the skill's name before you start such a task. With `file`, \
+                      read one of the files that come with the skill instead.",
+        class: Class::Read,
+        params: &[
+            ("name", "string", "The skill's name.", true),
+            (
+                "file",
+                "string",
+                "A file of the skill to read, relative to the skill's folder.",
+                false,
+            ),
+        ],
+    },
+    ToolDef {
+        name: "mcp_servers",
+        description: "List the MCP (Model Context Protocol) servers that are configured: \
+                      whether each one is connected, the tools it offers, and, when one failed \
+                      to start, why.",
+        class: Class::Read,
+        params: &[],
+    },
+    ToolDef {
+        name: "mcp_add_server",
+        description: "Connect an MCP server, or replace the definition of one, and start it. Its \
+                      tools are yours from the next step on, named mcp__<server>__<tool>. Use it \
+                      when a task needs a service you have no tool for and an MCP server for it \
+                      exists. `config` is the server's entry in Claude's `mcpServers` format: \
+                      {\"command\": \"npx\", \"args\": [\"-y\", \"some-server\"], \"env\": {\"KEY\": \
+                      \"value\"}} for a program that is started, or {\"type\": \"http\", \"url\": \
+                      \"https://example.com/mcp\", \"headers\": {\"Authorization\": \"Bearer \
+                      ${TOKEN}\"}} for a server reached over the network. ${NAME} stands for an \
+                      environment variable and ${QUARK_WORKSPACE} for the open folder. Never make \
+                      up a key or token: ask the user for it, or refer to an environment variable.",
+        class: Class::Act,
+        params: &[
+            (
+                "name",
+                "string",
+                "A short name for the server: letters, digits, hyphens and underscores.",
+                true,
+            ),
+            ("config", "object", "The server's definition.", true),
+            (
+                "scope",
+                "string",
+                "\"user\" (the default) keeps the server for every folder, in the user's own \
+                 configuration. \"workspace\" writes it into the open folder's .quark/mcp.json, \
+                 for a server that belongs to this project and holds no secrets.",
+                false,
+            ),
+        ],
+    },
+    ToolDef {
+        name: "mcp_remove_server",
+        description: "Stop an MCP server and take it out of the configuration.",
+        class: Class::Act,
+        params: &[
+            ("name", "string", "The server's name.", true),
+            (
+                "scope",
+                "string",
+                "\"user\" or \"workspace\"; the server that is in use when omitted.",
+                false,
+            ),
+        ],
+    },
+    ToolDef {
         name: "browser_wait",
         description: "Wait for the page in the browser pane to settle.",
         class: Class::Act,
@@ -359,30 +447,47 @@ impl ToolDef {
             "additionalProperties": false,
         })
     }
-
-    /// Whether the user is asked before the tool runs under `policy`.
-    pub(crate) fn needs_approval(&self, policy: ApprovalPolicy) -> bool {
-        !matches!(
-            (self.class, policy),
-            (Class::Read, _) | (_, ApprovalPolicy::Auto) | (Class::Edit, ApprovalPolicy::AutoEdit)
-        )
-    }
 }
 
 pub(crate) fn find(name: &str) -> Option<&'static ToolDef> {
     TOOLS.iter().find(|tool| tool.name == name)
 }
 
-/// The tools as models are told about them.
-pub(crate) fn specs() -> Vec<ToolSpec> {
-    TOOLS
+/// What the tool called `name` touches. A tool of an MCP server may do
+/// anything, whatever the server says about it: it acts.
+pub(crate) fn class_of(name: &str, servers: &Snapshot) -> Option<Class> {
+    match find(name) {
+        Some(tool) => Some(tool.class),
+        None => servers.find(name).map(|_| Class::Act),
+    }
+}
+
+/// The tools as models are told about them: Quark's own, then those of the
+/// MCP servers that are running.
+pub(crate) fn specs(servers: &Snapshot, with_skills: bool) -> Vec<ToolSpec> {
+    let own = TOOLS
         .iter()
+        .filter(|tool| with_skills || tool.name != SKILL_TOOL)
         .map(|tool| ToolSpec {
             name: tool.name.to_owned(),
             description: tool.description.to_owned(),
             parameters: tool.schema(),
-        })
-        .collect()
+        });
+    let lent = servers.tools.iter().map(|tool| ToolSpec {
+        name: tool.exposed.clone(),
+        description: tool.description.clone(),
+        parameters: tool.schema.clone(),
+    });
+    let all: Vec<ToolSpec> = own.chain(lent).collect();
+    if all.len() > MAX_TOOLS {
+        log::warn!(
+            "{} tools are available but a request can carry {MAX_TOOLS}; the last {} of the MCP \
+             servers are left out",
+            all.len(),
+            all.len() - MAX_TOOLS
+        );
+    }
+    all.into_iter().take(MAX_TOOLS).collect()
 }
 
 /// The tools as the interface lists them.
@@ -403,6 +508,10 @@ pub(crate) struct ToolContext {
     pub http: HttpClients,
     /// Fires when the user cancels the turn.
     pub cancel: CancellationToken,
+    /// The MCP servers, whose tools are called through here.
+    pub mcp: Arc<Mcp>,
+    /// Where the user's skills are.
+    pub skills: SkillDirs,
 }
 
 /// What a tool call came to.
@@ -428,7 +537,7 @@ impl ToolOutcome {
         }
     }
 
-    fn done(ok: bool, text: &str, diff: Option<String>, paths: Vec<String>) -> Self {
+    pub(crate) fn done(ok: bool, text: &str, diff: Option<String>, paths: Vec<String>) -> Self {
         Self {
             model_output: cap(text, MODEL_OUTPUT_LIMIT),
             result: ToolResult {
@@ -557,7 +666,21 @@ pub(crate) fn summarize(name: &str, raw_args: &str, root: Option<&Path>) -> Stri
         "browser_forward" => "Go forward in the browser".into(),
         "browser_reload" => "Reload the page".into(),
         "browser_wait" => "Wait for the page".into(),
-        other => format!("Call {other}"),
+        SKILL_TOOL if get("file").is_empty() => {
+            format!("Load the skill {}", clip(&get("name"), 60))
+        }
+        SKILL_TOOL => format!(
+            "Read {} of the skill {}",
+            clip(&get("file"), 60),
+            clip(&get("name"), 40)
+        ),
+        "mcp_servers" => "Check the MCP servers".into(),
+        "mcp_add_server" => format!("Connect the MCP server {}", clip(&get("name"), 60)),
+        "mcp_remove_server" => format!("Remove the MCP server {}", clip(&get("name"), 60)),
+        other => match mcp::split_exposed(other) {
+            Some((server, tool)) => format!("Call {} on {}", clip(tool, 60), clip(server, 40)),
+            None => format!("Call {other}"),
+        },
     }
 }
 
@@ -565,6 +688,13 @@ pub(crate) fn summarize(name: &str, raw_args: &str, root: Option<&Path>) -> Stri
 /// goes wrong is the result, in words the model can act on.
 pub(crate) async fn run(ctx: &ToolContext, name: &str, raw_args: &str) -> ToolOutcome {
     let Some(tool) = find(name) else {
+        if name.starts_with(mcp::TOOL_PREFIX) {
+            return match parse_args(raw_args) {
+                Ok(Value::Object(arguments)) => ctx.mcp.call(name, arguments, &ctx.cancel).await,
+                Ok(_) => ToolOutcome::failure("The arguments must be a JSON object."),
+                Err(problem) => ToolOutcome::failure(problem),
+            };
+        }
         let known: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
         return ToolOutcome::failure(format!(
             "There is no tool called `{name}`. The tools are: {}.",
@@ -590,6 +720,10 @@ pub(crate) async fn run(ctx: &ToolContext, name: &str, raw_args: &str) -> ToolOu
         "delete_file" => files::delete_file(ctx, &args).await,
         "move_file" => files::move_file(ctx, &args).await,
         "run_command" => command::run_command(ctx, &args).await,
+        SKILL_TOOL => extend::skill(ctx, &args).await,
+        "mcp_servers" => extend::mcp_servers(ctx).await,
+        "mcp_add_server" => extend::mcp_add_server(ctx, &args).await,
+        "mcp_remove_server" => extend::mcp_remove_server(ctx, &args).await,
         "diagnostics" => match optional_text(&args, "path") {
             Ok(path) => {
                 let path = path.map(|path| {

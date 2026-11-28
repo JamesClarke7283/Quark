@@ -8,24 +8,54 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::testing::FakeHost;
+use crate::{mcp::McpPaths, testing::FakeHost};
 
 struct Bench {
     dir: tempfile::TempDir,
+    /// Where the user's own configuration would be.
+    user: tempfile::TempDir,
     host: Arc<FakeHost>,
     context: ToolContext,
+}
+
+/// What the tools work with, for the folder `host` has open and a user
+/// whose configuration is in `user`.
+fn context(host: Arc<FakeHost>, user: &Path) -> ToolContext {
+    let http = HttpClients::new(&Default::default());
+    ToolContext {
+        mcp: Arc::new(Mcp::new(
+            McpPaths {
+                user_file: user.join("mcp.json"),
+                trust_file: user.join("mcp-trust.json"),
+            },
+            Arc::new(quark_protocol::events::NullSink),
+            host.clone(),
+            tokio::runtime::Handle::current(),
+            http.clone(),
+            Arc::new(|_| None),
+        )),
+        skills: SkillDirs {
+            user: user.to_path_buf(),
+            home: None,
+        },
+        host,
+        http,
+        cancel: CancellationToken::new(),
+    }
 }
 
 impl Bench {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
         let host = FakeHost::with_root(dir.path());
-        let context = ToolContext {
-            host: host.clone(),
-            http: HttpClients::new(&Default::default()),
-            cancel: CancellationToken::new(),
-        };
-        Self { dir, host, context }
+        let context = context(host.clone(), user.path());
+        Self {
+            dir,
+            user,
+            host,
+            context,
+        }
     }
 
     fn write(&self, name: &str, content: &str) {
@@ -525,11 +555,7 @@ async fn bad_calls_are_explained_to_the_model() {
     );
 
     // Without a folder the file tools say so.
-    let homeless = ToolContext {
-        host: FakeHost::without_root(),
-        http: HttpClients::new(&Default::default()),
-        cancel: CancellationToken::new(),
-    };
+    let homeless = context(FakeHost::without_root(), bench.user.path());
     let message = run(&homeless, "read_file", "{\"path\":\"a\"}")
         .await
         .model_output;
@@ -607,7 +633,7 @@ async fn the_browser_and_the_diagnostics_go_through_the_host() {
 
 #[test]
 fn tools_are_declared_for_strict_servers_and_classified_for_consent() {
-    let specs = specs();
+    let specs = specs(&Snapshot::default(), true);
     assert_eq!(specs.len(), infos().len());
     for spec in &specs {
         assert_eq!(spec.parameters["type"], "object", "{}", spec.name);
@@ -630,7 +656,7 @@ fn tools_are_declared_for_strict_servers_and_classified_for_consent() {
                 .all(|c| c.is_ascii_lowercase() || c == '_')
         );
     }
-    let asks = |name: &str, policy| find(name).unwrap().needs_approval(policy);
+    let asks = |name: &str, policy| find(name).unwrap().class.needs_approval(policy);
     for policy in [
         ApprovalPolicy::Ask,
         ApprovalPolicy::AutoEdit,
@@ -718,4 +744,206 @@ fn calls_are_summarised_in_a_line() {
     );
     assert_eq!(summarize("run_command", "not json", None), "Run ");
     assert_eq!(line("mystery", json!({})), "Call mystery");
+}
+
+#[tokio::test]
+async fn skills_are_loaded_by_name_and_give_up_their_files() {
+    let bench = Bench::new();
+    let none = bench.err("skill", json!({ "name": "deploy" })).await;
+    assert!(none.contains("no skills are installed"), "{none}");
+
+    bench.write(
+        ".quark/skills/deploy/SKILL.md",
+        "---\nname: deploy\ndescription: Ship it.\n---\n\nRun scripts/ship.sh.\n",
+    );
+    bench.write(".quark/skills/deploy/scripts/ship.sh", "echo shipped\n");
+    // The user's own skills are found next to the folder's.
+    std::fs::create_dir_all(bench.user.path().join("skills/tidy")).unwrap();
+    std::fs::write(
+        bench.user.path().join("skills/tidy/SKILL.md"),
+        "---\nname: tidy\ndescription: Tidy up.\n---\nSort the imports.\n",
+    )
+    .unwrap();
+
+    let loaded = bench.ok("skill", json!({ "name": "deploy" })).await;
+    assert!(
+        loaded.starts_with("# Skill: deploy\n\nRun scripts/ship.sh."),
+        "{loaded}"
+    );
+    assert!(loaded.contains("scripts/ship.sh."));
+    assert!(
+        bench
+            .ok("skill", json!({ "name": "$tidy" }))
+            .await
+            .contains("Sort the imports.")
+    );
+    assert_eq!(
+        bench
+            .ok(
+                "skill",
+                json!({ "name": "deploy", "file": "scripts/ship.sh" })
+            )
+            .await,
+        "echo shipped\n"
+    );
+    let unknown = bench.err("skill", json!({ "name": "nope" })).await;
+    assert!(
+        unknown.contains("The skills are: deploy, tidy."),
+        "{unknown}"
+    );
+    let outside = bench
+        .err(
+            "skill",
+            json!({ "name": "deploy", "file": "../../../etc/hostname" }),
+        )
+        .await;
+    assert!(!outside.is_empty());
+
+    // Loading a skill only reads; it is offered only when there are skills.
+    assert_eq!(find("skill").unwrap().class, Class::Read);
+    let named = |with_skills| -> Vec<String> {
+        specs(&Snapshot::default(), with_skills)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect()
+    };
+    assert!(named(true).contains(&"skill".to_owned()));
+    assert!(!named(false).contains(&"skill".to_owned()));
+    assert_eq!(
+        summarize("skill", r#"{"name":"deploy"}"#, None),
+        "Load the skill deploy"
+    );
+    assert_eq!(
+        summarize(
+            "skill",
+            r#"{"name":"deploy","file":"scripts/ship.sh"}"#,
+            None
+        ),
+        "Read scripts/ship.sh of the skill deploy"
+    );
+}
+
+#[tokio::test]
+async fn mcp_servers_are_connected_listed_and_removed_through_tools() {
+    let bench = Bench::new();
+    let http = crate::testing::MockServer::start().await;
+    crate::testing::play_mcp(&http, "/mcp", false);
+
+    let empty = bench.ok("mcp_servers", json!({})).await;
+    assert!(
+        empty.starts_with("No MCP servers are configured."),
+        "{empty}"
+    );
+    assert!(
+        empty.contains(
+            &bench
+                .user
+                .path()
+                .join("mcp.json")
+                .to_string_lossy()
+                .into_owned()
+        )
+    );
+    assert!(empty.contains(".quark/mcp.json") || empty.contains(".quark\\mcp.json"));
+
+    // Connecting waits for the server and says what it offers.
+    let added = bench
+        .ok(
+            "mcp_add_server",
+            json!({ "name": "fake", "config": { "type": "http", "url": http.url("/mcp") } }),
+        )
+        .await;
+    assert!(added.contains("It is connected."), "{added}");
+    assert!(added.contains("mcp__fake__echo, mcp__fake__lookup, mcp__fake__fail"));
+    let listed = bench.ok("mcp_servers", json!({})).await;
+    assert!(listed.contains("- fake [user] connected: "), "{listed}");
+    assert!(listed.contains("Tools: mcp__fake__echo"));
+
+    // Its tools are called like any other, and they count as acting.
+    let servers = bench.context.mcp.snapshot();
+    assert_eq!(class_of("mcp__fake__lookup", &servers), Some(Class::Act));
+    assert_eq!(class_of("mcp__fake__nope", &servers), None);
+    assert_eq!(class_of("read_file", &servers), Some(Class::Read));
+    assert_eq!(
+        bench.ok("mcp__fake__echo", json!({ "text": "hi" })).await,
+        "echo: hi"
+    );
+    assert_eq!(bench.err("mcp__fake__fail", json!({})).await, "It broke.");
+    assert!(
+        specs(&servers, false)
+            .iter()
+            .any(|spec| spec.name == "mcp__fake__echo" && spec.description == "Say it back.")
+    );
+    assert_eq!(
+        summarize("mcp__fake__echo", r#"{"text":"hi"}"#, None),
+        "Call echo on fake"
+    );
+
+    // One that cannot start is reported with its reason, and stays in the
+    // file to be corrected; a definition that makes no sense is not written.
+    let closed = crate::testing::closed_port_url().await;
+    let failed = bench
+        .err(
+            "mcp_add_server",
+            json!({ "name": "down", "config": format!("{{\"url\": \"{closed}/mcp\"}}"), "scope": "workspace" }),
+        )
+        .await;
+    assert!(failed.contains("It did not start"), "{failed}");
+    assert!(failed.contains("could not be reached"));
+    assert!(bench.read(".quark/mcp.json").contains("\"down\""));
+    let refused = bench
+        .err(
+            "mcp_add_server",
+            json!({ "name": "bad", "config": { "type": "sse", "url": "http://x/sse" } }),
+        )
+        .await;
+    assert!(refused.contains("older SSE transport"), "{refused}");
+    assert!(
+        bench
+            .err(
+                "mcp_add_server",
+                json!({ "name": "x", "config": {"command": "y"}, "scope": "everywhere" })
+            )
+            .await
+            .contains("\"user\" or \"workspace\"")
+    );
+    assert!(
+        bench
+            .err("mcp_add_server", json!({ "name": "x" }))
+            .await
+            .contains("`config` is missing")
+    );
+
+    // Removing finds the server by name, wherever it is defined.
+    assert!(
+        bench
+            .ok("mcp_remove_server", json!({ "name": "down" }))
+            .await
+            .contains("removed")
+    );
+    assert!(!bench.read(".quark/mcp.json").contains("\"down\""));
+    bench
+        .ok(
+            "mcp_remove_server",
+            json!({ "name": "fake", "scope": "user" }),
+        )
+        .await;
+    assert!(
+        bench
+            .err("mcp_remove_server", json!({ "name": "fake" }))
+            .await
+            .contains("no MCP server")
+    );
+    assert!(bench.context.mcp.snapshot().tools.is_empty());
+
+    // Connecting and removing are asked about unless the user never wants
+    // to be asked; looking is free.
+    assert_eq!(find("mcp_servers").unwrap().class, Class::Read);
+    for tool in ["mcp_add_server", "mcp_remove_server"] {
+        let class = find(tool).unwrap().class;
+        assert!(class.needs_approval(ApprovalPolicy::Ask));
+        assert!(class.needs_approval(ApprovalPolicy::AutoEdit));
+        assert!(!class.needs_approval(ApprovalPolicy::Auto));
+    }
+    bench.context.mcp.shutdown().await;
 }

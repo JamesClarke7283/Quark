@@ -76,6 +76,13 @@ refuses to load the IDE's own origin: keep both true.
   the bundled Material Symbols subset; add new names to
   `src-ui/assets/icons.txt` and run `cargo xtask icons`.
 - **Do not commit secrets**, signing keys or anything under `keys/`.
+- **A folder never runs anything on its own.** MCP servers that the open
+  folder defines (`.quark/mcp.json`, `.mcp.json`) start only after the user
+  has allowed that exact definition (`quark-ai/src/mcp`); a changed definition
+  asks again. What the assistant may do unasked is the approval policy's
+  business and nobody else's: a tool is classified in `quark-ai/src/tools`
+  (`Class`), tools of MCP servers always count as acting, and "Never ask"
+  (YOLO mode) is the only setting under which nothing asks.
 
 ## Repository map
 
@@ -93,7 +100,7 @@ refuses to load the IDE's own origin: keep both true.
 | `quark-analysis` | `quark-analysis` | Native Python (Ruff) and JavaScript/TypeScript (oxc) analysis        |
 | `quark-lang`     | `quark-lang`     | Document store, LSP client, facade over native analysis              |
 | `quark-debug`    | `quark-debug`    | Debug Adapter Protocol client; inspector bridge for Node and Bun     |
-| `quark-ai`       | `quark-ai`       | AI harness: providers, presets, sessions, tools, ChatGPT sign-in     |
+| `quark-ai`       | `quark-ai`       | AI harness: providers, presets, sessions, tools, skills, MCP servers, ChatGPT sign-in |
 | `src-tauri`      | `quark`          | The desktop shell: Tauri commands that forward to the crates above   |
 | `src-ui`         | `quark-ui`       | The interface (Leptos → WebAssembly): shell, panels, editor view      |
 | `src-ui/crates/kit` | `quark-ui-kit` | The interface's foundation: IPC, commands, state, components, demo backend |
@@ -173,6 +180,10 @@ lives in its crate — `src-tauri` only forwards, `src-ui` only presents.
 - **Commands that act on a view** are registered with
   `App::register_scoped`, which removes them when the view goes: a command
   must never outlive what its closure captured.
+- **What a message points at is found in the backend.** `@path` and `$skill`
+  are resolved by `quark-ai` from the text that was sent
+  (`quark-ai/src/mentions.rs`); the list the message box offers is only a
+  convenience, and a mention typed by hand must keep working.
 - **Columns in the editor** are not just characters: tabs, wide characters
   and inlay hints all take cells. Anything that turns a document position
   into a place on screen, or back, goes through `Doc::column`,

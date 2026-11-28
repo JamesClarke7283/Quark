@@ -8,7 +8,8 @@ use quark_protocol::{
     Pos, Range, Result,
     ai::{
         AiEvent, AiEventEnvelope, AiMessage, AiMode, AiPart, AiRole, AiSession, AiSessionSummary,
-        AuthState, ModelInfo, ProviderConfig, ProviderKind, ProviderPreset, ProviderProbe,
+        AiSkill, AuthState, McpOverview, McpScope, McpServer, McpState, McpTool, McpTransport,
+        ModelInfo, ProviderConfig, ProviderKind, ProviderPreset, ProviderProbe, SkillScope,
         TokenUsage, ToolResult, ToolStatus, WireApi,
     },
     debug::{
@@ -608,6 +609,127 @@ fn ok<T: Serialize>(value: T) -> Option<Result<Value>> {
     )
 }
 
+fn skills() -> Vec<AiSkill> {
+    let skill = |name: &str, description: &str, scope, origin: &str| AiSkill {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        path: match scope {
+            SkillScope::Workspace => format!("{}/{origin}/{name}/SKILL.md", data::ROOT),
+            SkillScope::User => format!("/home/ada/{}/{name}/SKILL.md", &origin[2..]),
+        },
+        scope,
+        origin: origin.to_owned(),
+    };
+    vec![
+        skill(
+            "particle-table",
+            "Add a particle to the reference tables and keep the charge and mass columns consistent. Use when a hadron or quark is added or renamed.",
+            SkillScope::Workspace,
+            ".quark/skills",
+        ),
+        skill(
+            "pdf-forms",
+            "Fill in PDF forms and read the values that are already in them.",
+            SkillScope::User,
+            "~/.claude/skills",
+        ),
+        skill(
+            "release-notes",
+            "Write release notes from the Git log since the last tag, grouped by what users will notice.",
+            SkillScope::User,
+            "~/.config/quark/skills",
+        ),
+    ]
+}
+
+thread_local! {
+    /// Whether the demo's folder-defined server has been allowed.
+    static MCP_TRUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn mcp_overview() -> McpOverview {
+    let tool = |server: &str, name: &str, description: &str, read_only| McpTool {
+        name: name.to_owned(),
+        exposed: format!("mcp__{server}__{name}"),
+        description: description.to_owned(),
+        read_only,
+    };
+    let trusted = MCP_TRUSTED.with(std::cell::Cell::get);
+    let user_file = "/home/ada/.config/quark/mcp.json".to_owned();
+    let workspace_file = format!("{}/.quark/mcp.json", data::ROOT);
+    McpOverview {
+        servers: vec![
+            McpServer {
+                name: "docs".to_owned(),
+                scope: McpScope::User,
+                file: user_file.clone(),
+                config: serde_json::json!({
+                    "type": "http",
+                    "url": "https://mcp.example.dev/docs",
+                    "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
+                }),
+                transport: McpTransport::Http,
+                summary: "https://mcp.example.dev/docs".to_owned(),
+                enabled: true,
+                state: McpState::Ready,
+                implementation: Some("Docs search 2.4.0".to_owned()),
+                tools: vec![
+                    tool("docs", "search", "Search the documentation of a library.", true),
+                    tool("docs", "read_page", "Read one page of documentation as Markdown.", true),
+                ],
+                ..McpServer::default()
+            },
+            McpServer {
+                name: "lattice".to_owned(),
+                scope: McpScope::Workspace,
+                file: workspace_file.clone(),
+                config: serde_json::json!({
+                    "command": "uvx",
+                    "args": ["lattice-mcp", "--data", "${QUARK_WORKSPACE}/data"],
+                }),
+                transport: McpTransport::Stdio,
+                summary: "uvx lattice-mcp --data ${QUARK_WORKSPACE}/data".to_owned(),
+                enabled: true,
+                state: if trusted {
+                    McpState::Ready
+                } else {
+                    McpState::NeedsApproval
+                },
+                implementation: trusted.then(|| "lattice-mcp 0.7.1".to_owned()),
+                tools: if trusted {
+                    vec![
+                        tool("lattice", "hadron_mass", "Look up the measured mass of a hadron.", true),
+                        tool("lattice", "run_simulation", "Start a lattice run with the given spacing.", false),
+                    ]
+                } else {
+                    Vec::new()
+                },
+                ..McpServer::default()
+            },
+            McpServer {
+                name: "tracker".to_owned(),
+                scope: McpScope::User,
+                file: user_file.clone(),
+                config: serde_json::json!({
+                    "command": "npx",
+                    "args": ["-y", "tracker-mcp"],
+                    "env": { "TRACKER_TOKEN": "${TRACKER_TOKEN}" },
+                }),
+                transport: McpTransport::Stdio,
+                summary: "npx -y tracker-mcp".to_owned(),
+                enabled: true,
+                state: McpState::Failed,
+                message: Some("The program stopped before it had introduced itself as an MCP server.".to_owned()),
+                log: "tracker-mcp 1.3.0\nerror: TRACKER_TOKEN is empty\n    at loadConfig (config.js:41)".to_owned(),
+                ..McpServer::default()
+            },
+        ],
+        user_file,
+        workspace_file: Some(workspace_file),
+        problems: Vec::new(),
+    }
+}
+
 fn text(args: &Value, key: &str) -> String {
     args.get(key)
         .and_then(Value::as_str)
@@ -1151,6 +1273,20 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
                     error: None,
                 });
             });
+            ok(())
+        }
+        "ai_skills" => ok(skills()),
+        "ai_create_skill" => ok(format!(
+            "{}/.quark/skills/{}/SKILL.md",
+            data::ROOT,
+            text(args, "name")
+        )),
+        "ai_mcp_servers" => ok(mcp_overview()),
+        "ai_mcp_save" | "ai_mcp_remove" | "ai_mcp_set_enabled" | "ai_mcp_restart"
+        | "ai_set_approval" => ok(()),
+        "ai_mcp_trust" => {
+            MCP_TRUSTED.with(|trusted| trusted.set(true));
+            emit(events::AI_MCP_CHANGED, &Value::Null);
             ok(())
         }
         "ai_save_provider" => ok(providers().remove(0)),

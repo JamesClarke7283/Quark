@@ -94,6 +94,8 @@ pub fn apply(app: App) {
         Some("providers") => app
             .overlay
             .set(Overlay::Settings(SettingsSection::Providers)),
+        Some("mcp") => app.overlay.set(Overlay::Settings(SettingsSection::Mcp)),
+        Some("skills") => app.overlay.set(Overlay::Settings(SettingsSection::Skills)),
         Some("about") => app.overlay.set(Overlay::About),
         _ => {}
     }

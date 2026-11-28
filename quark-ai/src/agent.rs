@@ -20,6 +20,7 @@ use crate::{
     prompt::{self, DECLINED},
     providers::StoredProvider,
     service::Inner,
+    skills,
     store::{new_id, now_ms},
     tools::{self, Class, ToolContext, ToolOutcome},
     wire::{self, Completion, Endpoint, Finish, ModelRequest, StreamEvent, WireMessage},
@@ -34,6 +35,9 @@ const COALESCE: Duration = Duration::from_millis(30);
 /// How long a tool gets to wind down after the user cancelled.
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const TITLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a turn waits for MCP servers that are still starting before it
+/// goes ahead without their tools; they join in a later round.
+const MCP_WAIT: Duration = Duration::from_secs(8);
 
 /// A title from the user's first message: its first line, shortened.
 pub(crate) fn quick_title(text: &str) -> Option<String> {
@@ -371,8 +375,16 @@ impl Turn<'_> {
     /// the result.
     async fn execute(&self, context: &ToolContext, call_id: &str, name: &str, args: &str) {
         let session_id = &self.request.session_id;
-        let needs_consent = tools::find(name)
-            .is_some_and(|tool| tool.needs_approval(self.request.approval))
+        // The policy of the turn as it is now: the user may have changed it
+        // since the message was sent.
+        let policy = self
+            .inner
+            .active
+            .lock()
+            .get(session_id)
+            .map_or(self.request.approval, |turn| turn.approval);
+        let needs_consent = tools::class_of(name, &self.inner.mcp.snapshot())
+            .is_some_and(|class| class.needs_approval(policy))
             && !self
                 .inner
                 .allowed
@@ -436,8 +448,11 @@ impl Turn<'_> {
             host: Arc::clone(&self.inner.host),
             http: self.inner.http.clone(),
             cancel: self.cancel.clone(),
+            mcp: Arc::clone(&self.inner.mcp),
+            skills: self.inner.skills.clone(),
         };
-        let reads = |name: &str| tools::find(name).is_some_and(|tool| tool.class == Class::Read);
+        let servers = self.inner.mcp.snapshot();
+        let reads = |name: &str| tools::class_of(name, &servers) == Some(Class::Read);
         let mut next = 0;
         while next < calls.len() {
             let end = if reads(&calls[next].1) {
@@ -468,6 +483,12 @@ impl Turn<'_> {
         let mut tools_off = false;
         let mut renew = false;
         let mut renewed = false;
+        if self.request.mode == AiMode::Agent && model.tools {
+            tokio::select! {
+                () = self.inner.mcp.settle(MCP_WAIT) => {}
+                () = self.cancel.cancelled() => return (StopReason::Cancelled, None),
+            }
+        }
 
         for _ in 0..MAX_ROUNDS {
             if self.cancel.is_cancelled() {
@@ -483,14 +504,29 @@ impl Turn<'_> {
             let completion = loop {
                 round = Round::default();
                 let can_act = self.request.mode == AiMode::Agent && model.tools && !tools_off;
-                let system = prompt::system_prompt(
-                    self.root().as_deref(),
-                    self.request.mode,
+                // Both are looked at afresh in every round: a server the
+                // model just connected, or a skill it just wrote, is there
+                // for its next step.
+                let servers = self.inner.mcp.snapshot();
+                let known_skills = if can_act {
+                    skills::discover(self.root().as_deref(), &self.inner.skills)
+                } else {
+                    Vec::new()
+                };
+                let system = prompt::system_prompt(&prompt::Situation {
+                    root: self.root().as_deref(),
+                    mode: self.request.mode,
                     can_act,
-                    self.request.active_file.as_deref(),
-                    &self.inner.instructions.lock().clone(),
-                );
-                let specs = if can_act { tools::specs() } else { Vec::new() };
+                    active_file: self.request.active_file.as_deref(),
+                    user_instructions: &self.inner.instructions.lock().clone(),
+                    skills: &known_skills,
+                    servers: &servers,
+                });
+                let specs = if can_act {
+                    tools::specs(&servers, !known_skills.is_empty())
+                } else {
+                    Vec::new()
+                };
                 let stored = match self.inner.sessions.get(&self.request.session_id) {
                     Ok(stored) => stored,
                     Err(error) => return (StopReason::Error, Some(error.message)),

@@ -129,6 +129,35 @@ pub(crate) struct HttpClients {
     local: reqwest::Client,
     ollama_remote: reqwest012::Client,
     ollama_local: reqwest012::Client,
+    mcp_remote: reqwest::Client,
+    mcp_local: reqwest::Client,
+}
+
+/// Redirects an MCP server may send its client along: at most this many.
+const MAX_MCP_REDIRECTS: usize = 10;
+
+/// The redirects followed when talking to an MCP server: only 307 and 308
+/// (which keep the method and the body, so the message arrives whole) and
+/// only to the same origin (anything else would hand the session and the
+/// user's headers, which may hold a token, to another host).
+fn mcp_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let keeps_body = matches!(
+            attempt.status(),
+            reqwest::StatusCode::TEMPORARY_REDIRECT | reqwest::StatusCode::PERMANENT_REDIRECT
+        );
+        let same_origin = attempt
+            .previous()
+            .first()
+            .is_some_and(|original| original.origin() == attempt.url().origin());
+        if !keeps_body || !same_origin {
+            attempt.stop()
+        } else if attempt.previous().len() > MAX_MCP_REDIRECTS {
+            attempt.error("the server redirected too many times")
+        } else {
+            attempt.follow()
+        }
+    })
 }
 
 impl HttpClients {
@@ -164,11 +193,40 @@ impl HttpClients {
                 .build()
                 .expect("the HTTP client configuration is valid")
         };
+        let build_mcp = |local: bool| {
+            // No read timeout: a server may keep an event stream open for as
+            // long as it has nothing to say. Idle connections are not kept,
+            // as the SDK's own client has it: reusing one whose last response
+            // was not read to its end stalls the next request.
+            let mut builder = reqwest::Client::builder()
+                .tls_backend_preconfigured(tls_config())
+                .default_headers(default_headers.clone())
+                .connect_timeout(CONNECT_TIMEOUT)
+                .pool_max_idle_per_host(0)
+                .redirect(mcp_redirects());
+            if local {
+                builder = builder.no_proxy();
+            }
+            builder
+                .build()
+                .expect("the HTTP client configuration is valid")
+        };
         Self {
             remote: build(false),
             local: build(true),
             ollama_remote: build_ollama(false),
             ollama_local: build_ollama(true),
+            mcp_remote: build_mcp(false),
+            mcp_local: build_mcp(true),
+        }
+    }
+
+    /// The client for talking to the MCP server at `url`.
+    pub(crate) fn mcp_for_url(&self, url: &str) -> reqwest::Client {
+        if is_loopback(url) {
+            self.mcp_local.clone()
+        } else {
+            self.mcp_remote.clone()
         }
     }
 

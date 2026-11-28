@@ -180,6 +180,19 @@ pub struct FileMatch {
     pub indices: Vec<u32>,
 }
 
+/// A file or folder of the workspace offered while a path is being typed
+/// (the assistant's `@` completion).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PathMatch {
+    /// Path relative to the workspace root, `/`-separated. A folder ends
+    /// with `/`.
+    pub rel_path: String,
+    pub is_dir: bool,
+    /// Indices (in `char`s) into `rel_path` that matched the query.
+    #[serde(default)]
+    pub indices: Vec<u32>,
+}
+
 /// Static facts about the machine Quark runs on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {

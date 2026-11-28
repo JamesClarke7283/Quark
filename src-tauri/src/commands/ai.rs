@@ -6,8 +6,9 @@
 use quark_protocol::{
     Result,
     ai::{
-        AiSendRequest, AiSession, AiSessionSummary, AiToolInfo, ModelInfo, ProviderConfig,
-        ProviderInput, ProviderPreset, ProviderProbe, ToolDecision,
+        AiSendRequest, AiSession, AiSessionSummary, AiSkill, AiToolInfo, ApprovalPolicy,
+        McpOverview, McpScope, McpServerInput, ModelInfo, ProviderConfig, ProviderInput,
+        ProviderPreset, ProviderProbe, SkillScope, ToolDecision,
     },
 };
 
@@ -113,7 +114,63 @@ pub fn ai_decide(
     state.ai.decide(&session_id, &call_id, decision)
 }
 
+/// Change what the turn in progress may do without asking; calls that wait
+/// for an answer and need none any more go ahead.
+#[tauri::command(rename_all = "snake_case")]
+pub fn ai_set_approval(state: App<'_>, session_id: String, approval: ApprovalPolicy) {
+    state.ai.set_approval(&session_id, approval);
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn ai_tools(state: App<'_>) -> Vec<AiToolInfo> {
     state.ai.tools()
+}
+
+/// The skills a `$` in a message can call.
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn ai_skills(state: App<'_>) -> Vec<AiSkill> {
+    state.ai.skills()
+}
+
+/// Start a new skill from a template; returns the path of its `SKILL.md`.
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn ai_create_skill(state: App<'_>, name: String, scope: SkillScope) -> Result<String> {
+    state.ai.create_skill(&name, scope)
+}
+
+/// The MCP servers that are configured and how each one is doing.
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn ai_mcp_servers(state: App<'_>) -> McpOverview {
+    state.ai.mcp_overview()
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn ai_mcp_save(state: App<'_>, input: McpServerInput) -> Result<()> {
+    state.ai.mcp_save(input)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn ai_mcp_remove(state: App<'_>, name: String, scope: McpScope) -> Result<()> {
+    state.ai.mcp_remove(&name, scope)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn ai_mcp_set_enabled(
+    state: App<'_>,
+    name: String,
+    scope: McpScope,
+    enabled: bool,
+) -> Result<()> {
+    state.ai.mcp_set_enabled(&name, scope, enabled)
+}
+
+/// Allow a server that the open folder defines to start.
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn ai_mcp_trust(state: App<'_>, name: String) -> Result<()> {
+    state.ai.mcp_trust(&name)
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn ai_mcp_restart(state: App<'_>, name: String) -> Result<()> {
+    state.ai.mcp_restart(&name)
 }

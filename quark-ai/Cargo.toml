@@ -3,7 +3,7 @@
 
 [package]
 name = "quark-ai"
-description = "The Quark AI harness: providers, presets, sessions, tools and ChatGPT sign-in."
+description = "The Quark AI harness: providers, presets, sessions, tools, skills, MCP servers and ChatGPT sign-in."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -71,6 +71,19 @@ webpki-roots = "1.0.12"
 # Verifies ID tokens (RS256), hashes PKCE verifiers and supplies randomness.
 ring = "0.17.14"
 
+# The Model Context Protocol, through its official Rust SDK: Quark is a client
+# of the servers named in `mcp.json`. Only the client half is built, with the
+# two transports those files can ask for (a child process, Streamable HTTP),
+# and its HTTP requests go through this crate's own reqwest client.
+rmcp = { version = "3.12.0", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    "reqwest-tls-no-provider",
+] }
+# The front matter of a skill's `SKILL.md` is YAML.
+yaml_serde = "0.10.7"
+
 # Workspace tools: gitignore-aware walking, globs, ripgrep's searcher, diffs.
 ignore = "0.4.35"
 globset = "0.4.22"
@@ -84,6 +97,11 @@ similar = "3.2.1"
 # library cannot perform, so it uses the bundled web-PKI roots alone.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rustls-platform-verifier = "0.7.1"
+
+# An MCP server started as a program leads a process group of its own, so
+# that stopping it also stops what it started (`npx` runs `node`, and so on).
+[target.'cfg(unix)'.dependencies]
+process-wrap = { version = "10.0.2", default-features = false, features = ["tokio1", "process-group"] }
 
 [dev-dependencies]
 # Mints the throw-away RSA key that signs ID tokens for the mock issuer.

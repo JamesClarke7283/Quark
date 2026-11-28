@@ -62,6 +62,9 @@ pub const AI_EVENT: &str = "ai:event";
 pub const AI_OAUTH: &str = "ai:oauth";
 /// The provider list changed. No payload.
 pub const AI_PROVIDERS_CHANGED: &str = "ai:providers-changed";
+/// The MCP servers changed: one was added, removed, started or failed. No
+/// payload; ask for the list again.
+pub const AI_MCP_CHANGED: &str = "ai:mcp-changed";
 /// Payload: [`crate::browser::BrowserState`].
 pub const BROWSER_STATE: &str = "browser:state";
 /// The assistant asks the UI to reveal a panel. Payload:

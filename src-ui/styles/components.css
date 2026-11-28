@@ -545,9 +545,13 @@
     color: color-mix(in oklab, var(--color-on-surface) 38%, transparent);
     pointer-events: none;
   }
-  .menu-item[aria-checked="true"] {
+  .menu-item[aria-checked="true"],
+  .menu-item[aria-selected="true"] {
     background: var(--color-secondary-container);
     color: var(--color-on-secondary-container);
+  }
+  .menu-item[aria-selected="true"] > .icon {
+    color: inherit;
   }
   .menu-item[data-danger] {
     color: var(--color-error);

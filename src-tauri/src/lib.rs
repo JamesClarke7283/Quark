@@ -95,6 +95,7 @@ pub fn run() {
             files::fs_delete,
             files::fs_copy_into,
             files::quick_open,
+            files::find_paths,
             files::search_run,
             files::search_cancel,
             files::search_replace,
@@ -194,7 +195,16 @@ pub fn run() {
             ai::ai_send,
             ai::ai_cancel,
             ai::ai_decide,
+            ai::ai_set_approval,
             ai::ai_tools,
+            ai::ai_skills,
+            ai::ai_create_skill,
+            ai::ai_mcp_servers,
+            ai::ai_mcp_save,
+            ai::ai_mcp_remove,
+            ai::ai_mcp_set_enabled,
+            ai::ai_mcp_trust,
+            ai::ai_mcp_restart,
             pane::browser_show,
             pane::browser_hide,
             pane::browser_set_bounds,
@@ -216,6 +226,8 @@ pub fn run() {
                 tauri::async_runtime::block_on(async {
                     state.debug.shutdown().await;
                     state.lang.shutdown().await;
+                    // MCP servers are programs too.
+                    state.ai.shutdown().await;
                 });
             }
         }

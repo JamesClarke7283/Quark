@@ -17,7 +17,7 @@ use quark_ui_kit::{
     ui::{button::ButtonKind, color_picker::ColorPicker, field::TextArea},
 };
 
-const SECTIONS: [(SettingsSection, &str, &str); 9] = [
+const SECTIONS: [(SettingsSection, &str, &str); 11] = [
     (SettingsSection::Appearance, "Appearance", "palette"),
     (SettingsSection::Editor, "Editor", "edit_square"),
     (SettingsSection::Terminal, "Terminal", "terminal"),
@@ -30,6 +30,8 @@ const SECTIONS: [(SettingsSection, &str, &str); 9] = [
     ),
     (SettingsSection::Assistant, "Assistant", "auto_awesome"),
     (SettingsSection::Providers, "Providers", "hub"),
+    (SettingsSection::Mcp, "MCP servers", "extension"),
+    (SettingsSection::Skills, "Skills", "menu_book"),
     (SettingsSection::Keyboard, "Keyboard", "keyboard"),
 ];
 
@@ -838,7 +840,7 @@ fn Assistant() -> impl IntoView {
             </Setting>
             <Setting
                 title="Approvals"
-                description="What the agent may do without asking you first. Reading files never needs approval."
+                description="What the agent may do without asking you first. Reading files never needs approval. In YOLO mode it never asks: it edits, runs commands, uses the tools of MCP servers and connects new ones on its own."
                 stacked=true
             >
                 <Segmented
@@ -846,7 +848,7 @@ fn Assistant() -> impl IntoView {
                     options=vec![
                         (ApprovalPolicy::Ask, "Ask every time", ""),
                         (ApprovalPolicy::AutoEdit, "Edit files freely, ask for commands", ""),
-                        (ApprovalPolicy::Auto, "Never ask", ""),
+                        (ApprovalPolicy::Auto, "Never ask (YOLO mode)", "bolt"),
                     ]
                     on_change=move |approval| app.update_settings(|settings| settings.ai.approval = approval)
                 />
@@ -872,6 +874,22 @@ fn Assistant() -> impl IntoView {
                     kind=ButtonKind::Tonal
                     icon="hub"
                     on_click=move |_| app.overlay.set(Overlay::Settings(SettingsSection::Providers))
+                />
+            </Setting>
+            <Setting title="MCP servers" description="Servers that lend the assistant tools, such as an issue tracker or a documentation search.">
+                <Button
+                    label="Manage servers"
+                    kind=ButtonKind::Tonal
+                    icon="extension"
+                    on_click=move |_| app.overlay.set(Overlay::Settings(SettingsSection::Mcp))
+                />
+            </Setting>
+            <Setting title="Skills" description="Instructions for particular kinds of task, called with $name in a message.">
+                <Button
+                    label="Manage skills"
+                    kind=ButtonKind::Tonal
+                    icon="menu_book"
+                    on_click=move |_| app.overlay.set(Overlay::Settings(SettingsSection::Skills))
                 />
             </Setting>
         </Group>
@@ -1096,6 +1114,8 @@ pub fn SettingsDialog() -> impl IntoView {
                             SettingsSection::SourceControl => view! { <SourceControl /> }.into_any(),
                             SettingsSection::Assistant => view! { <Assistant /> }.into_any(),
                             SettingsSection::Providers => crate::panels::providers_view(),
+                            SettingsSection::Mcp => view! { <crate::assistant::McpPage /> }.into_any(),
+                            SettingsSection::Skills => view! { <crate::assistant::SkillsPage /> }.into_any(),
                             SettingsSection::Keyboard => view! { <Keyboard /> }.into_any(),
                         }}
                     </div>

@@ -23,7 +23,7 @@ use parking_lot::Mutex;
 use quark_protocol::{
     Error, Result,
     events::{self, EventSink},
-    fs::{FileMatch, FsChanged, WorkspaceInfo},
+    fs::{FileMatch, FsChanged, PathMatch, WorkspaceInfo},
 };
 
 pub use projects::detect_projects;
@@ -37,6 +37,9 @@ use crate::{
 /// (in path order) rather than growing without bound.
 const MAX_INDEXED_FILES: usize = 400_000;
 
+/// A file list and the folders worked out from it.
+type Folders = (Arc<Vec<String>>, Arc<Vec<String>>);
+
 /// What the watcher and the workspace handle share.
 pub(crate) struct Shared {
     root: PathBuf,
@@ -47,6 +50,9 @@ pub(crate) struct Shared {
     /// Workspace-relative, `/`-separated paths of every file that is not
     /// ignored, in path order.
     index: Mutex<Option<Arc<Vec<String>>>>,
+    /// The folders that hold indexed files, and the file list they were
+    /// worked out from: they are derived again when that list is replaced.
+    folders: Mutex<Option<Folders>>,
     index_stale: AtomicBool,
     index_building: AtomicBool,
 }
@@ -152,6 +158,19 @@ impl Shared {
             }
         }
     }
+
+    /// The folders that contain indexed files, in path order, each ending
+    /// with `/`.
+    fn folders(self: &Arc<Self>, files: &Arc<Vec<String>>) -> Arc<Vec<String>> {
+        if let Some((from, folders)) = self.folders.lock().as_ref()
+            && Arc::ptr_eq(from, files)
+        {
+            return Arc::clone(folders);
+        }
+        let folders = Arc::new(folders_of(files));
+        *self.folders.lock() = Some((Arc::clone(files), Arc::clone(&folders)));
+        folders
+    }
 }
 
 /// An open folder. Dropping it stops the watcher.
@@ -177,6 +196,7 @@ impl Workspace {
             events,
             info: Mutex::new(None),
             index: Mutex::new(None),
+            folders: Mutex::new(None),
             index_stale: AtomicBool::new(false),
             index_building: AtomicBool::new(false),
         });
@@ -202,6 +222,16 @@ impl Workspace {
     pub fn quick_open(&self, query: &str, limit: usize) -> Vec<FileMatch> {
         let files = self.shared.files();
         rank(self.shared.root(), &files, query, limit)
+    }
+
+    /// Files and folders for a path that is being typed, best first: what
+    /// the assistant offers after an `@`. An empty query lists the top of
+    /// the workspace, a query that names a folder (`src/`) lists what is in
+    /// it, and anything else is matched fuzzily against every path.
+    pub fn find_paths(&self, query: &str, limit: usize) -> Vec<PathMatch> {
+        let files = self.shared.files();
+        let folders = self.shared.folders(&files);
+        rank_paths(&files, &folders, query, limit)
     }
 
     /// Whether `path` is ignored by the workspace's ignore rules.
@@ -259,6 +289,120 @@ pub(crate) fn rank(root: &Path, files: &[String], query: &str, limit: usize) -> 
             indices.sort_unstable();
             indices.dedup();
             to_match(rel, score, indices.clone())
+        })
+        .collect()
+}
+
+/// Every folder on the way to one of `files`, in path order, each ending
+/// with `/`.
+fn folders_of(files: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut folders = Vec::new();
+    let mut last_parent = "";
+    for file in files {
+        let Some((parent, _)) = file.rsplit_once('/') else {
+            continue;
+        };
+        // Files arrive in path order, so most share the parent before them.
+        if parent == last_parent {
+            continue;
+        }
+        last_parent = parent;
+        let mut end = 0;
+        for part in parent.split('/') {
+            end += part.len();
+            let folder = &parent[..end];
+            if seen.insert(folder) {
+                folders.push(format!("{folder}/"));
+            }
+            end += 1;
+        }
+    }
+    folders.sort_by(|a, b| crate::natural::cmp_paths(a, b));
+    folders
+}
+
+/// Rank the workspace's `files` and `folders` against a path being typed.
+pub(crate) fn rank_paths(
+    files: &[String],
+    folders: &[String],
+    query: &str,
+    limit: usize,
+) -> Vec<PathMatch> {
+    let entry = |rel: &String, is_dir: bool, indices: Vec<u32>| PathMatch {
+        rel_path: rel.clone(),
+        is_dir,
+        indices,
+    };
+    let query = query.trim().trim_start_matches("./");
+    if limit == 0 {
+        return Vec::new();
+    }
+    // Nothing typed, or a folder named in full: show what is directly inside,
+    // folders first, as a file browser would.
+    let inside = if query.is_empty() {
+        Some("")
+    } else if query.ends_with('/') && folders.iter().any(|folder| folder == query) {
+        Some(query)
+    } else {
+        None
+    };
+    if let Some(parent) = inside {
+        let direct = |rel: &&String| {
+            rel.strip_prefix(parent)
+                .is_some_and(|rest| !rest.is_empty() && !rest.trim_end_matches('/').contains('/'))
+        };
+        let marked: Vec<u32> = (0..parent.chars().count() as u32).collect();
+        return folders
+            .iter()
+            .filter(direct)
+            .map(|rel| entry(rel, true, marked.clone()))
+            .chain(
+                files
+                    .iter()
+                    .filter(direct)
+                    .map(|rel| entry(rel, false, marked.clone())),
+            )
+            .take(limit)
+            .collect();
+    }
+
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut buffer = Vec::new();
+    let mut scored: Vec<(u32, &String, bool)> = Vec::new();
+    for (rel, is_dir) in folders
+        .iter()
+        .map(|rel| (rel, true))
+        .chain(files.iter().map(|rel| (rel, false)))
+    {
+        let Some(score) = pattern.score(Utf32Str::new(rel, &mut buffer), &mut matcher) else {
+            continue;
+        };
+        // As for "go to file": a match in the last name counts for more
+        // than one spread over the folders leading to it.
+        let name = rel.trim_end_matches('/').rsplit('/').next().unwrap_or(rel);
+        let name_score = pattern
+            .score(Utf32Str::new(name, &mut buffer), &mut matcher)
+            .unwrap_or(0);
+        scored.push((score + 2 * name_score, rel, is_dir));
+    }
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.len().cmp(&b.1.len()))
+            .then_with(|| a.1.cmp(b.1))
+    });
+    scored.truncate(limit);
+
+    let mut indices = Vec::new();
+    scored
+        .into_iter()
+        .map(|(_, rel, is_dir)| {
+            indices.clear();
+            pattern.indices(Utf32Str::new(rel, &mut buffer), &mut matcher, &mut indices);
+            indices.sort_unstable();
+            indices.dedup();
+            entry(rel, is_dir, indices.clone())
         })
         .collect()
 }
@@ -323,6 +467,52 @@ mod tests {
     }
 
     #[test]
+    fn paths_being_typed_find_folders_and_files() {
+        let all = files(&[
+            "Cargo.toml",
+            "docs/guide/intro.md",
+            "src/main.rs",
+            "src/tools/files.rs",
+            "src/tools/mod.rs",
+        ]);
+        let folders = folders_of(&all);
+        assert_eq!(folders, ["docs/", "docs/guide/", "src/", "src/tools/"]);
+        let names = |found: Vec<PathMatch>| -> Vec<String> {
+            found.into_iter().map(|found| found.rel_path).collect()
+        };
+        // Nothing typed: the top of the workspace, folders first.
+        assert_eq!(
+            names(rank_paths(&all, &folders, "", 10)),
+            ["docs/", "src/", "Cargo.toml"]
+        );
+        // A folder named in full: what is directly inside it.
+        let inside = rank_paths(&all, &folders, "src/", 10);
+        assert!(inside[0].is_dir && !inside[1].is_dir);
+        assert_eq!(inside[0].indices, [0, 1, 2, 3]);
+        assert_eq!(names(inside), ["src/tools/", "src/main.rs"]);
+        // Anything else is matched fuzzily, over folders and files alike.
+        let found = rank_paths(&all, &folders, "tools", 10);
+        assert_eq!(found[0].rel_path, "src/tools/");
+        assert!(found[0].is_dir);
+        assert!(
+            found
+                .iter()
+                .any(|found| found.rel_path == "src/tools/mod.rs")
+        );
+        assert_eq!(
+            names(rank_paths(&all, &folders, "intro", 10)),
+            ["docs/guide/intro.md"]
+        );
+        // A folder that does not exist is just a query.
+        assert_eq!(
+            names(rank_paths(&all, &folders, "tools/", 10))[0],
+            "src/tools/"
+        );
+        assert!(rank_paths(&all, &folders, "zzz", 10).is_empty());
+        assert_eq!(rank_paths(&all, &folders, "", 2).len(), 2);
+    }
+
+    #[test]
     fn a_workspace_indexes_reports_and_refreshes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -350,6 +540,13 @@ mod tests {
         assert!(
             workspace.quick_open("junk", 10).is_empty(),
             "ignored files are not indexed"
+        );
+        let top = workspace.find_paths("", 10);
+        assert!(
+            top.iter()
+                .any(|found| found.rel_path == "src/" && found.is_dir)
+                && !top.iter().any(|found| found.rel_path.starts_with("target")),
+            "{top:?}"
         );
         assert!(workspace.is_ignored(&workspace.root().join("target")));
         assert!(!workspace.is_ignored(&workspace.root().join("src")));

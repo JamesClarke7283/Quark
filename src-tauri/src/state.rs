@@ -22,7 +22,7 @@ use quark_protocol::{
 };
 use quark_run::{RunContext, Tasks, TestRunner};
 use quark_term::Terminals;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{browser::Browser, host::Host};
 
@@ -31,6 +31,9 @@ use crate::{browser::Browser, host::Host};
 pub struct TauriSink {
     app: AppHandle,
     lang: OnceLock<Arc<LangService>>,
+    /// The assistant hears of changed files too: one of them may be a file
+    /// that configures its MCP servers.
+    ai: OnceLock<Arc<AiService>>,
 }
 
 impl EventSink for TauriSink {
@@ -39,6 +42,14 @@ impl EventSink for TauriSink {
             && let Some(lang) = self.lang.get()
             && let Ok(changed) = serde_json::from_value::<FsChanged>(payload.clone())
         {
+            // Not on this thread: it may be a folder's watcher, which is
+            // waited for when the folder is replaced, and the assistant
+            // asks which folder is open.
+            if let Some(ai) = self.ai.get() {
+                let ai = Arc::clone(ai);
+                let paths = changed.paths.clone();
+                tauri::async_runtime::spawn_blocking(move || ai.files_changed(&paths));
+            }
             let lang = Arc::clone(lang);
             tauri::async_runtime::spawn(async move { lang.files_changed(changed.paths).await });
         }
@@ -84,6 +95,7 @@ impl AppState {
         let sink = Arc::new(TauriSink {
             app: app.clone(),
             lang: OnceLock::new(),
+            ai: OnceLock::new(),
         });
         let events: Arc<dyn EventSink> = sink.clone();
         let store = Store::new()?;
@@ -95,14 +107,19 @@ impl AppState {
             AiPaths {
                 config_dir: store.config_dir().join("assistant"),
                 data_dir: store.data_dir().join("assistant"),
+                // `mcp.json` and `skills/` sit beside `settings.json`, where
+                // the user finds and edits them.
+                user_dir: store.config_dir().to_path_buf(),
+                home_dir: app.path().home_dir().ok(),
             },
             Arc::clone(&events),
             Arc::new(Host(app.clone())),
             runtime,
         );
         ai.set_instructions(settings.ai.instructions.clone());
-        // The sink was created just above; nothing else can have set this.
+        // The sink was created just above; nothing else can have set these.
         let _ = sink.lang.set(Arc::clone(&lang));
+        let _ = sink.ai.set(Arc::clone(&ai));
         let terminals = Terminals::new(Arc::clone(&events));
         Ok(Self {
             tasks: Tasks::new(terminals.clone(), Arc::clone(&events)),

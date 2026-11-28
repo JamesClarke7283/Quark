@@ -10,9 +10,11 @@ use quark_protocol::ai::{AiAttachment, AiMessage, AiMode, AiPart, AiRole, ModelI
 
 use crate::{
     host::ToolHost,
+    mcp::Snapshot,
     sessions::StoredSession,
+    skills::{self, Skill},
     store::{now_ms, utc_date},
-    tools::path::Workspace,
+    tools::{files::tree, path::Workspace},
     wire::{ToolSpec, WireCall, WireMessage},
 };
 
@@ -20,6 +22,10 @@ use crate::{
 const MAX_INSTRUCTIONS: usize = 16 * 1024;
 /// The most of an attached file that goes into a message.
 const MAX_ATTACHED_CHARS: usize = 60_000;
+/// How much of an attached folder is listed: this many levels, this many
+/// entries.
+const FOLDER_DEPTH: usize = 3;
+const FOLDER_ENTRIES: usize = 300;
 /// What a denied call tells the model, and nothing else.
 pub(crate) const DECLINED: &str = "The user declined this action";
 /// What replaces a tool result that had to make room.
@@ -63,14 +69,34 @@ fn project_instructions(root: &Path) -> Option<(String, String)> {
     })
 }
 
+/// What a turn's system prompt is written from.
+pub(crate) struct Situation<'a> {
+    /// The open folder.
+    pub root: Option<&'a Path>,
+    pub mode: AiMode,
+    /// Whether the model is given tools in this round.
+    pub can_act: bool,
+    /// What the user is looking at.
+    pub active_file: Option<&'a str>,
+    /// The user's standing instructions from the settings.
+    pub user_instructions: &'a str,
+    /// The skills there are.
+    pub skills: &'a [Skill],
+    /// What the running MCP servers offer.
+    pub servers: &'a Snapshot,
+}
+
 /// The system prompt of a turn. Reads the workspace's instruction file.
-pub(crate) fn system_prompt(
-    root: Option<&Path>,
-    mode: AiMode,
-    can_act: bool,
-    active_file: Option<&str>,
-    user_instructions: &str,
-) -> String {
+pub(crate) fn system_prompt(situation: &Situation<'_>) -> String {
+    let Situation {
+        root,
+        mode,
+        can_act,
+        active_file,
+        user_instructions,
+        skills: known_skills,
+        servers,
+    } = *situation;
     let mut prompt = String::from(
         "You are Quark's built-in coding assistant. Quark is a desktop IDE; you work inside the \
          project the user has open, alongside them.\n\n",
@@ -108,7 +134,11 @@ pub(crate) fn system_prompt(
              diagnostics.\n\
              - Paths are relative to the workspace root. You cannot work outside the workspace.\n\
              - Some actions need the user's consent. If one is declined, do not try to reach the \
-             same end another way; ask how to proceed.\n",
+             same end another way; ask how to proceed.\n\
+             - Tools named mcp__<server>__<tool> come from Model Context Protocol servers the \
+             user connected. When a task needs a service you have no tool for and an MCP server \
+             for it exists, you may connect it yourself with mcp_add_server; mcp_servers shows \
+             the servers there are and why one failed.\n",
         );
     } else {
         prompt.push_str(
@@ -122,6 +152,17 @@ pub(crate) fn system_prompt(
          - Write Markdown. Put code in fenced blocks with the language named, and refer to code \
          as `path:line`.\n",
     );
+    if can_act {
+        prompt.push_str(&skills::prompt_section(known_skills));
+        if !servers.instructions.is_empty() {
+            prompt.push_str(
+                "\n# MCP servers\n\nWhat the connected servers say about using their tools:\n",
+            );
+            for (server, instructions) in &servers.instructions {
+                prompt.push_str(&format!("\n## {server}\n\n{instructions}\n"));
+            }
+        }
+    }
     if let Some((name, text)) = root.and_then(project_instructions) {
         prompt.push_str(&format!("\n# Project instructions ({name})\n\n{text}\n"));
     }
@@ -149,10 +190,12 @@ fn block(heading: &str, text: &str) -> String {
 }
 
 /// The attachments of a message as text for the model. Files are read now,
-/// from the editor when they are open there.
+/// from the editor when they are open there; `skills` are the ones a
+/// [`AiAttachment::Skill`] can name.
 pub(crate) async fn expand_attachments(
     host: &dyn ToolHost,
     attachments: &[AiAttachment],
+    skills: &[Skill],
 ) -> String {
     let workspace = Workspace::open(host.workspace_root()).ok();
     let shown = |path: &str| match &workspace {
@@ -203,6 +246,42 @@ pub(crate) async fn expand_attachments(
                 block(&format!("Problems reported in {}:", shown(path)), text)
             }
             AiAttachment::Text { label, text } => block(&format!("{label}:"), text),
+            AiAttachment::Folder { path } => {
+                let dir = std::path::PathBuf::from(path);
+                let listed =
+                    tokio::task::spawn_blocking(move || tree(&dir, FOLDER_DEPTH, FOLDER_ENTRIES))
+                        .await;
+                match listed {
+                    Ok((listing, _)) if listing.is_empty() => {
+                        format!("Folder {} is empty.\n", shown(path))
+                    }
+                    Ok((mut listing, more)) => {
+                        if more {
+                            listing.push_str(&format!(
+                                "… (only the first {FOLDER_ENTRIES} entries are shown)\n"
+                            ));
+                        }
+                        block(
+                            &format!(
+                                "Folder {} (what is in it, {FOLDER_DEPTH} levels deep; read the \
+                                 files you need):",
+                                shown(path)
+                            ),
+                            &listing,
+                        )
+                    }
+                    Err(_) => format!("Folder {} could not be listed.\n", shown(path)),
+                }
+            }
+            AiAttachment::Skill { name } => match skills::find(skills, name) {
+                Some(skill) => match skill.instructions() {
+                    Ok(instructions) => format!(
+                        "The user called the skill `{name}`. Its instructions:\n\n{instructions}"
+                    ),
+                    Err(problem) => format!("{problem}\n"),
+                },
+                None => format!("There is no skill called `{name}`.\n"),
+            },
         };
         if !out.is_empty() {
             out.push('\n');
@@ -529,19 +608,60 @@ mod tests {
         std::fs::write(dir.path().join("Cargo.toml"), "[package]").unwrap();
         std::fs::write(dir.path().join("AGENTS.md"), "Always run `cargo fmt`.").unwrap();
         let active = dir.path().join("src/main.rs");
-        let agent = system_prompt(
-            Some(dir.path()),
-            AiMode::Agent,
-            true,
-            Some(&active.to_string_lossy()),
-            "Answer in British English.",
-        );
+        let nothing = Snapshot::default();
+        let active = active.to_string_lossy().into_owned();
+        let mut situation = Situation {
+            root: Some(dir.path()),
+            mode: AiMode::Agent,
+            can_act: true,
+            active_file: Some(&active),
+            user_instructions: "Answer in British English.",
+            skills: &[],
+            servers: &nothing,
+        };
+        let agent = system_prompt(&situation);
         assert!(agent.contains("Rust (Cargo)"));
         assert!(agent.contains("The user is looking at: src/main.rs"));
         assert!(agent.contains("edit_file"));
         assert!(agent.contains("# Project instructions (AGENTS.md)\n\nAlways run `cargo fmt`."));
         assert!(agent.contains("British English"));
-        let ask = system_prompt(None, AiMode::Ask, true, None, "");
+        assert!(agent.contains("mcp_add_server"));
+        assert!(!agent.contains("# Skills") && !agent.contains("# MCP servers"));
+
+        // Skills and what MCP servers say about themselves are added for a
+        // model that can act on them.
+        crate::skills::tests::write_skill(
+            &dir.path().join(".quark/skills"),
+            "deploy",
+            "---\nname: deploy\ndescription: Ship this project.\n---\nRun it.\n",
+        );
+        let known = skills::discover(Some(dir.path()), &skills::SkillDirs::default());
+        let connected = Snapshot {
+            tools: Vec::new(),
+            instructions: vec![("tracker".into(), "Issue keys look like ABC-123.".into())],
+        };
+        situation.skills = &known;
+        situation.servers = &connected;
+        let extended = system_prompt(&situation);
+        assert!(extended.contains("# Skills\n"), "{extended}");
+        assert!(extended.contains("- deploy: Ship this project.\n"));
+        assert!(extended.contains("# MCP servers\n"));
+        assert!(extended.contains("## tracker\n\nIssue keys look like ABC-123.\n"));
+        let before_project = extended.find("# Skills").unwrap();
+        assert!(before_project < extended.find("# Project instructions").unwrap());
+        situation.can_act = false;
+        let told = system_prompt(&situation);
+        assert!(!told.contains("# Skills") && !told.contains("# MCP servers"));
+
+        let ask = system_prompt(&Situation {
+            root: None,
+            mode: AiMode::Ask,
+            can_act: true,
+            active_file: None,
+            user_instructions: "",
+            skills: &[],
+            servers: &nothing,
+        });
         assert!(ask.contains("cannot read files"));
         assert!(ask.contains("No folder is open"));
         assert!(!ask.contains("# Project instructions"));
@@ -571,6 +691,7 @@ mod tests {
                     path: dir.path().join("missing.rs").to_string_lossy().into_owned(),
                 },
             ],
+            &[],
         )
         .await;
         // The fence is longer than any run of backticks inside.
@@ -583,7 +704,49 @@ mod tests {
         assert!(text.contains("File missing.rs could not be attached"));
         // An open document wins over the disk.
         host.documents.lock().insert(file.clone(), "Unsaved".into());
-        let text = expand_attachments(host.as_ref(), &[AiAttachment::File { path }]).await;
+        let text = expand_attachments(host.as_ref(), &[AiAttachment::File { path }], &[]).await;
         assert!(text.contains("Unsaved") && !text.contains("On disk"));
+    }
+
+    #[tokio::test]
+    async fn folders_and_skills_become_context_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/tools")).unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "").unwrap();
+        std::fs::write(root.join("src/tools/mod.rs"), "").unwrap();
+        crate::skills::tests::write_skill(
+            &root.join(".quark/skills"),
+            "deploy",
+            "---\nname: deploy\ndescription: Ship it.\n---\nRun the script.\n",
+        );
+        let skills = skills::discover(Some(root), &skills::SkillDirs::default());
+        let host = FakeHost::with_root(root);
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let text = expand_attachments(
+            host.as_ref(),
+            &[
+                AiAttachment::Folder { path: at("src") },
+                AiAttachment::Folder { path: at("empty") },
+                AiAttachment::Skill {
+                    name: "deploy".into(),
+                },
+                AiAttachment::Skill {
+                    name: "gone".into(),
+                },
+            ],
+            &skills,
+        )
+        .await;
+        assert!(
+            text.contains("Folder src (what is in it, 3 levels deep; read the files you need):\n```\nmain.rs\ntools/\n  mod.rs\n```\n"),
+            "{text}"
+        );
+        assert!(text.contains("Folder empty is empty."));
+        assert!(text.contains(
+            "The user called the skill `deploy`. Its instructions:\n\n# Skill: deploy\n\nRun the script."
+        ));
+        assert!(text.contains("There is no skill called `gone`."));
     }
 }

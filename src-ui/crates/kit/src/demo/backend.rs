@@ -13,7 +13,7 @@ use quark_protocol::{
     Error, Language, Pos, Range, Result, Severity, events,
     fs::{
         AppInfo, DirEntry, EntryKind, Eol, FileBytes, FileKind, FileMatch, FileMeta, FileText,
-        JsRuntime, ProjectInfo, ProjectKind, RecentWorkspace, WorkspaceInfo,
+        JsRuntime, PathMatch, ProjectInfo, ProjectKind, RecentWorkspace, WorkspaceInfo,
     },
     git::{GitChange, GitFileStatus, GitStatus, LineChange, LineChangeKind},
     lang::{
@@ -310,6 +310,57 @@ fn search(state: &State, query: &SearchQuery) -> SearchResults {
     }
 }
 
+/// The demo's answer to a path being typed: folders and files directly in
+/// the folder that is named, or whatever contains the letters typed.
+fn find_paths(state: &State, query: &str, limit: usize) -> Vec<PathMatch> {
+    let relative: Vec<&str> = state
+        .files
+        .keys()
+        .map(|path| &path[data::ROOT.len() + 1..])
+        .collect();
+    let mut folders: Vec<String> = relative
+        .iter()
+        .flat_map(|path| {
+            path.match_indices('/')
+                .map(|(end, _)| path[..=end].to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    folders.sort();
+    folders.dedup();
+    let entries = folders
+        .iter()
+        .map(|folder| (folder.as_str(), true))
+        .chain(relative.iter().map(|file| (*file, false)));
+    let inside = query.is_empty() || (query.ends_with('/') && folders.iter().any(|f| f == query));
+    let needle = query.to_lowercase();
+    entries
+        .filter(|(path, _)| {
+            if inside {
+                path.strip_prefix(query).is_some_and(|rest| {
+                    !rest.is_empty() && !rest.trim_end_matches('/').contains('/')
+                })
+            } else {
+                path.to_lowercase().contains(&needle)
+            }
+        })
+        .map(|(path, is_dir)| {
+            let start = if inside {
+                0
+            } else {
+                path.to_lowercase().find(&needle).unwrap_or(0)
+            };
+            let first = path[..start].chars().count() as u32;
+            PathMatch {
+                rel_path: path.to_owned(),
+                is_dir,
+                indices: (first..first + query.chars().count() as u32).collect(),
+            }
+        })
+        .take(limit)
+        .collect()
+}
+
 /// `None` when the command is unknown.
 pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
     STATE.with(|state| dispatch(&mut state.borrow_mut(), command, args))
@@ -531,6 +582,10 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                 })
                 .collect();
             ok(found)
+        }
+        "find_paths" => {
+            let (query, limit): (String, usize) = (get!("query"), get!("limit"));
+            ok(find_paths(state, &query, limit))
         }
         "search_run" => {
             let query: SearchQuery = get!("query");

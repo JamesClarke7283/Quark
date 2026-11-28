@@ -149,6 +149,31 @@ fn relative(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
+/// The files and folders below `dir` as an indented tree, `depth` levels
+/// deep and at most `limit` entries long. The flag says whether entries were
+/// left out; an empty string means the folder is empty.
+pub(crate) fn tree(dir: &Path, depth: usize, limit: usize) -> (String, bool) {
+    let mut out = String::new();
+    let mut shown = 0;
+    for entry in walker(dir, Some(depth)).flatten() {
+        if entry.depth() == 0 {
+            continue;
+        }
+        if shown == limit {
+            return (out, true);
+        }
+        shown += 1;
+        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        out.push_str(&"  ".repeat(entry.depth() - 1));
+        out.push_str(&entry.file_name().to_string_lossy());
+        if is_dir {
+            out.push('/');
+        }
+        out.push('\n');
+    }
+    (out, false)
+}
+
 pub(super) async fn list_directory(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let space = workspace(ctx)?;
     let dir = space.resolve(optional_text(args, "path")?.unwrap_or("."))?;
@@ -161,27 +186,8 @@ pub(super) async fn list_directory(ctx: &ToolContext, args: &Value) -> Result<To
                 format!("{} does not exist.", dir.relative)
             });
         }
-        let mut out = String::new();
-        let mut shown = 0;
-        let mut more = false;
-        for entry in walker(&dir.real, Some(depth)).flatten() {
-            if entry.depth() == 0 {
-                continue;
-            }
-            if shown == MAX_ENTRIES {
-                more = true;
-                break;
-            }
-            shown += 1;
-            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            out.push_str(&"  ".repeat(entry.depth() - 1));
-            out.push_str(&entry.file_name().to_string_lossy());
-            if is_dir {
-                out.push('/');
-            }
-            out.push('\n');
-        }
-        if shown == 0 {
+        let (mut out, more) = tree(&dir.real, depth, MAX_ENTRIES);
+        if out.is_empty() {
             out = format!("{} is empty.", dir.relative);
         } else if more {
             out.push_str(&format!(

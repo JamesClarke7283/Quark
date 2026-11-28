@@ -18,8 +18,9 @@ use quark_protocol::{
     Error, Result,
     ai::{
         AiEvent, AiEventEnvelope, AiMessage, AiPart, AiRole, AiSendRequest, AiSession,
-        AiSessionSummary, AiToolInfo, ModelInfo, OAuthProgress, ProviderConfig, ProviderInput,
-        ProviderKind, ProviderPreset, ProviderProbe, ToolDecision, WireApi,
+        AiSessionSummary, AiSkill, AiToolInfo, ApprovalPolicy, McpOverview, McpScope,
+        McpServerInput, ModelInfo, OAuthProgress, ProviderConfig, ProviderInput, ProviderKind,
+        ProviderPreset, ProviderProbe, SkillScope, ToolDecision, WireApi,
     },
     events::{self, EventSink},
 };
@@ -31,11 +32,14 @@ use crate::{
     discovery::{self, OllamaCache},
     error::{Failure, FailureKind},
     host::ToolHost,
+    mcp::{Mcp, McpPaths},
+    mentions,
     net::{self, HttpClients},
     oauth::{self, OAuthConfig},
     presets, prompt,
     providers::{self, Registry, StoredProvider},
     sessions::SessionStore,
+    skills::{self, SkillDirs},
     store::{new_id, now_ms},
     tools,
     wire::Endpoint,
@@ -52,6 +56,14 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub struct AiPaths {
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
+    /// Quark's own configuration directory, where the user keeps what they
+    /// write by hand: `mcp.json` (the MCP servers for every folder) and
+    /// `skills/` (their skills).
+    pub user_dir: PathBuf,
+    /// The user's home directory, where other assistants keep skills that
+    /// Quark reads too (`~/.agents/skills`, `~/.claude/skills`,
+    /// `~/.codex/skills`). `None` leaves those out.
+    pub home_dir: Option<PathBuf>,
 }
 
 /// Settings of the harness that only tests and unusual deployments change.
@@ -85,6 +97,9 @@ pub(crate) struct ActiveTurn {
     /// Calls waiting for the user's word: call id → tool name and where the
     /// decision goes.
     pub pending: HashMap<String, (String, oneshot::Sender<ToolDecision>)>,
+    /// What the turn may do without asking. It starts as the message asked
+    /// and follows the user when they change their mind while it runs.
+    pub approval: ApprovalPolicy,
 }
 
 pub(crate) struct Inner {
@@ -106,6 +121,10 @@ pub(crate) struct Inner {
     pub instructions: Mutex<String>,
     pub generate_titles: bool,
     counter: AtomicU64,
+    /// The Model Context Protocol servers and the tools they lend.
+    pub mcp: Arc<Mcp>,
+    /// Where the user's skills are.
+    pub skills: SkillDirs,
 }
 
 /// The AI harness. Everything the assistant panel and the Providers page do
@@ -293,12 +312,29 @@ impl AiService {
             });
         let issuer = options.chatgpt_issuer.trim_end_matches('/').to_owned();
         let resource = options.chatgpt_api_base.trim_end_matches('/').to_owned();
+        let http = HttpClients::new(&headers);
+        let mcp = Arc::new(Mcp::new(
+            McpPaths {
+                user_file: paths.user_dir.join("mcp.json"),
+                trust_file: paths.data_dir.join("mcp-trust.json"),
+            },
+            Arc::clone(&events),
+            Arc::clone(&host),
+            runtime.clone(),
+            http.clone(),
+            Arc::clone(&env),
+        ));
         Arc::new(AiService {
             inner: Arc::new(Inner {
+                mcp,
+                skills: SkillDirs {
+                    user: paths.user_dir.clone(),
+                    home: paths.home_dir.clone(),
+                },
                 events,
                 host,
                 runtime,
-                http: HttpClients::new(&headers),
+                http,
                 registry: Registry::load(&paths.config_dir, env, resource.clone()),
                 sessions: SessionStore::new(&paths.data_dir),
                 oauth: OAuthConfig { issuer, resource },
@@ -565,21 +601,32 @@ impl AiService {
                 ActiveTurn {
                     cancel: cancel.clone(),
                     pending: HashMap::new(),
+                    approval: request.approval,
                 },
             );
         }
-        let context = prompt::expand_attachments(inner.host.as_ref(), &request.attachments).await;
-        let mut parts = Vec::with_capacity(1 + request.attachments.len());
+        // What the message points at with `@` and `$` comes along with what
+        // was attached to it.
+        let root = inner.host.workspace_root();
+        let known_skills = skills::discover(root.as_deref(), &inner.skills);
+        let mut attachments = request.attachments.clone();
+        attachments.extend(mentions::resolve(
+            &request.text,
+            root.as_deref(),
+            &known_skills,
+            &attachments,
+        ));
+        let context =
+            prompt::expand_attachments(inner.host.as_ref(), &attachments, &known_skills).await;
+        let mut parts = Vec::with_capacity(1 + attachments.len());
         if !request.text.is_empty() {
             parts.push(AiPart::Text {
                 text: request.text.clone(),
             });
         }
         parts.extend(
-            request
-                .attachments
-                .iter()
-                .cloned()
+            attachments
+                .into_iter()
                 .map(|attachment| AiPart::Attachment { attachment }),
         );
         let message = AiMessage {
@@ -653,6 +700,38 @@ impl AiService {
         Ok(())
     }
 
+    /// Change what the turn in progress may do without asking. Calls that
+    /// are waiting for an answer and need none under the new policy go
+    /// ahead at once: switching to "never ask" (YOLO mode) while the
+    /// assistant waits is saying yes.
+    pub fn set_approval(&self, session_id: &str, policy: ApprovalPolicy) {
+        let servers = self.inner.mcp.snapshot();
+        let released: Vec<oneshot::Sender<ToolDecision>> = {
+            let mut active = self.inner.active.lock();
+            let Some(turn) = active.get_mut(session_id) else {
+                return;
+            };
+            turn.approval = policy;
+            let free: Vec<String> = turn
+                .pending
+                .iter()
+                .filter(|(_, (tool, _))| {
+                    !tools::class_of(tool, &servers)
+                        .is_some_and(|class| class.needs_approval(policy))
+                })
+                .map(|(call_id, _)| call_id.clone())
+                .collect();
+            free.iter()
+                .filter_map(|call_id| turn.pending.remove(call_id))
+                .map(|(_, answer)| answer)
+                .collect()
+        };
+        for answer in released {
+            // The turn may have been cancelled in this very moment.
+            let _ = answer.send(ToolDecision::AllowOnce);
+        }
+    }
+
     /// Whether a turn is in progress in the session.
     pub fn is_busy(&self, session_id: &str) -> bool {
         self.inner.active.lock().contains_key(session_id)
@@ -661,5 +740,84 @@ impl AiService {
     /// The tools the assistant has in Agent mode.
     pub fn tools(&self) -> Vec<AiToolInfo> {
         tools::infos()
+    }
+
+    // ----- Skills -------------------------------------------------------------------
+
+    /// The skills there are for the open folder, sorted by name: what a `$`
+    /// in a message can call.
+    pub fn skills(&self) -> Vec<AiSkill> {
+        let root = self.inner.host.workspace_root();
+        skills::discover(root.as_deref(), &self.inner.skills)
+            .into_iter()
+            .map(|skill| skill.info)
+            .collect()
+    }
+
+    /// Start a new skill from a template, in the open folder or among the
+    /// user's own. Returns the path of its `SKILL.md`, to be opened in an
+    /// editor.
+    pub fn create_skill(&self, name: &str, scope: SkillScope) -> Result<String> {
+        let root = self.inner.host.workspace_root();
+        skills::create(name, scope, root.as_deref(), &self.inner.skills)
+            .map(|path| path.to_string_lossy().into_owned())
+    }
+
+    // ----- MCP servers --------------------------------------------------------------
+
+    /// The MCP servers that are configured, how each one is doing and the
+    /// tools it offers. Changes arrive as [`events::AI_MCP_CHANGED`].
+    pub fn mcp_overview(&self) -> McpOverview {
+        self.inner.mcp.overview()
+    }
+
+    /// Add an MCP server or replace its definition, and start it.
+    pub fn mcp_save(&self, input: McpServerInput) -> Result<()> {
+        self.inner.mcp.save(&input)
+    }
+
+    /// Stop an MCP server and take it out of the file that defines it.
+    pub fn mcp_remove(&self, name: &str, scope: McpScope) -> Result<()> {
+        self.inner.mcp.remove(name, scope)
+    }
+
+    /// Switch an MCP server on or off.
+    pub fn mcp_set_enabled(&self, name: &str, scope: McpScope, enabled: bool) -> Result<()> {
+        self.inner.mcp.set_enabled(name, scope, enabled)
+    }
+
+    /// Allow a server that the open folder defines to start, as it is
+    /// defined now.
+    pub fn mcp_trust(&self, name: &str) -> Result<()> {
+        self.inner.mcp.trust(name)
+    }
+
+    /// Stop an MCP server and start it again.
+    pub fn mcp_restart(&self, name: &str) -> Result<()> {
+        self.inner.mcp.restart(name)
+    }
+
+    /// Another folder was opened, or the open one was closed: the servers
+    /// it defines stop, those of the new one start, and programs that run
+    /// in the folder are started again there.
+    pub fn workspace_changed(&self) {
+        self.inner.mcp.refresh(true);
+    }
+
+    /// Files changed on disk. When one of them configures MCP servers, the
+    /// servers are brought in line with it.
+    pub fn files_changed(&self, paths: &[String]) {
+        if paths
+            .iter()
+            .any(|path| self.inner.mcp.is_config_file(std::path::Path::new(path)))
+        {
+            self.inner.mcp.refresh(false);
+        }
+    }
+
+    /// Stop the MCP servers and wait for them to be gone. Call it before the
+    /// application exits, so that no server outlives it.
+    pub async fn shutdown(&self) {
+        self.inner.mcp.shutdown().await;
     }
 }

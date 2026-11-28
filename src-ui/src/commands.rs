@@ -6,7 +6,10 @@
 //! Feature crates register their own commands (`editor.*`, `terminal.*`,
 //! `git.*`, `assistant.*`) when they are mounted.
 
-use quark_protocol::settings::{DockSide, PanelId, ThemeMode};
+use quark_protocol::{
+    ai::ApprovalPolicy,
+    settings::{DockSide, PanelId, ThemeMode},
+};
 use quark_ui_kit::{prelude::*, ui::dialog};
 
 use crate::workspace;
@@ -171,6 +174,32 @@ pub fn register(app: App) {
             overlay(Overlay::Settings(SettingsSection::Providers)),
         )
         .icon("hub"),
+        Command::new(
+            "settings.mcp",
+            "Settings",
+            "Assistant MCP servers",
+            overlay(Overlay::Settings(SettingsSection::Mcp)),
+        )
+        .icon("extension"),
+        Command::new(
+            "settings.skills",
+            "Settings",
+            "Assistant skills",
+            overlay(Overlay::Settings(SettingsSection::Skills)),
+        )
+        .icon("menu_book"),
+        Command::new("assistant.yolo", "Assistant", "Toggle YOLO mode (never ask before acting)", move || {
+            let on = !app.settings.with_untracked(|settings| settings.ai.approval.is_yolo());
+            app.update_settings(|settings| {
+                settings.ai.approval = if on { ApprovalPolicy::Auto } else { ApprovalPolicy::Ask };
+            });
+            app.info(if on {
+                "YOLO mode is on: the agent acts without asking."
+            } else {
+                "YOLO mode is off: the agent asks before it changes or runs anything."
+            });
+        })
+        .icon("bolt"),
         Command::new("app.about", "Help", "About Quark", overlay(Overlay::About)).icon("info"),
         Command::new("app.fullscreen", "View", "Toggle full screen", || {
             spawn(async {

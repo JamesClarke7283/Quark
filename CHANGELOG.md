@@ -9,6 +9,37 @@ are alpha quality.
 
 ### Added
 
+- The assistant's message box completes what a message points at: `@` lists
+  the files and folders of the open folder (a file comes along with its text,
+  a folder with a listing of what is in it) and `$` lists skills. Mentions
+  typed by hand count the same, including `@"a path with spaces"` and
+  `@file:12-40`.
+- Skills: folders with a `SKILL.md`, in the format Claude Code and Codex use.
+  They are found in `.quark/skills` of the open folder, in `skills` of Quark's
+  configuration directory, and where other assistants keep theirs
+  (`.agents`, `.claude`, `.codex`). `$name` brings a skill's instructions
+  along with a message; in Agent mode the assistant also loads one itself when
+  its description fits. **Settings → Skills** lists them and starts new ones.
+- Model Context Protocol servers, through the protocol's official Rust SDK.
+  They are configured in Claude's `mcpServers` JSON: `mcp.json` in Quark's
+  configuration directory for every folder, `.quark/mcp.json` (and a
+  `.mcp.json` written for Claude Code) for a project, with `${NAME}`,
+  `${NAME:-fallback}` and `${QUARK_WORKSPACE}` filled in. A server is a
+  program Quark starts or an address it reaches over Streamable HTTP, speaking
+  the 2026-07-28 protocol or an older one. **Settings → MCP servers** shows
+  each server's state, tools and, when it failed, what it wrote; servers can be
+  added (a block from a server's documentation can be pasted), switched off,
+  restarted and removed there.
+- A server that a folder defines starts only after the user has allowed that
+  exact definition, and asks again when the definition changes.
+- In Agent mode the assistant can see how the MCP servers are doing and can
+  connect or remove one itself (`mcp_servers`, `mcp_add_server`,
+  `mcp_remove_server`), asking first under every approval setting but "Never
+  ask". A server it connects is usable from its next step.
+- YOLO mode: the "Never ask" approval setting has that name too, a chip in the
+  message box while it is on, and a command to toggle it. It is live: switching
+  it on while the assistant waits for an answer lets the waiting action go
+  ahead. `"approval": "yolo"` is accepted in `settings.json`.
 - Quick Open supports `file:line` and `file:line:col` suffixes and opens the
   first match when Enter is pressed while results are still loading.
 - Markdown preview assigns GitHub-style anchor `id` attributes to headings and

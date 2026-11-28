@@ -245,8 +245,18 @@ pub enum ApprovalPolicy {
     Ask,
     /// Apply file edits without asking; still ask before running commands.
     AutoEdit,
-    /// Never ask.
+    /// Never ask: "YOLO mode". Everything the assistant wants to do is
+    /// accepted as it comes: edits, commands, the browser, the tools of MCP
+    /// servers, connecting a new server.
+    #[serde(alias = "yolo")]
     Auto,
+}
+
+impl ApprovalPolicy {
+    /// Whether the assistant acts without ever asking.
+    pub fn is_yolo(self) -> bool {
+        self == ApprovalPolicy::Auto
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -296,6 +306,12 @@ pub enum AiAttachment {
     Diagnostics { path: String, text: String },
     /// Arbitrary pasted text with a label (terminal output, a stack trace …).
     Text { label: String, text: String },
+    /// A folder named with `@` in the message: the backend attaches a listing
+    /// of what it contains.
+    Folder { path: String },
+    /// A skill called with `$name` in the message: the backend attaches its
+    /// instructions.
+    Skill { name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -525,4 +541,177 @@ pub struct AiToolInfo {
     pub description: String,
     /// True when the tool changes files, runs programs or acts in the browser.
     pub mutating: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Skills
+// ---------------------------------------------------------------------------
+
+/// Where a skill was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillScope {
+    /// In the open folder; it travels with the project.
+    Workspace,
+    /// In the user's own directories; available in every folder.
+    #[default]
+    User,
+}
+
+/// A skill: a folder with a `SKILL.md` that teaches the assistant how to do
+/// one kind of task. Called with `$name` in a message, or picked up by the
+/// assistant on its own when the description fits the task.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiSkill {
+    /// What follows the `$`: lower-case letters, digits, `-`, `_`, `.` and `:`.
+    pub name: String,
+    /// What the skill is for and when to use it.
+    pub description: String,
+    /// Absolute path of its `SKILL.md`.
+    pub path: String,
+    #[serde(default)]
+    pub scope: SkillScope,
+    /// The directory it was found in, as the user would write it:
+    /// `.quark/skills`, `~/.claude/skills` …
+    #[serde(default)]
+    pub origin: String,
+}
+
+// ---------------------------------------------------------------------------
+// Model Context Protocol servers
+// ---------------------------------------------------------------------------
+
+/// Which file defines an MCP server.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum McpScope {
+    /// `mcp.json` in Quark's configuration directory: available everywhere.
+    #[default]
+    User,
+    /// `.quark/mcp.json` in the open folder.
+    Workspace,
+    /// `.mcp.json` in the root of the open folder, the file Claude Code
+    /// reads. Quark reads it too.
+    Project,
+}
+
+impl McpScope {
+    /// Whether the definition comes with the folder rather than from the
+    /// user, and so needs the user's word before it may start.
+    pub fn is_shared(self) -> bool {
+        self != McpScope::User
+    }
+
+    /// Where the server is available, in the interface's words.
+    pub fn label(self) -> &'static str {
+        match self {
+            McpScope::User => "All folders",
+            McpScope::Workspace => "This folder",
+            McpScope::Project => "This folder, from .mcp.json",
+        }
+    }
+}
+
+/// How Quark talks to an MCP server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    /// A program Quark starts and talks to over its standard input and output.
+    #[default]
+    Stdio,
+    /// A server reached over Streamable HTTP.
+    Http,
+    /// The older HTTP+SSE transport, which Quark does not speak.
+    Sse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpState {
+    /// Switched off (`"disabled": true`).
+    Disabled,
+    /// Defined by the open folder and not allowed to start yet.
+    NeedsApproval,
+    /// Being started or connected to.
+    #[default]
+    Starting,
+    /// Connected; its tools are available to the assistant.
+    Ready,
+    /// Could not be started, or stopped unexpectedly. See `message`.
+    Failed,
+}
+
+/// A tool an MCP server offers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpTool {
+    /// The server's own name for the tool.
+    pub name: String,
+    /// The name the model calls it by: `mcp__server__tool`.
+    pub exposed: String,
+    #[serde(default)]
+    pub description: String,
+    /// The server says the tool changes nothing. A hint, not a promise.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// An MCP server as configured, and how it is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    pub scope: McpScope,
+    /// The file that defines it.
+    pub file: String,
+    /// Its entry under `mcpServers`, exactly as written.
+    pub config: serde_json::Value,
+    pub transport: McpTransport,
+    /// One line that says what it is: the command line or the address.
+    #[serde(default)]
+    pub summary: String,
+    pub enabled: bool,
+    pub state: McpState,
+    /// What went wrong, when `state` is `failed`.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// The last lines the server wrote to its standard error.
+    #[serde(default)]
+    pub log: String,
+    /// The name and version the server gave for itself.
+    #[serde(default)]
+    pub implementation: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<McpTool>,
+    /// Another server of the same name, defined closer to the project, is
+    /// used instead of this one.
+    #[serde(default)]
+    pub shadowed: bool,
+}
+
+/// Add an MCP server or replace its definition.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpServerInput {
+    pub name: String,
+    #[serde(default)]
+    pub scope: McpScope,
+    /// The entry to write under `mcpServers`, in the shape Claude uses:
+    /// `{"command": …, "args": […], "env": {…}}` or
+    /// `{"type": "http", "url": …, "headers": {…}}`.
+    pub config: serde_json::Value,
+}
+
+/// The files MCP servers are read from, for the settings page.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpOverview {
+    pub servers: Vec<McpServer>,
+    /// `mcp.json` in Quark's configuration directory.
+    pub user_file: String,
+    /// `.quark/mcp.json` of the open folder, when a folder is open.
+    #[serde(default)]
+    pub workspace_file: Option<String>,
+    /// Problems with the files themselves (a file that is not valid JSON …),
+    /// one sentence each.
+    #[serde(default)]
+    pub problems: Vec<String>,
 }

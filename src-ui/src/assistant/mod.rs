@@ -6,7 +6,10 @@
 //! module shows what it reports and passes on what the user asks for.
 
 mod chat;
+mod mcp;
+mod mention;
 mod providers;
+mod skills;
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,14 +17,21 @@ use leptos::prelude::*;
 use quark_protocol::{
     ai::{
         AiEvent, AiEventEnvelope, AiMessage, AiPart, AiRole, AiSession, AiSessionSummary,
-        ModelInfo, OAuthProgress, ProviderConfig, StopReason, TokenUsage, ToolStatus,
+        ApprovalPolicy, McpOverview, McpState, ModelInfo, OAuthProgress, ProviderConfig,
+        StopReason, TokenUsage, ToolStatus,
     },
     events,
 };
-use quark_ui_kit::{ipc, prelude::*, util::spawn};
+use quark_ui_kit::{
+    ipc,
+    prelude::*,
+    util::{plural, spawn},
+};
 
 pub use chat::AssistantPanel;
+pub use mcp::McpPage;
 pub use providers::ProvidersPage;
+pub use skills::SkillsPage;
 
 /// One message of the conversation on show. Its parts are a signal of
 /// their own, so that a streaming answer redraws only itself.
@@ -53,6 +63,13 @@ pub struct Assistant {
     pub tool_open: RwSignal<HashMap<String, bool>>,
     /// Reasoning blocks the user expanded, keyed by `(message_id, part_index)`.
     pub reasoning_open: RwSignal<HashSet<(String, usize)>>,
+    /// The MCP servers and how each one is doing, as last reported.
+    pub mcp: RwSignal<McpOverview>,
+    /// Numbers the questions about the MCP servers: answers can arrive out
+    /// of order, and only the answer to the latest question is kept.
+    mcp_asked: StoredValue<u64>,
+    /// The folder whose servers the user has already been told about.
+    mcp_announced: StoredValue<Option<String>>,
 }
 
 pub fn use_assistant() -> Assistant {
@@ -76,6 +93,9 @@ impl Assistant {
             oauth: RwSignal::new(None),
             tool_open: RwSignal::new(HashMap::new()),
             reasoning_open: RwSignal::new(HashSet::new()),
+            mcp: RwSignal::new(McpOverview::default()),
+            mcp_asked: StoredValue::new(0),
+            mcp_announced: StoredValue::new(None),
         };
         provide_context(assistant);
         ipc::on::<AiEventEnvelope>(events::AI_EVENT, move |envelope| {
@@ -88,6 +108,50 @@ impl Assistant {
         });
         ipc::on::<serde_json::Value>(events::AI_PROVIDERS_CHANGED, move |_| {
             assistant.load_providers()
+        });
+        // The backend says so whenever a server is added, starts or fails.
+        ipc::on::<serde_json::Value>(events::AI_MCP_CHANGED, move |_| assistant.load_mcp());
+        // A folder that brings MCP servers of its own is pointed out once:
+        // they stay off until the user allows them. The servers are known
+        // from an event and the folder from the reply to a command, and
+        // either can come first, so this waits for both.
+        Effect::new(move |_| {
+            let folder = app
+                .workspace
+                .with(|workspace| workspace.as_ref().map(|workspace| workspace.root.clone()));
+            let waiting = assistant.mcp.with(|overview| {
+                overview
+                    .servers
+                    .iter()
+                    .filter(|server| server.state == McpState::NeedsApproval && !server.shadowed)
+                    .count()
+            });
+            if waiting == 0 || folder.is_none() || assistant.mcp_announced.get_value() == folder {
+                return;
+            }
+            assistant.mcp_announced.set_value(folder);
+            // On the page that shows them there is nothing to point out.
+            if app
+                .overlay
+                .with_untracked(|overlay| *overlay == Overlay::Settings(SettingsSection::Mcp))
+            {
+                return;
+            }
+            app.toast(
+                Toast::info(format!(
+                    "This folder defines {}. {} off until you allow {}.",
+                    plural(waiting, "MCP server", "MCP servers"),
+                    if waiting == 1 {
+                        "It stays"
+                    } else {
+                        "They stay"
+                    },
+                    if waiting == 1 { "it" } else { "them" },
+                ))
+                .action("Review", move || {
+                    app.overlay.set(Overlay::Settings(SettingsSection::Mcp))
+                }),
+            );
         });
         ipc::on::<OAuthProgress>(events::AI_OAUTH, move |progress| {
             match &progress {
@@ -106,6 +170,22 @@ impl Assistant {
             });
         });
         assistant.load_providers();
+        // What the agent may do unasked follows the setting at once, also in
+        // a turn that is already running: switching to YOLO mode while a
+        // call waits for an answer lets it go ahead.
+        let approval = Memo::new(move |_| app.settings.with(|settings| settings.ai.approval));
+        Effect::new(move |before: Option<ApprovalPolicy>| {
+            let policy = approval.get();
+            if before.is_some_and(|before| before != policy)
+                && assistant.busy.get_untracked()
+                && let Some(id) = assistant.session_id.get_untracked()
+            {
+                spawn(async move {
+                    _ = api::ai_set_approval(&id, policy).await;
+                });
+            }
+            policy
+        });
         // Conversations belong to the folder they were held in.
         Effect::new(move |_| {
             app.workspace.track();
@@ -118,6 +198,12 @@ impl Assistant {
             }
             assistant.show(None);
             assistant.load_sessions();
+            // Another folder has other servers. Without a folder nothing is
+            // asked: asking is what starts the servers, and they would only
+            // be started again, in the folder, a moment later.
+            if app.workspace.with_untracked(Option::is_some) {
+                assistant.load_mcp();
+            }
         });
         assistant
     }
@@ -127,6 +213,21 @@ impl Assistant {
             match api::ai_providers().await {
                 Ok(providers) => self.providers.set(providers),
                 Err(error) => log::warn!("Could not list the providers: {error}"),
+            }
+        });
+    }
+
+    /// Ask how the MCP servers are doing.
+    pub fn load_mcp(self) {
+        let ticket = self.mcp_asked.get_value() + 1;
+        self.mcp_asked.set_value(ticket);
+        spawn(async move {
+            match api::ai_mcp_servers().await {
+                // Answers can overtake one another: the latest question's
+                // answer is the one that stands.
+                Ok(overview) if self.mcp_asked.get_value() == ticket => self.mcp.set(overview),
+                Ok(_) => {}
+                Err(error) => log::warn!("Could not list the MCP servers: {error}"),
             }
         });
     }

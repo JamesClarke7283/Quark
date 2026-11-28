@@ -54,6 +54,9 @@ not an editor component, not a single npm package.
   known providers (OpenAI, OpenRouter, Moonshot AI / Kimi, DeepSeek, Mistral, Groq …),
   or sign in with your ChatGPT plan. In Agent mode it can read, search and edit
   files, run commands and check diagnostics — asking you first, if you want.
+  Type `@` in a message to hand it a file or a folder and `$` to call a
+  **skill**; connect **MCP servers** for more tools, or let it connect one
+  itself.
 - **An embedded browser pane** for trying out the web application you are
   working on. The assistant can drive it too: open a page, click, type, read
   the console.
@@ -110,6 +113,7 @@ missing:
 | A Python language server     | Type-aware Python features beyond the built-in analysis | `uv tool install ty`, or `npm install -g pyright` |
 | A TypeScript language server | Type-aware TypeScript features beyond the built-in analysis | `npm install -g typescript-language-server typescript` |
 | [Ollama]                     | Running models for the assistant on your machine | [ollama.com]                                     |
+| Whatever an MCP server is started with (`npx`, `uvx`, `docker` …) | MCP servers that run as programs on your machine; servers reached over the network need nothing | [nodejs.org], [uv], or what the server's documentation names |
 
 ## Building from source
 
@@ -175,12 +179,100 @@ selections you attached, and — in Agent mode — what the tools it calls retur
 
 The file tools are confined to the folder you have open. By default the
 assistant asks before it changes a file, runs a command or drives the browser
-pane; you can loosen that per conversation or in Settings.
+pane; you can loosen that per conversation or in Settings. The loosest setting
+is **YOLO mode** ("Never ask"): everything the assistant wants to do is
+accepted as it comes. Switch it on from the shield button under the message
+box, in Settings, or with *Assistant: Toggle YOLO mode* in the command palette;
+while it is on the message box says so. Switching it on while the assistant
+waits for an answer lets the waiting action go ahead.
 
 "Sign in with ChatGPT" registers Quark as your own client with OpenAI's
 accounts service and uses the access your plan includes.
 
 ![The assistant asking before it edits a file](assets/screenshots/assistant.png)
+
+### Pointing at files and folders: `@`
+
+Type `@` in a message and Quark offers the files and folders of the open
+folder; keep typing to narrow the list, press Enter or Tab to take one. A file
+comes along with its text, a folder with a listing of what is in it (picking a
+folder also lets you go on into it). A path with spaces is written
+`@"my docs/plan.md"`. Nothing depends on the list: `@src/main.rs` typed by hand
+works the same, and so does `@src/main.rs:12-40`.
+
+### Skills: `$`
+
+A skill teaches the assistant one kind of task. It is a folder with a
+`SKILL.md` in it, in the format Claude Code and Codex use, so skills written
+for them work as they are:
+
+```markdown
+---
+name: release-notes
+description: Write release notes from the Git log since the last tag.
+---
+
+1. Run `git log --oneline` since the last tag.
+2. Group the changes by what users will notice.
+3. Run `scripts/format.sh` on the result.
+```
+
+Type `$` in a message to pick a skill; its instructions then come with the
+message. In Agent mode the assistant is also told which skills exist and loads
+one itself when its description fits the task. Scripts and reference files can
+sit next to `SKILL.md`. Quark looks for skills in `.quark/skills` of the open
+folder and in `skills` of its own configuration directory
+(`~/.config/quark/skills` on Linux), and also where other assistants keep
+theirs: `.agents/skills`, `.claude/skills` and `.codex/skills`, in the folder
+and in your home directory. **Settings → Skills** lists them and starts new
+ones.
+
+### MCP servers
+
+[Model Context Protocol] servers lend the assistant tools: an issue tracker, a
+database, a documentation search. They are configured in the format Claude
+uses, so an entry from a server's documentation can be pasted as it is — into
+**Settings → MCP servers**, or into the file itself:
+
+```json
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "${QUARK_WORKSPACE}"]
+    },
+    "tracker": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer ${TRACKER_TOKEN}" }
+    }
+  }
+}
+```
+
+- `mcp.json` in Quark's configuration directory (`~/.config/quark/mcp.json` on
+  Linux) holds the servers for every folder; only your user can read it.
+- `.quark/mcp.json` in a folder holds the servers of that project. A
+  `.mcp.json` in the folder's root, the file Claude Code reads, is read too.
+- `${NAME}` stands for an environment variable, `${NAME:-fallback}` falls back
+  when it is not set, and `${QUARK_WORKSPACE}` is the open folder. Programs are
+  started in the open folder. `"disabled": true` switches an entry off.
+- A server is a program Quark starts (`command`, `args`, `env`) or an address
+  it connects to over Streamable HTTP (`"type": "http"`, `url`, `headers`). The
+  older SSE transport and servers that require signing in through a browser
+  are not supported yet; a server that accepts a token in a header works.
+
+The tools of a server appear to the assistant as `mcp__server__tool`, and
+calling one is asked about like running a command. **A server that a folder
+defines never starts on its own**: Quark shows what the folder asks to run and
+waits for you to allow exactly that definition; if the definition changes, it
+asks again.
+
+In Agent mode the assistant can also look after the servers itself: it can see
+which are connected and why one failed, and it can add one when a task needs a
+service it has no tool for — after asking you, unless you told it never to
+ask. What it adds is written to the same files, where you can see and change
+it.
 
 ## How it is built
 
@@ -198,7 +290,7 @@ accounts service and uses the access your plan includes.
 | `quark-analysis` | Native Python and JavaScript/TypeScript analysis                     |
 | `quark-lang`     | Documents, the language server client, the facade over native analysis |
 | `quark-debug`    | Debug Adapter Protocol client; inspector bridge for Node.js and Bun  |
-| `quark-ai`       | The assistant's harness: providers, sessions, tools, the agent loop  |
+| `quark-ai`       | The assistant's harness: providers, sessions, tools, skills, MCP servers, the agent loop |
 | `src-tauri`      | The desktop shell: commands that forward to the crates above         |
 | `src-ui`         | The interface (Leptos, compiled to WebAssembly)                      |
 
@@ -213,7 +305,10 @@ the real rust-analyzer, gdb, Node.js and debugpy. The application itself has
 been driven on Linux through WebDriver, with real input against the real
 backend: editing with rust-analyzer, building and running, the test explorer,
 a debugging session with gdb, committing, the terminal, the assistant against
-an OpenAI-compatible server, and the browser pane.
+an OpenAI-compatible server, and the browser pane. The assistant's `@` and `$`
+completion, its skills and its MCP servers were driven the same way, against
+MCP servers started as programs; servers reached over HTTP are covered by the
+crate's tests, for the current protocol (2026-07-28) and the ones before it.
 
 The code that exists only for Windows is type-checked and linted on every
 change (for the crates that need no C toolchain to check), but it has not
@@ -255,7 +350,8 @@ repository's Actions secrets for release builds.
   [opencode]'s snapshot of [models.dev] (MIT License); see the README there.
 - The "official" Rust libraries for the model APIs are the community's:
   [async-openai] and [ollama-rs]. Neither OpenAI nor Ollama publishes a Rust
-  SDK of its own.
+  SDK of its own. MCP servers are spoken to through the protocol's official
+  Rust SDK, [rmcp] (Apache License 2.0).
 - Quark stands on [Tauri], [Leptos], [Ruff], [oxc], [Biome], [gitoxide], ripgrep's
   crates, `ropey`, `vt100`, `pulldown-cmark`, `material-colors` and many more.
   Thank you.
@@ -278,6 +374,8 @@ Copyright (C) 2026 James David Clarke
 [Biome]: https://biomejs.dev/
 [gitoxide]: https://github.com/GitoxideLabs/gitoxide
 [uv]: https://docs.astral.sh/uv/
+[Model Context Protocol]: https://modelcontextprotocol.io/
+[rmcp]: https://github.com/modelcontextprotocol/rust-sdk
 [Ollama]: https://ollama.com/
 [ollama.com]: https://ollama.com/
 [git-scm.com]: https://git-scm.com/

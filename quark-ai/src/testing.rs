@@ -200,9 +200,13 @@ impl Recorded {
     }
 }
 
+/// Works out the reply to a request from the request itself.
+type Responder = Arc<dyn Fn(&Recorded) -> Reply + Send + Sync>;
+
 #[derive(Default)]
 struct ServerState {
     queued: HashMap<String, VecDeque<Reply>>,
+    responders: HashMap<String, Responder>,
     fallback: HashMap<String, Reply>,
     requests: Vec<Recorded>,
 }
@@ -260,6 +264,20 @@ impl MockServer {
         self.state.lock().fallback.insert(path.to_owned(), reply);
     }
 
+    /// Let `responder` work out the reply to every request to `path` that
+    /// has no queued reply: for protocols whose answers depend on what was
+    /// asked.
+    pub(crate) fn respond(
+        &self,
+        path: &str,
+        responder: impl Fn(&Recorded) -> Reply + Send + Sync + 'static,
+    ) {
+        self.state
+            .lock()
+            .responders
+            .insert(path.to_owned(), Arc::new(responder));
+    }
+
     /// Every request received so far, in order.
     pub(crate) fn requests(&self) -> Vec<Recorded> {
         self.state.lock().requests.clone()
@@ -304,10 +322,12 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<ServerState>>, arrived: A
     };
     let reply = {
         let mut state = state.lock();
+        let responder = state.responders.get(&request.path).cloned();
         let reply = state
             .queued
             .get_mut(&request.path)
             .and_then(VecDeque::pop_front)
+            .or_else(|| responder.map(|responder| responder(&request)))
             .or_else(|| state.fallback.get(&request.path).cloned())
             .unwrap_or_else(|| {
                 Reply::json(
@@ -418,6 +438,91 @@ async fn write_reply(socket: &mut TcpStream, reply: Reply) -> std::io::Result<()
         }
     }
     socket.shutdown().await
+}
+
+/// Play an MCP server at `path` of `server`, speaking Streamable HTTP in its
+/// plainest form: every message is answered with one JSON body. With
+/// `current` it is a server of the 2026-07-28 protocol, which is asked what
+/// it can do (`server/discover`) and needs no handshake; otherwise it is an
+/// older one that knows only `initialize`. It offers three tools: `echo`,
+/// `lookup` (which says it only reads) and `fail`. Returns the `tools/call`
+/// requests it has received.
+pub(crate) fn play_mcp(server: &MockServer, path: &str, current: bool) -> Arc<Mutex<Vec<Value>>> {
+    use serde_json::json;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    server.respond(path, move |request| {
+        // No event stream to listen on and no session to delete.
+        if request.method != "POST" {
+            return Reply::text(405, "");
+        }
+        let message = request.json();
+        let id = message["id"].clone();
+        let result = |result: Value| {
+            Reply::json(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+        };
+        let unknown = || {
+            Reply::json(
+                200,
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } }),
+            )
+        };
+        match message["method"].as_str().unwrap_or_default() {
+            "server/discover" if current => {
+                let capabilities = serde_json::from_value(json!({ "tools": {} }))
+                    .expect("server capabilities");
+                let mut discovered = rmcp::model::DiscoverResult::new(
+                    vec![rmcp::model::ProtocolVersion::V_2026_07_28],
+                    capabilities,
+                );
+                discovered.instructions = Some("Ask the fake nicely.".to_owned());
+                result(serde_json::to_value(discovered).expect("a discover result"))
+            }
+            "initialize" if !current => result(json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "fake", "version": "1.2.3" },
+                "instructions": "Ask the fake nicely.",
+            }))
+            .header("mcp-session-id", "session-1"),
+            method if method.starts_with("notifications/") => Reply::text(202, ""),
+            "tools/list" => result(json!({ "tools": [
+                {
+                    "name": "echo",
+                    "description": "Say it back.",
+                    "inputSchema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "type": "object",
+                        "properties": { "text": { "type": "string" } },
+                        "required": ["text"],
+                    },
+                },
+                {
+                    "name": "lookup",
+                    "title": "Look something up",
+                    "inputSchema": { "type": "object" },
+                    "annotations": { "readOnlyHint": true },
+                },
+                { "name": "fail", "description": "Always fails.", "inputSchema": { "type": "object" } },
+            ] })),
+            "tools/call" => {
+                seen.lock().push(message["params"].clone());
+                match message["params"]["name"].as_str().unwrap_or_default() {
+                    "echo" => result(json!({ "content": [{
+                        "type": "text",
+                        "text": format!("echo: {}", message["params"]["arguments"]["text"].as_str().unwrap_or("")),
+                    }] })),
+                    "lookup" => result(json!({ "content": [], "structuredContent": { "found": 3 } })),
+                    _ => result(json!({
+                        "content": [{ "type": "text", "text": "It broke." }],
+                        "isError": true,
+                    })),
+                }
+            }
+            _ => unknown(),
+        }
+    });
+    calls
 }
 
 /// A loopback address nothing listens on.

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-//! The Quark AI harness: providers, presets, sessions, tools and ChatGPT
-//! sign-in.
+//! The Quark AI harness: providers, presets, sessions, tools, skills, MCP
+//! servers and ChatGPT sign-in.
 //!
 //! [`AiService`] is the whole public surface. It keeps the list of
 //! providers (any number of OpenAI-compatible servers, Ollama servers and
@@ -17,11 +17,21 @@
 //! tools may touch is lent by the IDE through [`ToolHost`]: the workspace,
 //! the editor's unsaved documents, the diagnostics and the embedded browser
 //! pane.
+//!
+//! Three things extend what a conversation works with. A message can point
+//! at files and folders with `@` and call a skill with `$`; both are found
+//! in the text that is sent and come along as context. Skills are folders
+//! with a `SKILL.md`, in the layout Claude Code and Codex use. And Model
+//! Context Protocol servers, configured in Claude's `mcpServers` JSON and
+//! spoken to through the protocol's official SDK (`rmcp`), lend the model
+//! further tools, which it can also connect itself.
 
 mod agent;
 mod discovery;
 mod error;
 mod host;
+mod mcp;
+mod mentions;
 mod net;
 mod oauth;
 mod presets;
@@ -29,6 +39,7 @@ mod prompt;
 mod providers;
 mod service;
 mod sessions;
+mod skills;
 mod store;
 #[cfg(test)]
 mod testing;

@@ -44,6 +44,8 @@ pub async fn workspace_open(state: App<'_>, path: String) -> Result<WorkspaceInf
     state.test_tree.lock().clear();
     let settings = state.settings.read().lang.clone();
     state.lang.set_workspace(Some(root), settings).await;
+    // The folder's MCP servers replace those of the folder before.
+    state.ai.workspace_changed();
     Ok(info)
 }
 
@@ -53,6 +55,7 @@ pub async fn workspace_close(state: App<'_>) -> Result<()> {
     state.test_tree.lock().clear();
     let settings = state.settings.read().lang.clone();
     state.lang.set_workspace(None, settings).await;
+    state.ai.workspace_changed();
     Ok(())
 }
 

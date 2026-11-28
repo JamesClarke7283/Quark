@@ -12,8 +12,9 @@ use std::collections::BTreeMap;
 use quark_protocol::{
     Location, Pos, Range, Result, TextEdit, WorkspaceEdit,
     ai::{
-        AiSendRequest, AiSession, AiSessionSummary, AiToolInfo, ModelInfo, ProviderConfig,
-        ProviderInput, ProviderPreset, ProviderProbe, ToolDecision,
+        AiSendRequest, AiSession, AiSessionSummary, AiSkill, AiToolInfo, ApprovalPolicy,
+        McpOverview, McpScope, McpServerInput, ModelInfo, ProviderConfig, ProviderInput,
+        ProviderPreset, ProviderProbe, SkillScope, ToolDecision,
     },
     browser::{BrowserBounds, BrowserState, ConsoleEntry},
     debug::{
@@ -21,8 +22,8 @@ use quark_protocol::{
         DebugThread, EvalResult, Scope, SourceBreakpoint, StackFrame, Variable,
     },
     fs::{
-        AppInfo, DirEntry, Eol, FileBytes, FileMatch, FileMeta, FileText, RecentWorkspace,
-        WorkspaceInfo,
+        AppInfo, DirEntry, Eol, FileBytes, FileMatch, FileMeta, FileText, PathMatch,
+        RecentWorkspace, WorkspaceInfo,
     },
     git::{
         BlameLine, CommitOptions, DiffTarget, FileDiff, GitBranch, GitCommit, GitFileStatus,
@@ -101,6 +102,10 @@ commands! {
     /// Copy `from` into the directory `to_dir`; returns the path created.
     fn fs_copy_into(from: &str, to_dir: &str) -> String;
     fn quick_open(query: &str, limit: usize) -> Vec<FileMatch>;
+    /// Files and folders for a path that is being typed (the assistant's
+    /// `@`): the top of the workspace for an empty query, the contents of a
+    /// folder for `folder/`, fuzzy matches otherwise.
+    fn find_paths(query: &str, limit: usize) -> Vec<PathMatch>;
     /// Search the workspace. A newer search or `search_cancel` cancels it.
     fn search_run(query: &SearchQuery) -> SearchResults;
     fn search_cancel() -> ();
@@ -221,7 +226,23 @@ commands! {
     fn ai_send(request: &AiSendRequest) -> ();
     fn ai_cancel(session_id: &str) -> ();
     fn ai_decide(session_id: &str, call_id: &str, decision: ToolDecision) -> ();
+    /// Change what the turn in progress may do without asking. Calls that
+    /// are waiting and need no answer any more go ahead.
+    fn ai_set_approval(session_id: &str, approval: ApprovalPolicy) -> ();
     fn ai_tools() -> Vec<AiToolInfo>;
+    /// The skills a `$` in a message can call.
+    fn ai_skills() -> Vec<AiSkill>;
+    /// Start a new skill from a template; returns the path of its `SKILL.md`.
+    fn ai_create_skill(name: &str, scope: SkillScope) -> String;
+    /// The MCP servers that are configured and how each one is doing.
+    /// Changes are announced with `ai:mcp-changed`.
+    fn ai_mcp_servers() -> McpOverview;
+    fn ai_mcp_save(input: &McpServerInput) -> ();
+    fn ai_mcp_remove(name: &str, scope: McpScope) -> ();
+    fn ai_mcp_set_enabled(name: &str, scope: McpScope, enabled: bool) -> ();
+    /// Allow a server that the open folder defines to start.
+    fn ai_mcp_trust(name: &str) -> ();
+    fn ai_mcp_restart(name: &str) -> ();
 
     // ---- Browser pane ----------------------------------------------------------------------
     /// Show the browser pane at `bounds` (CSS pixels of the main window),

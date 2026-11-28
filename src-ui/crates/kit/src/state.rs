@@ -404,6 +404,10 @@ pub enum SettingsSection {
     SourceControl,
     Assistant,
     Providers,
+    /// The Model Context Protocol servers that lend the assistant tools.
+    Mcp,
+    /// The skills the assistant can be given with `$name`.
+    Skills,
     Keyboard,
 }
 

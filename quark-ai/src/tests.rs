@@ -8,8 +8,9 @@ use std::{sync::Arc, time::Duration};
 
 use quark_protocol::{
     ai::{
-        AiEvent, AiMode, AiPart, AiSendRequest, ApprovalPolicy, AuthState, ProviderInput,
-        ProviderKind, StopReason, ToolDecision, ToolStatus,
+        AiAttachment, AiEvent, AiMode, AiPart, AiSendRequest, ApprovalPolicy, AuthState, McpScope,
+        McpServerInput, McpState, ProviderInput, ProviderKind, SkillScope, StopReason,
+        ToolDecision, ToolStatus,
     },
     events,
 };
@@ -19,7 +20,7 @@ use crate::{
     AiOptions, AiPaths, AiService,
     oauth::tests::{IssuerKey, claims, query_of, visit},
     providers::EnvLookup,
-    testing::{Events, FakeHost, MockServer, Reply, closed_port_url, runtime, sse},
+    testing::{Events, FakeHost, MockServer, Reply, closed_port_url, play_mcp, runtime, sse},
 };
 
 struct Bench {
@@ -78,6 +79,8 @@ impl Bench {
             AiPaths {
                 config_dir: state.path().join("config"),
                 data_dir: state.path().join("data"),
+                user_dir: state.path().join("user"),
+                home_dir: None,
             },
             events.clone(),
             host.clone(),
@@ -378,6 +381,278 @@ async fn a_turn_reads_a_file_and_answers() {
 }
 
 #[tokio::test]
+async fn a_turn_brings_what_the_user_pointed_at_and_uses_an_mcp_server() {
+    let bench = Bench::new().await;
+    let root = bench.workspace.path();
+    std::fs::create_dir_all(root.join("src/tools")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
+    std::fs::write(root.join("src/tools/mod.rs"), "").unwrap();
+    crate::skills::tests::write_skill(
+        &root.join(".quark/skills"),
+        "release-notes",
+        "---\nname: release-notes\ndescription: Write release notes from the Git log.\n---\n\nList the changes, newest first.\n",
+    );
+    let skills = bench.service.skills();
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "release-notes");
+    assert_eq!(skills[0].scope, SkillScope::Workspace);
+
+    // An MCP server the user connected.
+    let calls = play_mcp(&bench.server, "/mcp", false);
+    bench
+        .service
+        .mcp_save(McpServerInput {
+            name: "fake".into(),
+            scope: McpScope::User,
+            config: json!({ "type": "http", "url": bench.server.url("/mcp") }),
+        })
+        .unwrap();
+    assert_eq!(bench.service.mcp_overview().servers.len(), 1);
+
+    bench.enqueue(&[
+        call("c1", "mcp__fake__echo", json!({ "text": "hello" })),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Done." })), finish("stop")]);
+    let session = bench.service.create_session(None).unwrap().id;
+    bench
+        .service
+        .send(bench.request(
+            &session,
+            "Use $release-notes on @src/lib.rs, and look at @src/ too.",
+            ApprovalPolicy::Ask,
+        ))
+        .await
+        .unwrap();
+    // A server's tool acts, whatever it does: the user is asked first.
+    bench
+        .events
+        .wait_for_ai(&session, "the MCP call to wait for approval", |events| {
+            events.iter().any(|event| {
+                matches!(event, AiEvent::ToolStatus { call_id, status: ToolStatus::AwaitingApproval } if call_id == "c1")
+            })
+        })
+        .await;
+    assert!(calls.lock().is_empty());
+    bench
+        .service
+        .decide(&session, "c1", ToolDecision::AllowOnce)
+        .unwrap();
+    let events = bench.events.turn(&session).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert_eq!(calls.lock().len(), 1);
+
+    // The message shows what it brought along, in the order it was named.
+    let Some(AiEvent::UserMessage { message }) = events.first() else {
+        panic!("the turn starts with the user's message");
+    };
+    let attached: Vec<&AiAttachment> = message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            AiPart::Attachment { attachment } => Some(attachment),
+            _ => None,
+        })
+        .collect();
+    let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+    assert_eq!(
+        attached,
+        [
+            &AiAttachment::Skill {
+                name: "release-notes".into()
+            },
+            &AiAttachment::File {
+                path: at("src/lib.rs")
+            },
+            &AiAttachment::Folder { path: at("src") },
+        ]
+    );
+    // The call is described by what it is.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AiEvent::ToolCall { summary, .. } if summary == "Call echo on fake"
+    )));
+
+    // The model was given all of it: the skill's instructions, the file,
+    // the folder's listing, and tools for skills and for the server.
+    let requests = bench.server.requests_to("/v1/chat/completions");
+    let first = requests[0].json();
+    let said = first["messages"][1]["content"].as_str().unwrap();
+    assert!(said.starts_with("Use $release-notes on @src/lib.rs, and look at @src/ too.\n\n"));
+    assert!(said.contains("The user called the skill `release-notes`. Its instructions:"));
+    assert!(said.contains("List the changes, newest first."));
+    assert!(said.contains("File src/lib.rs:\n```\npub fn answer() -> u32 { 42 }\n```"));
+    assert!(said.contains("Folder src (what is in it"), "{said}");
+    assert!(said.contains("tools/\n  mod.rs"));
+    let system = first["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("- release-notes: Write release notes from the Git log.\n"));
+    assert!(
+        system.contains("## fake\n\nAsk the fake nicely.\n"),
+        "{system}"
+    );
+    let offered: Vec<&str> = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    for name in [
+        "read_file",
+        "skill",
+        "mcp_add_server",
+        "mcp__fake__echo",
+        "mcp__fake__lookup",
+    ] {
+        assert!(offered.contains(&name), "{name} is offered: {offered:?}");
+    }
+    let echo = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "mcp__fake__echo")
+        .unwrap();
+    assert_eq!(echo["function"]["parameters"]["required"], json!(["text"]));
+    // And it was told what the server answered.
+    let second = requests[1].json();
+    assert_eq!(second["messages"][3]["role"], "tool");
+    assert_eq!(second["messages"][3]["content"], "echo: hello");
+
+    // Asked only to talk, the model gets no tools and hears of no skills,
+    // but a skill the user calls still comes with the message.
+    bench.enqueue(&[delta(json!({ "content": "Sure." })), finish("stop")]);
+    let session = bench.service.create_session(None).unwrap().id;
+    let mut ask = bench.request(&session, "$release-notes please", ApprovalPolicy::Ask);
+    ask.mode = AiMode::Ask;
+    bench.service.send(ask).await.unwrap();
+    bench.events.turn(&session).await;
+    let asked = bench
+        .server
+        .requests_to("/v1/chat/completions")
+        .last()
+        .unwrap()
+        .json();
+    assert!(asked.get("tools").is_none());
+    assert!(
+        !asked["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("# Skills")
+    );
+    assert!(
+        asked["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("List the changes, newest first.")
+    );
+    bench.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_assistant_can_connect_an_mcp_server_itself() {
+    let bench = Bench::new().await;
+    play_mcp(&bench.server, "/mcp", true);
+    let config = json!({ "type": "http", "url": bench.server.url("/mcp") });
+    // It adds the server, uses it in its next step, and answers.
+    bench.enqueue(&[
+        call(
+            "c1",
+            "mcp_add_server",
+            json!({ "name": "helper", "config": config }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[
+        call("c2", "mcp__helper__echo", json!({ "text": "it works" })),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Connected." })), finish("stop")]);
+    let (_, events) = bench.turn("Connect the helper", ApprovalPolicy::Auto).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    let results: Vec<(String, bool, String)> = events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::ToolResult {
+                call_id, result, ..
+            } => Some((call_id.clone(), result.ok, result.output.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(results[0].1, "{}", results[0].2);
+    assert!(
+        results[0].2.contains("It is connected."),
+        "{}",
+        results[0].2
+    );
+    assert!(results[0].2.contains("mcp__helper__echo"));
+    assert_eq!(
+        (results[1].1, results[1].2.as_str()),
+        (true, "echo: it works")
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AiEvent::ToolCall { summary, .. } if summary == "Connect the MCP server helper"
+    )));
+
+    // The server is in the user's own file, in the shape Claude uses, and
+    // its tools were offered from the round after it was added.
+    let written: Value = serde_json::from_str(
+        &std::fs::read_to_string(bench.state.path().join("user/mcp.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(written, json!({ "mcpServers": { "helper": config } }));
+    let requests = bench.server.requests_to("/v1/chat/completions");
+    let names = |request: &crate::testing::Recorded| -> Vec<String> {
+        request.json()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(
+        !names(&requests[0])
+            .iter()
+            .any(|name| name.starts_with("mcp__"))
+    );
+    assert!(names(&requests[1]).contains(&"mcp__helper__echo".to_owned()));
+    let server = &bench.service.mcp_overview().servers[0];
+    assert_eq!(
+        (server.name.as_str(), server.state),
+        ("helper", McpState::Ready)
+    );
+
+    // Under a policy that asks, connecting a server is asked about.
+    bench.enqueue(&[
+        call("c3", "mcp_remove_server", json!({ "name": "helper" })),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Removed." })), finish("stop")]);
+    let session = bench.service.create_session(None).unwrap().id;
+    bench
+        .service
+        .send(bench.request(&session, "Remove it", ApprovalPolicy::AutoEdit))
+        .await
+        .unwrap();
+    bench
+        .events
+        .wait_for_ai(&session, "the removal to wait for approval", |events| {
+            events.iter().any(|event| {
+                matches!(event, AiEvent::ToolStatus { call_id, status: ToolStatus::AwaitingApproval } if call_id == "c3")
+            })
+        })
+        .await;
+    assert_eq!(bench.service.mcp_overview().servers.len(), 1);
+    bench
+        .service
+        .decide(&session, "c3", ToolDecision::AllowOnce)
+        .unwrap();
+    bench.events.turn(&session).await;
+    assert!(bench.service.mcp_overview().servers.is_empty());
+    bench.service.shutdown().await;
+}
+
+#[tokio::test]
 async fn mutating_tools_wait_for_the_users_word() {
     let bench = Bench::new().await;
     let write = |id: &str, file: &str| {
@@ -501,6 +776,72 @@ async fn mutating_tools_wait_for_the_users_word() {
             .unwrap()
             .contains("cannot read files")
     );
+}
+
+#[tokio::test]
+async fn switching_to_yolo_mode_lets_waiting_calls_go_ahead() {
+    let bench = Bench::new().await;
+    let write = |id: &str, file: &str| {
+        call(
+            id,
+            "write_file",
+            json!({ "path": file, "content": "data\n" }),
+        )
+    };
+    bench.enqueue(&[
+        call(
+            "c1",
+            "run_command",
+            json!({ "command": "echo ran > ran.txt" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[write("c2", "two.txt"), finish("tool_calls")]);
+    bench.enqueue(&[delta(json!({ "content": "Done." })), finish("stop")]);
+    let session = bench.service.create_session(None).unwrap().id;
+    bench
+        .service
+        .send(bench.request(&session, "Do it", ApprovalPolicy::Ask))
+        .await
+        .unwrap();
+    let waits = |events: &[AiEvent], id: &str| {
+        events.iter().any(|event| {
+            matches!(event, AiEvent::ToolStatus { call_id, status: ToolStatus::AwaitingApproval } if call_id == id)
+        })
+    };
+    bench
+        .events
+        .wait_for_ai(&session, "the command to wait for approval", |events| {
+            waits(events, "c1")
+        })
+        .await;
+    // Letting edits through does not let a command through.
+    bench
+        .service
+        .set_approval(&session, ApprovalPolicy::AutoEdit);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!bench.workspace.path().join("ran.txt").exists());
+    assert!(bench.service.is_busy(&session));
+    // YOLO mode does, at once, and nothing after it asks either.
+    bench.service.set_approval(&session, ApprovalPolicy::Auto);
+    let events = bench.events.turn(&session).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert!(bench.workspace.path().join("ran.txt").exists());
+    assert!(bench.workspace.path().join("two.txt").exists());
+    assert!(!waits(&events, "c2"));
+    // A turn that is over has nothing to switch.
+    bench.service.set_approval(&session, ApprovalPolicy::Ask);
+    bench
+        .service
+        .set_approval("no-such-session", ApprovalPolicy::Auto);
+
+    // The mode has the name people know it by in the settings file too.
+    assert_eq!(
+        serde_json::from_str::<ApprovalPolicy>("\"yolo\"").unwrap(),
+        ApprovalPolicy::Auto
+    );
+    assert!(ApprovalPolicy::Auto.is_yolo() && !ApprovalPolicy::AutoEdit.is_yolo());
+    assert_eq!(serde_json::to_value(ApprovalPolicy::Auto).unwrap(), "auto");
 }
 
 #[tokio::test]

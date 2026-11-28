@@ -3,7 +3,7 @@
 
 //! The assistant panel: the conversation and the composer.
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 use quark_protocol::ai::{
     AiAttachment, AiMode, AiPart, AiRole, AiSendRequest, ApprovalPolicy, ToolDecision, ToolResult,
     ToolStatus,
@@ -11,10 +11,14 @@ use quark_protocol::ai::{
 use quark_ui_kit::{
     prelude::*,
     ui::{field::TextArea, logo::Logo},
-    util::{file_name, format_ago, spawn},
+    util::{file_name, format_ago, next_frame, spawn},
 };
 
-use super::{Assistant, Message, use_assistant};
+use super::{
+    Assistant, Message,
+    mention::{self, Item, Kind, MentionList, Trigger},
+    use_assistant,
+};
 
 /// The icon that stands for a tool.
 fn tool_icon(name: &str) -> &'static str {
@@ -27,6 +31,9 @@ fn tool_icon(name: &str) -> &'static str {
         "delete_file" => "delete",
         "move_file" => "drive_file_move",
         "run_command" => "terminal",
+        "skill" => "menu_book",
+        // The tools of MCP servers, and the ones that look after the servers.
+        name if name.starts_with("mcp_") => "extension",
         _ => "language",
     }
 }
@@ -333,37 +340,51 @@ fn MessageView(message: Message) -> impl IntoView {
         return view! {
             <div class="flex flex-col items-end gap-1 pl-8">
                 {move || {
-                    parts
-                        .get()
-                        .into_iter()
-                        .map(|part| match part {
-                            AiPart::Text { text } => view! {
+                    let parts = parts.get();
+                    let texts = parts
+                        .iter()
+                        .filter_map(|part| match part {
+                            AiPart::Text { text } => Some(view! {
                                 <div class="selectable max-w-full rounded-2xl rounded-br-md bg-primary-container px-3.5 py-2 text-sm whitespace-pre-wrap text-on-primary-container [overflow-wrap:anywhere]">
-                                    {text}
+                                    {text.clone()}
                                 </div>
-                            }
-                                .into_any(),
-                            AiPart::Attachment { attachment } => {
-                                let (icon, label) = match &attachment {
-                                    AiAttachment::File { path } => ("description", file_name(path).to_owned()),
-                                    AiAttachment::Selection { path, range, .. } => (
-                                        "text_select_start",
-                                        format!("{} lines {}\u{2013}{}", file_name(path), range.start.line + 1, range.end.line + 1),
-                                    ),
-                                    AiAttachment::Diagnostics { path, .. } => ("error", format!("Problems in {}", file_name(path))),
-                                    AiAttachment::Text { label, .. } => ("notes", label.clone()),
-                                };
-                                view! {
-                                    <span class="chip">
-                                        <span class="icon text-[1rem]" aria-hidden="true">{icon}</span>
-                                        {label}
-                                    </span>
-                                }
-                                    .into_any()
-                            }
-                            _ => ().into_any(),
+                            }),
+                            _ => None,
                         })
-                        .collect_view()
+                        .collect_view();
+                    // What the message brought along, side by side: what was
+                    // attached and what it named with `@` and `$`.
+                    let chips: Vec<_> = parts
+                        .iter()
+                        .filter_map(|part| match part {
+                            AiPart::Attachment { attachment } => Some(attachment),
+                            _ => None,
+                        })
+                        .map(|attachment| {
+                            let (icon, label) = match attachment {
+                                AiAttachment::File { path } => ("description", file_name(path).to_owned()),
+                                AiAttachment::Selection { path, range, .. } => (
+                                    "text_select_start",
+                                    format!("{} lines {}\u{2013}{}", file_name(path), range.start.line + 1, range.end.line + 1),
+                                ),
+                                AiAttachment::Diagnostics { path, .. } => ("error", format!("Problems in {}", file_name(path))),
+                                AiAttachment::Text { label, .. } => ("notes", label.clone()),
+                                AiAttachment::Folder { path } => ("folder", file_name(path).to_owned()),
+                                AiAttachment::Skill { name } => ("menu_book", name.clone()),
+                            };
+                            view! {
+                                <span class="chip min-w-0">
+                                    <span class="icon text-[1rem]" aria-hidden="true">{icon}</span>
+                                    <span class="truncate">{label}</span>
+                                </span>
+                            }
+                        })
+                        .collect();
+                    view! {
+                        {texts}
+                        {(!chips.is_empty())
+                            .then(|| view! { <div class="flex max-w-full flex-wrap justify-end gap-1">{chips}</div> })}
+                    }
                 }}
             </div>
         }
@@ -521,9 +542,139 @@ fn Composer() -> impl IntoView {
                 .unwrap_or_default()
         })
     });
+    // What a mention being typed could name. The list is a convenience: the
+    // backend finds mentions in the text that is sent, picked or typed.
+    let area = NodeRef::<html::Textarea>::new();
+    let trigger = RwSignal::new(None::<Trigger>);
+    let items = RwSignal::new(Vec::<Item>::new());
+    let selected = RwSignal::new(0usize);
+    // Replies can arrive out of order; only the latest question counts.
+    let asked = StoredValue::new(0u64);
+    // The mention the list was closed for with Escape, by where it starts.
+    let dismissed = StoredValue::new(None::<usize>);
+    let close = move || {
+        asked.update_value(|serial| *serial += 1);
+        trigger.set(None);
+        items.set(Vec::new());
+    };
+    let refresh = move || {
+        let Some(area) = area.get_untracked() else {
+            return;
+        };
+        let text = area.value();
+        let caret = |position: Result<Option<u32>, _>| position.ok().flatten();
+        let (start, end) = (caret(area.selection_start()), caret(area.selection_end()));
+        let found = match (start, end) {
+            // A selection is not a caret.
+            (Some(start), Some(end)) if start == end => {
+                mention::trigger(&text, mention::byte_index(&text, start as usize))
+            }
+            _ => None,
+        };
+        let Some(found) = found else {
+            dismissed.set_value(None);
+            return close();
+        };
+        if dismissed.get_value() == Some(found.start) {
+            return;
+        }
+        dismissed.set_value(None);
+        // Moving through the list with the arrow keys asks nothing new.
+        if trigger.with_untracked(|open| open.as_ref() == Some(&found)) {
+            return;
+        }
+        let ticket = asked.get_value() + 1;
+        asked.set_value(ticket);
+        spawn(async move {
+            // As many as fit above the composer without scrolling.
+            const SHOWN: usize = 8;
+            let found_items = match found.kind {
+                Kind::Path => api::find_paths(&found.query, SHOWN)
+                    .await
+                    .map(|paths| paths.into_iter().map(Item::Path).collect()),
+                Kind::Skill => api::ai_skills()
+                    .await
+                    .map(|skills| mention::matching_skills(skills, &found.query, SHOWN)),
+            };
+            if asked.get_value() != ticket {
+                return;
+            }
+            match found_items {
+                Ok(list) if !list.is_empty() => {
+                    selected.set(0);
+                    items.set(list);
+                    trigger.set(Some(found));
+                }
+                _ => close(),
+            }
+        });
+    };
+    let pick = Callback::new(move |index: usize| {
+        let (Some(open), Some(item), Some(area)) = (
+            trigger.get_untracked(),
+            items.with_untracked(|items| items.get(index).cloned()),
+            area.get_untracked(),
+        ) else {
+            return;
+        };
+        // More may have been typed since the list was asked for: what is
+        // replaced is the mention as it stands now.
+        let written = area.value();
+        let now = area
+            .selection_start()
+            .ok()
+            .flatten()
+            .and_then(|caret| {
+                mention::trigger(&written, mention::byte_index(&written, caret as usize))
+            })
+            .filter(|now| now.start == open.start && now.kind == open.kind)
+            .unwrap_or(open);
+        let (text, caret) = mention::complete(&written, &now, &item);
+        let at = mention::utf16_index(&text, caret) as u32;
+        area.set_value(&text);
+        _ = area.set_selection_range(at, at);
+        assistant.draft.set(text);
+        _ = area.focus();
+        // The field is written again from the draft; the caret stays put.
+        let field = area.clone();
+        next_frame(move || {
+            _ = field.set_selection_range(at, at);
+        });
+        // A folder shows what is in it next; anything else is done.
+        refresh();
+    });
+    // The list is built once per mention, not once per letter.
+    let open_kind = Memo::new(move |_| trigger.with(|open| open.as_ref().map(|open| open.kind)));
     let keys = Callback::new(move |event: web_sys::KeyboardEvent| {
+        if trigger.with_untracked(Option::is_some) && !event.is_composing() {
+            let count = items.with_untracked(Vec::len).max(1);
+            match event.key().as_str() {
+                "ArrowDown" => {
+                    event.prevent_default();
+                    return selected.update(|index| *index = (*index + 1) % count);
+                }
+                "ArrowUp" => {
+                    event.prevent_default();
+                    return selected.update(|index| *index = (*index + count - 1) % count);
+                }
+                "Enter" | "Tab" => {
+                    event.prevent_default();
+                    return pick.run(selected.get_untracked());
+                }
+                "Escape" => {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    dismissed.set_value(
+                        trigger.with_untracked(|open| open.as_ref().map(|open| open.start)),
+                    );
+                    return close();
+                }
+                _ => {}
+            }
+        }
         if event.key() == "Enter" && !event.shift_key() && !event.is_composing() {
             event.prevent_default();
+            close();
             send(app, assistant);
         }
     });
@@ -545,10 +696,11 @@ fn Composer() -> impl IntoView {
                     "Edit files freely, ask for commands",
                     ApprovalPolicy::AutoEdit,
                 ),
-                item("Never ask", ApprovalPolicy::Auto),
+                item("Never ask (YOLO mode)", ApprovalPolicy::Auto),
             ],
         );
     };
+    let yolo = Signal::derive(move || approval.get().is_yolo());
     let effort_menu = move |event: web_sys::MouseEvent| {
         let current = app
             .settings
@@ -573,15 +725,32 @@ fn Composer() -> impl IntoView {
         open_menu_for(app, &event, items);
     };
     view! {
-        <div class="m-2 flex flex-none flex-col gap-1 rounded-2xl bg-surface-container-high p-2 ring-primary transition-shadow focus-within:ring-2">
+        <div
+            class="relative m-2 flex flex-none flex-col gap-1 rounded-2xl bg-surface-container-high p-2 ring-primary transition-shadow focus-within:ring-2"
+            // The caret moves by typing, by the arrow keys and by the pointer.
+            on:input=move |_| refresh()
+            on:keyup=move |event| {
+                if !matches!(event.key().as_str(), "ArrowDown" | "ArrowUp" | "Enter" | "Tab" | "Escape") {
+                    refresh();
+                }
+            }
+            on:click=move |_| refresh()
+            on:focusout=move |_| close()
+        >
+            {move || {
+                open_kind
+                    .get()
+                    .map(|kind| view! { <MentionList items=items selected=selected kind=kind on_pick=pick /> })
+            }}
             <TextArea
                 value=assistant.draft
-                placeholder="Ask about your code, or describe a change"
+                placeholder="Ask about your code. @ adds a file, $ a skill"
                 label="Message"
                 min_rows=2
                 max_rows=12
                 class="field-bare"
                 on_keydown=keys
+                node_ref=area
             />
             <div class="flex items-center gap-1">
                 <button
@@ -615,7 +784,24 @@ fn Composer() -> impl IntoView {
                     {move || if mode.get() == AiMode::Agent { "Agent" } else { "Ask" }}
                 </button>
                 <Show when=move || mode.get() == AiMode::Agent>
-                    <IconButton icon="shield" label="What the agent may do without asking" small=true on_click=approval_menu />
+                    // Acting unasked is a state worth seeing: it gets a
+                    // label where the other policies get an icon.
+                    <Show
+                        when=move || yolo.get()
+                        fallback=move || {
+                            view! { <IconButton icon="shield" label="What the agent may do without asking" small=true on_click=approval_menu /> }
+                        }
+                    >
+                        <button
+                            type="button"
+                            class="chip state bg-tertiary-container text-on-tertiary-container shadow-none"
+                            data-tip="YOLO mode: the agent acts without asking. Click to change."
+                            on:click=approval_menu
+                        >
+                            <span class="icon icon-fill text-[1rem]" aria-hidden="true">"bolt"</span>
+                            "YOLO"
+                        </button>
+                    </Show>
                 </Show>
                 <Show when=move || !efforts.with(Vec::is_empty)>
                     <IconButton icon="psychology" label="Reasoning effort" small=true on_click=effort_menu />

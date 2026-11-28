@@ -14,7 +14,7 @@ use std::{
 use quark_core::fs::{self, ListOptions};
 use quark_protocol::{
     Result,
-    fs::{DirEntry, Eol, FileBytes, FileMatch, FileMeta, FileText},
+    fs::{DirEntry, Eol, FileBytes, FileMatch, FileMeta, FileText, PathMatch},
     search::{ReplaceSummary, SearchQuery, SearchResults},
 };
 
@@ -92,6 +92,16 @@ pub fn fs_copy_into(from: String, to_dir: String) -> Result<String> {
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn quick_open(state: App<'_>, query: String, limit: usize) -> Result<Vec<FileMatch>> {
     Ok(state.workspace()?.quick_open(&query, limit.min(500)))
+}
+
+/// Files and folders for a path that is being typed: what the assistant
+/// offers after an `@`. Nothing when no folder is open.
+#[tauri::command(async, rename_all = "snake_case")]
+pub fn find_paths(state: App<'_>, query: String, limit: usize) -> Vec<PathMatch> {
+    state
+        .workspace()
+        .map(|workspace| workspace.find_paths(&query, limit.min(200)))
+        .unwrap_or_default()
 }
 
 /// Start a search, cancelling the one in progress.

@@ -1392,7 +1392,7 @@ mod tests {
     }
 }
 ";
-    let main = root.join("src/main.rs");
+    let main = root.join("src").join("main.rs");
     std::fs::write(&main, source).unwrap();
     let path = main.to_string_lossy().into_owned();
 

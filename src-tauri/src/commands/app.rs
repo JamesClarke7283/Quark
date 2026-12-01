@@ -6,7 +6,7 @@
 use quark_protocol::{Error, Result, fs::AppInfo, settings::Settings};
 use tauri::{AppHandle, Manager, Window};
 use tauri_plugin_clipboard_manager::ClipboardExt;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 use tauri_plugin_opener::OpenerExt;
 
 use super::App;
@@ -45,21 +45,38 @@ fn path_string(path: tauri_plugin_dialog::FilePath) -> Option<String> {
 // webviews, and Tauri then refuses to hand it out as "the" window of one
 // ("current webview is not a WebviewWindow").
 
+/// A file dialog that belongs to `window`: it opens over it and keeps it from
+/// being used meanwhile. A phone or a tablet shows the system's own picker
+/// over the whole application, and there is no window to name there.
+fn file_dialog(app: &AppHandle, window: &Window) -> FileDialogBuilder<tauri::Wry> {
+    let dialog = app.dialog().file();
+    #[cfg(desktop)]
+    let dialog = dialog.set_parent(window);
+    #[cfg(not(desktop))]
+    let _ = window;
+    dialog
+}
+
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn dialog_pick_folder(app: AppHandle, window: Window) -> Option<String> {
-    app.dialog()
-        .file()
-        .set_parent(&window)
-        .set_title("Open folder")
-        .blocking_pick_folder()
-        .and_then(path_string)
+    #[cfg(desktop)]
+    {
+        file_dialog(&app, &window)
+            .set_title("Open folder")
+            .blocking_pick_folder()
+            .and_then(path_string)
+    }
+    // The pickers of phones and tablets offer files, never a folder.
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, window);
+        None
+    }
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn dialog_pick_file(app: AppHandle, window: Window) -> Option<String> {
-    app.dialog()
-        .file()
-        .set_parent(&window)
+    file_dialog(&app, &window)
         .set_title("Open file")
         .blocking_pick_file()
         .and_then(path_string)
@@ -68,7 +85,7 @@ pub fn dialog_pick_file(app: AppHandle, window: Window) -> Option<String> {
 #[tauri::command(async, rename_all = "snake_case")]
 pub fn dialog_save_file(app: AppHandle, window: Window, default_path: String) -> Option<String> {
     let path = std::path::Path::new(&default_path);
-    let mut dialog = app.dialog().file().set_parent(&window).set_title("Save as");
+    let mut dialog = file_dialog(&app, &window).set_title("Save as");
     if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
         dialog = dialog.set_directory(parent);
     }
@@ -120,10 +137,19 @@ pub fn window_set_title(window: Window, title: String) -> Result<()> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn window_toggle_fullscreen(window: Window) -> Result<()> {
-    let fullscreen = window.is_fullscreen().unwrap_or(false);
-    window
-        .set_fullscreen(!fullscreen)
-        .map_err(|error| Error::other(error.to_string()))
+    #[cfg(desktop)]
+    {
+        let fullscreen = window.is_fullscreen().unwrap_or(false);
+        window
+            .set_fullscreen(!fullscreen)
+            .map_err(|error| Error::other(error.to_string()))
+    }
+    // On a phone or a tablet the application has the whole screen anyway.
+    #[cfg(not(desktop))]
+    {
+        let _ = window;
+        Ok(())
+    }
 }
 
 /// The interface says whether it holds unsaved changes, so that closing the

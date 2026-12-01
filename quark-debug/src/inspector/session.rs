@@ -2052,41 +2052,46 @@ pub(crate) enum Locator {
 /// How to name the script at `path` for a breakpoint before the runtime
 /// has loaded it.
 ///
-/// V8 reports file scripts by `file://` URL, which can be matched exactly —
-/// except on Windows, where the case of the drive letter varies. WebKit
-/// runtimes report either a URL or the bare path, so both are accepted.
+/// V8 reports file scripts by `file://` URL, which can be matched exactly.
+/// Not so on Windows: the case of the drive letter varies there, and Node
+/// names a TypeScript file it has stripped the types from by its bare path
+/// (in a `sourceURL` comment), which a pattern made for the URL would never
+/// match. WebKit runtimes report either a URL or the bare path. Where the
+/// URL is not matched exactly, a pattern accepts both spellings.
 pub(crate) fn locator_for(path: &Path, dialect: Dialect) -> Locator {
     let url = util::path_to_file_url(path).unwrap_or_else(|| path.to_string_lossy().into_owned());
     match dialect {
-        Dialect::V8 if cfg!(windows) => Locator::Regex(util::case_insensitive_url_regex(&url)),
-        Dialect::V8 => Locator::Url(url),
-        Dialect::WebKit => {
-            let both = |text: &str| {
-                let pattern = util::case_insensitive_url_regex(text);
-                // Strip the anchors to combine the alternatives.
-                pattern
-                    .trim_start_matches('^')
-                    .trim_end_matches('$')
-                    .to_owned()
-            };
-            let exact = |text: &str| {
-                let mut pattern = String::new();
-                for c in text.chars() {
-                    if "\\^$.*+?()[]{}|/-".contains(c) {
-                        pattern.push('\\');
-                    }
-                    pattern.push(c);
-                }
-                pattern
-            };
-            let (as_url, as_path) = if cfg!(windows) {
-                (both(&url), both(&path.to_string_lossy()))
-            } else {
-                (exact(&url), exact(&path.to_string_lossy()))
-            };
-            Locator::Regex(format!("^(?:{as_url}|{as_path})$"))
-        }
+        Dialect::V8 if !cfg!(windows) => Locator::Url(url),
+        Dialect::V8 | Dialect::WebKit => Locator::Regex(either_spelling(
+            &url,
+            &path.to_string_lossy(),
+            cfg!(windows),
+        )),
     }
+}
+
+/// A pattern for the two spellings of a script's address, its `file://` URL
+/// and its bare path. With `fold_case` letters match in either case, as a
+/// file system that ignores case needs it.
+pub(crate) fn either_spelling(url: &str, path: &str, fold_case: bool) -> String {
+    let part = |text: &str| {
+        if fold_case {
+            // Without its anchors, to combine the alternatives.
+            let pattern = util::case_insensitive_url_regex(text);
+            let pattern = pattern.strip_prefix('^').unwrap_or(&pattern);
+            pattern.strip_suffix('$').unwrap_or(pattern).to_owned()
+        } else {
+            let mut pattern = String::new();
+            for c in text.chars() {
+                if "\\^$.*+?()[]{}|/-".contains(c) {
+                    pattern.push('\\');
+                }
+                pattern.push(c);
+            }
+            pattern
+        }
+    };
+    format!("^(?:{}|{})$", part(url), part(path))
 }
 
 /// The parameters of `Debugger.setBreakpointByUrl` for a breakpoint on the

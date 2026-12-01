@@ -192,6 +192,12 @@ pub(crate) async fn stop_child(child: &mut Child, grace: Duration) -> Option<i32
 }
 
 /// Make sure `child` and everything it started are gone, and reap it.
+///
+/// Returns the child's exit code only when it had ended by itself. What
+/// Windows reports for a process that was killed is the number its killer
+/// chose (1 for `taskkill`), which says nothing about the program: a
+/// debugging session that was stopped must not end with "exited with code
+/// 1".
 #[cfg(not(unix))]
 pub(crate) async fn stop_child(child: &mut Child, grace: Duration) -> Option<i32> {
     if let Ok(Some(status)) = child.try_wait() {
@@ -201,14 +207,11 @@ pub(crate) async fn stop_child(child: &mut Child, grace: Duration) -> Option<i32
         // `quark_proc::kill_tree` runs `taskkill /T /F` and waits for it.
         let _ = tokio::task::spawn_blocking(move || quark_proc::kill_tree(pid)).await;
     }
-    if let Ok(Ok(status)) = tokio::time::timeout(grace, child.wait()).await {
-        return status.code();
+    if tokio::time::timeout(grace, child.wait()).await.is_err() {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     }
-    let _ = child.start_kill();
-    match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
-        Ok(Ok(status)) => status.code(),
-        _ => None,
-    }
+    None
 }
 
 /// Kill every descendant of `pid`, without asking first. Blocking.

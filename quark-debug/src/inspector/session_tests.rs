@@ -1264,6 +1264,14 @@ fn scripts_are_located_by_url_or_by_pattern() {
     } else {
         assert_eq!(v8, Locator::Url("file:///work/my%20app/main.ts".into()));
     }
+    // What Windows gets, whatever this test runs on: the URL, and the bare
+    // path under which Node reports a TypeScript file, in either case.
+    assert_eq!(
+        either_spelling("file:///C:/w/a.ts", r"C:\w\a.ts", true),
+        r"^(?:[fF][iI][lL][eE]:\/\/\/[cC]:\/[wW]\/[aA]\.[tT][sS]|[cC]:\\[wW]\\[aA]\.[tT][sS])$"
+    );
+    // A name that ends in a dollar sign keeps it.
+    assert_eq!(either_spelling("a$", "b$", true), r"^(?:[aA]\$|[bB]\$)$");
     let Locator::Regex(pattern) = locator_for(path, Dialect::WebKit) else {
         panic!("WebKit runtimes are matched by pattern");
     };

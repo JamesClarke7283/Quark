@@ -269,6 +269,15 @@ parts of it on, and follow a project's `AGENTS.md`.
   was what Quark showed.
 - On Windows, creating a file where a folder of that name is says that the
   name is taken, as everywhere else, instead of "access is denied".
+- On Windows, breakpoints in a TypeScript file that Node runs are hit. Node
+  names such a file by its plain path there, not by a URL, and Quark only
+  looked for the URL.
+- On Windows, a Node or Bun program that was stopped from the debugger ends
+  with "The program ended." instead of "The program exited with code 1.":
+  that number is the one Windows gives a process that was killed.
+- Quark compiles for Android and iOS again: the dialogs no longer name a
+  window to belong to there, and full screen and *Open folder*, which those
+  systems do not have, do nothing.
 - Closing or switching folders now asks what to do with unsaved changes, saves
   the outgoing session, resets stale breakpoints/language state, and drops old
   workspace documents in `quark-lang`.

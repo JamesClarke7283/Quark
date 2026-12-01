@@ -18,24 +18,22 @@
 //! anything: a note pinned to it reaches the assistant only after the user
 //! has seen it in the browser panel and sent it.
 
-// Some of what is named here is only for the pane itself, which phones and
-// tablets do not have.
-#[cfg_attr(not(desktop), allow(unused_imports))]
+// Phones and tablets have no pane (the second `mod pane` below says so to
+// whoever asks), and most of what serves the pane goes unused there.
+#![cfg_attr(not(desktop), allow(dead_code, unused_imports))]
+
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use parking_lot::Mutex;
-#[cfg_attr(not(desktop), allow(unused_imports))]
 use quark_protocol::{
     Error, Result,
     browser::{Annotations, BrowserBounds, BrowserState, ConsoleEntry, PageAnnotation},
     events,
 };
-#[cfg_attr(not(desktop), allow(unused_imports))]
 use serde_json::{Value, json};
-#[cfg_attr(not(desktop), allow(unused_imports))]
 use tauri::{AppHandle, Emitter, Manager};
 
 /// The label of the pane's webview.

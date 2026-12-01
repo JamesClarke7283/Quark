@@ -518,9 +518,11 @@ The Agent Client Protocol client is tested against a scripted agent, and it
 was tried in the application with Claude Code and Codex through their
 adapters, on Linux; other agents that speak the protocol have not been tried.
 
-The code that exists only for Windows is type-checked and linted on every
-change (for the crates that need no C toolchain to check), but it has not
-been run.
+The tests run on Linux, macOS and Windows on every change, and have to pass
+on all three. On GitHub's Windows machines that includes the end-to-end tests
+with rust-analyzer, Node.js and debugpy; GDB is left out there, because it
+cannot read the debug information the MSVC toolchain writes (LLDB can, and is
+what Quark prefers on Windows).
 
 **Windows and macOS** builds are produced and tested by CI, but have not been
 used day to day. **Android and iOS** builds are attempted on release, best

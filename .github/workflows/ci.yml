@@ -108,13 +108,10 @@ jobs:
         include:
           - name: Linux
             platform: ubuntu-22.04
-            required: true
           - name: Windows
             platform: windows-latest
-            required: false
           - name: macOS
             platform: macos-latest
-            required: true
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -163,11 +160,8 @@ jobs:
       - name: Build the application
         run: cargo build -p quark --release
 
-      # The tests have to pass on Linux and on macOS. On Windows they run and
-      # report, without failing the build, until they have been seen to pass
-      # there; then `required` becomes true for Windows too.
-      # Every test binary runs, also after one of them has failed: what fails
-      # on a system nobody has at hand should be known after one run.
+      # The tests have to pass on all three systems. Every test binary runs,
+      # also after one of them has failed: what fails on a system nobody has
+      # at hand should be known after one run.
       - name: Test
-        continue-on-error: ${{ !matrix.required }}
         run: cargo test --workspace --no-fail-fast

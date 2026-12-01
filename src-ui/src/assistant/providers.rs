@@ -2,18 +2,18 @@
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
 //! The Providers page of the settings: the servers and accounts the
-//! assistant can talk to.
+//! assistant can talk to, and the agents that run in a harness of their own.
 
 use std::collections::HashMap;
 
 use leptos::prelude::*;
 use quark_protocol::ai::{
-    AuthState, ModelInfo, OAuthProgress, ProviderConfig, ProviderInput, ProviderKind,
+    AgentStatus, AuthState, ModelInfo, OAuthProgress, ProviderConfig, ProviderInput, ProviderKind,
     ProviderPreset, ProviderProbe, WireApi,
 };
 use quark_ui_kit::{
     prelude::*,
-    ui::{dialog::confirm, field::TextArea},
+    ui::{brand::BrandMark, dialog::confirm, field::TextArea},
     util::{plural, spawn},
 };
 
@@ -35,6 +35,9 @@ struct Draft {
     wire_api: RwSignal<WireApi>,
     models: RwSignal<String>,
     default_model: RwSignal<String>,
+    /// For an agent: the command line that starts it, when the usual way
+    /// is not wanted.
+    command: RwSignal<String>,
     saving: RwSignal<bool>,
 }
 
@@ -55,6 +58,7 @@ impl Draft {
             wire_api: RwSignal::new(WireApi::ChatCompletions),
             models: RwSignal::new(String::new()),
             default_model: RwSignal::new(String::new()),
+            command: RwSignal::new(String::new()),
             saving: RwSignal::new(false),
         })
     }
@@ -85,6 +89,7 @@ impl Draft {
         draft
             .default_model
             .set(provider.default_model.clone().unwrap_or_default());
+        draft.command.set(provider.command.clone());
         draft
     }
 
@@ -118,7 +123,26 @@ impl Draft {
                 })
                 .collect(),
             default_model: (!default_model.is_empty()).then_some(default_model),
+            command: self.command.get_untracked().trim().to_owned(),
         }
+    }
+}
+
+/// What is known of the agent a provider runs: found on this machine or
+/// not, and how it is started.
+fn agent_of(agents: &[AgentStatus], provider: &ProviderConfig) -> Option<AgentStatus> {
+    let preset = provider.preset_id.as_deref()?;
+    agents.iter().find(|agent| agent.id == preset).cloned()
+}
+
+/// The line under an agent's name: the command it is started with.
+fn agent_line(provider: &ProviderConfig, agent: Option<&AgentStatus>) -> String {
+    if !provider.command.trim().is_empty() {
+        return provider.command.clone();
+    }
+    match agent.and_then(|agent| agent.launch.clone()) {
+        Some(launch) => launch,
+        None => "Cannot be started yet".to_owned(),
     }
 }
 
@@ -175,8 +199,16 @@ fn ProviderCard(
     let config = StoredValue::new(provider.clone());
     let testing = RwSignal::new(false);
     let chatgpt = provider.kind == ProviderKind::ChatGpt;
+    let is_agent = provider.kind.is_agent();
     let signed_in = matches!(provider.auth, AuthState::SignedIn { .. });
     let (auth_icon, auth_text, auth_ok) = auth_chip(&provider);
+    // An agent signs in by itself: what is told of it is whether its
+    // harness was found here, and in which version.
+    let agent = Memo::new(move |_| {
+        assistant
+            .agents
+            .with(|agents| config.with_value(|provider| agent_of(agents, provider)))
+    });
     let test = move |_| {
         testing.set(true);
         spawn(async move {
@@ -206,6 +238,7 @@ fn ProviderCard(
                 enabled,
                 models: Vec::new(),
                 default_model: provider.default_model,
+                command: provider.command,
             };
             if let Err(error) = api::ai_save_provider(&input).await {
                 app.error("Could not change the provider", &error);
@@ -218,7 +251,11 @@ fn ProviderCard(
         confirm(
             app,
             format!("Remove {name}?"),
-            "Its stored key or sign-in is deleted from this computer. Conversations stay.",
+            if is_agent {
+                "The agent itself stays installed and signed in; Quark only stops offering it. Conversations stay."
+            } else {
+                "Its stored key or sign-in is deleted from this computer. Conversations stay."
+            },
             "Remove",
             true,
             move || {
@@ -255,17 +292,38 @@ fn ProviderCard(
     view! {
         <article class="flex flex-col gap-3 rounded-xl bg-surface-container p-4">
             <header class="flex items-start gap-3">
-                <span class="icon grid size-10 flex-none place-items-center rounded-full bg-secondary-container text-[1.375rem] text-on-secondary-container" aria-hidden="true">
-                    {match provider.kind {
-                        ProviderKind::Ollama => "memory",
-                        ProviderKind::ChatGpt => "account_circle",
-                        ProviderKind::OpenAiCompatible => "cloud",
-                    }}
-                </span>
+                {match provider.kind {
+                    ProviderKind::Agent => view! {
+                        <span class="grid size-10 flex-none place-items-center rounded-full bg-tertiary-container text-on-tertiary-container">
+                            <BrandMark agent=provider.preset_id.clone().unwrap_or_default() size=1.375 />
+                        </span>
+                    }
+                        .into_any(),
+                    kind => view! {
+                        <span class="icon grid size-10 flex-none place-items-center rounded-full bg-secondary-container text-[1.375rem] text-on-secondary-container" aria-hidden="true">
+                            {match kind {
+                                ProviderKind::Ollama => "memory",
+                                ProviderKind::ChatGpt => "account_circle",
+                                _ => "cloud",
+                            }}
+                        </span>
+                    }
+                        .into_any(),
+                }}
                 <div class="min-w-0 flex-1">
                     <h3 class="truncate text-base font-[640]">{provider.name.clone()}</h3>
                     <p class="selectable truncate font-mono text-xs text-on-surface-variant">
-                        {if chatgpt { "Uses your ChatGPT plan".to_owned() } else { provider.base_url.clone() }}
+                        {move || {
+                            config.with_value(|provider| {
+                                if chatgpt {
+                                    "Uses your ChatGPT plan".to_owned()
+                                } else if is_agent {
+                                    agent_line(provider, agent.get().as_ref())
+                                } else {
+                                    provider.base_url.clone()
+                                }
+                            })
+                        }}
                     </p>
                 </div>
                 <Switch
@@ -276,12 +334,57 @@ fn ProviderCard(
             </header>
             <div class="flex flex-wrap items-center gap-1.5">
                 <span class="chip">{provider.kind.label()}</span>
-                <span class="chip" class=(["bg-error-container", "text-on-error-container"], !auth_ok)>
-                    <span class="icon text-[1rem]" aria-hidden="true">{auth_icon}</span>
-                    {auth_text}
-                </span>
-                <span class="chip">{if model_count == 0 { "No models listed".to_owned() } else { plural(model_count, "model", "models") }}</span>
+                {if is_agent {
+                    view! {
+                        {move || {
+                            // Found or not, and what it says its version is.
+                            let (icon, text, ok) = match agent.get() {
+                                Some(AgentStatus { program: Some(_), version: Some(version), name, .. }) => {
+                                    ("check_circle", format!("{name} {version} found"), true)
+                                }
+                                Some(AgentStatus { program: Some(_), name, .. }) => ("check_circle", format!("{name} found"), true),
+                                Some(AgentStatus { launch: Some(_), .. }) => ("download", "Fetched when first used".to_owned(), true),
+                                Some(AgentStatus { name, .. }) => ("error", format!("{name} not found"), false),
+                                None => ("terminal", "Started by your command".to_owned(), true),
+                            };
+                            view! {
+                                <span class="chip" class=(["bg-error-container", "text-on-error-container"], !ok) data-agent-status="">
+                                    <span class="icon text-[1rem]" aria-hidden="true">{icon}</span>
+                                    {text}
+                                </span>
+                            }
+                        }}
+                        <span class="chip">
+                            {if model_count <= 1 { "Chooses its model itself".to_owned() } else { plural(model_count, "model", "models") }}
+                        </span>
+                    }
+                        .into_any()
+                } else {
+                    view! {
+                        <span class="chip" class=(["bg-error-container", "text-on-error-container"], !auth_ok)>
+                            <span class="icon text-[1rem]" aria-hidden="true">{auth_icon}</span>
+                            {auth_text}
+                        </span>
+                        <span class="chip">{if model_count == 0 { "No models listed".to_owned() } else { plural(model_count, "model", "models") }}</span>
+                    }
+                        .into_any()
+                }}
             </div>
+            // What stands in the way of starting it, and what to install.
+            {move || {
+                agent
+                    .get()
+                    .filter(|_| is_agent && config.with_value(|provider| provider.command.trim().is_empty()))
+                    .and_then(|agent| agent.problem)
+                    .map(|problem| {
+                        view! {
+                            <p class="selectable flex items-start gap-2 rounded-md bg-error-container px-3 py-2 text-sm text-on-error-container">
+                                <span class="icon icon-fill mt-0.5 flex-none text-[1.125rem]" aria-hidden="true">"error"</span>
+                                <span class="min-w-0 [overflow-wrap:anywhere]">{problem}</span>
+                            </p>
+                        }
+                    })
+            }}
             {move || {
                 probes
                     .with(|probes| probes.get(&id.get_value()).cloned())
@@ -315,10 +418,16 @@ fn ProviderCard(
                         }
                     })}
                 <Button
-                    label=Signal::derive(move || if testing.get() { "Testing\u{2026}".to_owned() } else { "Test connection".to_owned() })
+                    label=Signal::derive(move || match (testing.get(), is_agent) {
+                        (true, true) => "Starting\u{2026}".to_owned(),
+                        (true, false) => "Testing\u{2026}".to_owned(),
+                        (false, true) => "Start and test".to_owned(),
+                        (false, false) => "Test connection".to_owned(),
+                    })
                     kind=ButtonKind::Tonal
                     small=true
-                    icon="network_check"
+                    icon=if is_agent { "play_circle" } else { "network_check" }
+                    tip=if is_agent { "Start the agent, open a session with it and read the models it offers. The first start may fetch its adapter." } else { "" }
                     disabled=Signal::derive(move || testing.get())
                     on_click=test
                 />
@@ -375,6 +484,52 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
             assistant.load_providers();
         });
     };
+    // An agent Quark knows by name: added as it is, and tried at once.
+    let add_agent = move |preset: &'static str| {
+        spawn(async move {
+            let input = ProviderInput {
+                kind: ProviderKind::Agent,
+                preset_id: Some(preset.to_owned()),
+                enabled: true,
+                ..ProviderInput::default()
+            };
+            match api::ai_save_provider(&input).await {
+                Ok(_) => mode.set(Mode::List),
+                Err(error) => app.error("Could not add the agent", &error),
+            }
+            assistant.load_providers();
+        });
+    };
+    let found = move |preset: &str| {
+        assistant.agents.with(|agents| {
+            agents
+                .iter()
+                .any(|agent| agent.id == preset && agent.program.is_some())
+        })
+    };
+    let agent_entry = move |preset: &'static str, title: &'static str, text: &'static str| {
+        view! {
+            <button
+                type="button"
+                class="state flex items-center gap-3 rounded-lg bg-surface-container-high p-3"
+                data-agent=preset
+                on:click=move |_| add_agent(preset)
+            >
+                <span class="grid size-10 flex-none place-items-center rounded-full bg-tertiary-container text-on-tertiary-container">
+                    <BrandMark agent=preset size=1.375 />
+                </span>
+                <span class="min-w-0 flex-1 text-left">
+                    <span class="flex items-center gap-1.5 font-[620]">
+                        {title}
+                        <Show when=move || found(preset)>
+                            <span class="badge bg-tertiary-container text-on-tertiary-container">"Found"</span>
+                        </Show>
+                    </span>
+                    <span class="block text-xs text-on-surface-variant">{text}</span>
+                </span>
+            </button>
+        }
+    };
     let entry = |icon: &'static str, title: &'static str, text: &'static str| {
         view! {
             <span class="icon grid size-10 flex-none place-items-center rounded-full bg-secondary-container text-[1.375rem] text-on-secondary-container" aria-hidden="true">
@@ -393,6 +548,15 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
                 <IconButton icon="close" label="Cancel" small=true on_click=move |_| mode.set(Mode::List) />
             </header>
             <div class="grid gap-1.5 sm:grid-cols-3">
+                {agent_entry(quark_protocol::ai::AGENT_CLAUDE, "Claude Code", "Anthropic's agent, in its own harness")}
+                {agent_entry(quark_protocol::ai::AGENT_CODEX, "Codex", "OpenAI's agent, in its own harness")}
+                <button
+                    type="button"
+                    class="state flex items-center gap-3 rounded-lg bg-surface-container-high p-3"
+                    on:click=move |_| custom(ProviderKind::Agent, "", "")
+                >
+                    {entry("smart_toy", "Another agent", "Any program that speaks ACP")}
+                </button>
                 <button type="button" class="state flex items-center gap-3 rounded-lg bg-surface-container-high p-3" on:click=sign_in>
                     {entry("account_circle", "Sign in with ChatGPT", "Use your ChatGPT plan")}
                 </button>
@@ -419,6 +583,8 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
                         let needle = filter.get().trim().to_lowercase();
                         let found: Vec<ProviderPreset> = list
                             .into_iter()
+                            // The agents have their places above.
+                            .filter(|preset| !preset.kind.is_agent())
                             .filter(|preset| needle.is_empty() || preset.name.to_lowercase().contains(&needle) || preset.id.contains(&needle))
                             .take(if needle.is_empty() { 40 } else { 80 })
                             .collect();
@@ -467,7 +633,15 @@ fn Editor(
         if draft.name.with_untracked(|name| name.trim().is_empty()) {
             return app.toast(Toast::warning("Give the provider a name."));
         }
-        if draft.base_url.with_untracked(|url| url.trim().is_empty()) {
+        if kind.is_agent() {
+            if draft.preset.with_value(Option::is_none)
+                && draft
+                    .command
+                    .with_untracked(|command| command.trim().is_empty())
+            {
+                return app.toast(Toast::warning("Enter the command that starts the agent."));
+            }
+        } else if draft.base_url.with_untracked(|url| url.trim().is_empty()) {
             return app.toast(Toast::warning("Enter the server's address."));
         }
         draft.saving.set(true);
@@ -517,14 +691,30 @@ fn Editor(
         ProviderKind::Ollama => "The address of the Ollama server, without /v1.".to_owned(),
         _ => "The API's base address, usually ending in /v1.".to_owned(),
     };
-    view! {
-        <section class="flex flex-col gap-4 rounded-xl bg-surface-container p-4">
-            <header class="flex items-center gap-2">
-                <h3 class="flex-1 text-base font-[640]">
-                    {if editing { format!("Edit {}", draft.name.get_untracked()) } else { format!("Add {}", kind.label()) }}
-                </h3>
-                <IconButton icon="close" label="Cancel" small=true on_click=move |_| mode.set(Mode::List) />
-            </header>
+    // An agent is a program with a command; a server has an address, a key
+    // and models.
+    let form = if kind.is_agent() {
+        let command_hint = if draft.preset.with_value(Option::is_some) {
+            "Leave empty to start it the usual way. Variables may come first: NAME=value program arguments."
+        } else {
+            "The program that speaks the Agent Client Protocol on its standard streams, with its arguments."
+        };
+        view! {
+            <div class="grid gap-4 sm:grid-cols-2">
+                {field("Name", String::new(), view! { <TextField value=draft.name placeholder="My agent" label="Name" /> }.into_any())}
+                {field(
+                    "Command",
+                    command_hint.to_owned(),
+                    view! { <TextField value=draft.command placeholder="gemini --experimental-acp" label="Command" mono=true /> }.into_any(),
+                )}
+            </div>
+            <p class="text-sm text-on-surface-variant">
+                "An agent brings its own tools, sign-in and settings. Quark starts it in the open folder, shows what it does and passes on what it asks."
+            </p>
+        }
+        .into_any()
+    } else {
+        view! {
             <div class="grid gap-4 sm:grid-cols-2">
                 {field("Name", String::new(), view! { <TextField value=draft.name placeholder="My provider" label="Name" /> }.into_any())}
                 {field("Address", url_hint, view! { <TextField value=draft.base_url placeholder="https://api.example.com/v1" label="Address" mono=true /> }.into_any())}
@@ -562,6 +752,18 @@ fn Editor(
                     view! { <TextField value=draft.default_model placeholder="Optional" label="Default model" mono=true /> }.into_any(),
                 )}
             </div>
+        }
+        .into_any()
+    };
+    view! {
+        <section class="flex flex-col gap-4 rounded-xl bg-surface-container p-4">
+            <header class="flex items-center gap-2">
+                <h3 class="flex-1 text-base font-[640]">
+                    {if editing { format!("Edit {}", draft.name.get_untracked()) } else { format!("Add {}", kind.label()) }}
+                </h3>
+                <IconButton icon="close" label="Cancel" small=true on_click=move |_| mode.set(Mode::List) />
+            </header>
+            {form}
             <footer class="flex items-center justify-end gap-2">
                 <Button label="Cancel" kind=ButtonKind::Text on_click=move |_| mode.set(Mode::List) />
                 <Button
@@ -576,19 +778,125 @@ fn Editor(
     }
 }
 
+/// The agents Quark knows by name that are not providers: one that is on
+/// this computer and was removed can be added again, one that is not is
+/// named with what it would take.
+#[component]
+fn AgentsFound(mode: RwSignal<Mode>) -> impl IntoView {
+    let app = use_app();
+    let assistant = use_assistant();
+    let looking = RwSignal::new(false);
+    let unused = Memo::new(move |_| {
+        assistant.agents.with(|agents| {
+            agents
+                .iter()
+                .filter(|agent| agent.provider_id.is_none())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    let look = move |_| {
+        looking.set(true);
+        spawn(async move {
+            match api::ai_detect_agents().await {
+                Ok(agents) => {
+                    let found = agents
+                        .iter()
+                        .filter(|agent| agent.program.is_some())
+                        .count();
+                    assistant.agents.set(agents);
+                    app.info(match found {
+                        0 => "Neither Claude Code nor Codex was found on this computer.".to_owned(),
+                        1 => "One agent was found on this computer.".to_owned(),
+                        count => format!("{count} agents were found on this computer."),
+                    });
+                }
+                Err(error) => app.error("Could not look for agents", &error),
+            }
+            looking.set(false);
+            assistant.load_providers();
+        });
+    };
+    let add = move |preset: String| {
+        spawn(async move {
+            let input = ProviderInput {
+                kind: ProviderKind::Agent,
+                preset_id: Some(preset),
+                enabled: true,
+                ..ProviderInput::default()
+            };
+            if let Err(error) = api::ai_save_provider(&input).await {
+                app.error("Could not add the agent", &error);
+            }
+            assistant.load_providers();
+        });
+    };
+    view! {
+        <Show when=move || matches!(mode.get(), Mode::List)>
+            <section class="flex flex-col gap-1 rounded-xl bg-surface-container px-4 py-3" data-agents="">
+                <header class="flex items-center gap-2">
+                    <h3 class="flex-1 text-sm font-[640]">"Agents on this computer"</h3>
+                    <Button
+                        label=Signal::derive(move || if looking.get() { "Looking\u{2026}".to_owned() } else { "Look again".to_owned() })
+                        kind=ButtonKind::Text
+                        small=true
+                        icon="refresh"
+                        disabled=Signal::derive(move || looking.get())
+                        on_click=look
+                    />
+                </header>
+                <Show
+                    when=move || !unused.with(Vec::is_empty)
+                    fallback=|| view! { <p class="pb-1 text-sm text-on-surface-variant">"Every agent Quark knows by name is in the list below."</p> }
+                >
+                    <ul class="flex flex-col">
+                        <For each=move || unused.get() key=|agent| (agent.id.clone(), agent.program.clone(), agent.launch.clone()) let:agent>
+                            {
+                                let id = agent.id.clone();
+                                let found = agent.program.is_some();
+                                let detail = match (&agent.program, &agent.version, &agent.problem) {
+                                    (Some(_), Some(version), _) => format!("Version {version} found. Not in use."),
+                                    (Some(_), None, _) => "Found. Not in use.".to_owned(),
+                                    (None, _, _) => format!("Not found. Install {} and look again.", agent.name),
+                                };
+                                view! {
+                                    <li class="flex items-center gap-3 py-1.5" data-agent=agent.id.clone()>
+                                        <span class="grid size-8 flex-none place-items-center rounded-full bg-surface-container-highest text-on-surface-variant">
+                                            <BrandMark agent=agent.id.clone() size=1.0 />
+                                        </span>
+                                        <span class="min-w-0 flex-1">
+                                            <span class="block truncate text-sm font-[620]">{agent.name.clone()}</span>
+                                            <span class="block truncate text-xs text-on-surface-variant">{detail}</span>
+                                        </span>
+                                        {found
+                                            .then(|| {
+                                                view! { <Button label="Add" kind=ButtonKind::Tonal small=true icon="add" on_click=move |_| add(id.clone()) /> }
+                                            })}
+                                    </li>
+                                }
+                            }
+                        </For>
+                    </ul>
+                </Show>
+            </section>
+        </Show>
+    }
+}
+
 #[component]
 pub fn ProvidersPage() -> impl IntoView {
     let assistant = use_assistant();
     let mode = RwSignal::new(Mode::List);
     let probes = RwSignal::new(HashMap::<String, ProviderProbe>::new());
     assistant.load_providers();
+    assistant.load_agents();
     view! {
         <div class="flex flex-col gap-4">
             <header class="flex items-start gap-4">
                 <div class="min-w-0 flex-1">
                     <h2 class="text-2xl font-[680]">"Providers"</h2>
                     <p class="mt-1 text-sm text-on-surface-variant">
-                        "The servers and accounts the assistant can use. Add as many as you like: OpenAI-compatible servers, Ollama, or your ChatGPT plan."
+                        "What the assistant can work with: OpenAI-compatible servers, Ollama, your ChatGPT plan, and coding agents that run in their own harness (Claude Code, Codex). Agents found on this computer are added by themselves."
                     </p>
                 </div>
                 <Show when=move || matches!(mode.get(), Mode::List)>
@@ -638,6 +946,7 @@ pub fn ProvidersPage() -> impl IntoView {
                 Mode::Choosing => view! { <Chooser mode=mode /> }.into_any(),
                 Mode::Editing(draft) => view! { <Editor draft=draft mode=mode probes=probes /> }.into_any(),
             }}
+            <AgentsFound mode=mode />
             <Show
                 when=move || !assistant.providers.with(Vec::is_empty)
                 fallback=move || {

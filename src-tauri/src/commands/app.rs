@@ -4,7 +4,7 @@
 //! Application-level commands: settings, dialogs, the clipboard, the window.
 
 use quark_protocol::{Error, Result, fs::AppInfo, settings::Settings};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, Window};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -28,6 +28,7 @@ pub async fn settings_save(state: App<'_>, settings: Settings) -> Result<()> {
     state.store.save_settings(&settings)?;
     let lang = settings.lang.clone();
     state.ai.set_instructions(settings.ai.instructions.clone());
+    state.ai.set_co_author(settings.git.co_author_template());
     *state.settings.write() = settings;
     state.lang.update_settings(lang).await;
     Ok(())
@@ -39,8 +40,13 @@ fn path_string(path: tauri_plugin_dialog::FilePath) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+// The commands below that need the window take it as a `Window`, never as a
+// `WebviewWindow`: once the browser pane exists the main window holds two
+// webviews, and Tauri then refuses to hand it out as "the" window of one
+// ("current webview is not a WebviewWindow").
+
 #[tauri::command(async, rename_all = "snake_case")]
-pub fn dialog_pick_folder(app: AppHandle, window: WebviewWindow) -> Option<String> {
+pub fn dialog_pick_folder(app: AppHandle, window: Window) -> Option<String> {
     app.dialog()
         .file()
         .set_parent(&window)
@@ -50,7 +56,7 @@ pub fn dialog_pick_folder(app: AppHandle, window: WebviewWindow) -> Option<Strin
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-pub fn dialog_pick_file(app: AppHandle, window: WebviewWindow) -> Option<String> {
+pub fn dialog_pick_file(app: AppHandle, window: Window) -> Option<String> {
     app.dialog()
         .file()
         .set_parent(&window)
@@ -60,11 +66,7 @@ pub fn dialog_pick_file(app: AppHandle, window: WebviewWindow) -> Option<String>
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-pub fn dialog_save_file(
-    app: AppHandle,
-    window: WebviewWindow,
-    default_path: String,
-) -> Option<String> {
+pub fn dialog_save_file(app: AppHandle, window: Window, default_path: String) -> Option<String> {
     let path = std::path::Path::new(&default_path);
     let mut dialog = app.dialog().file().set_parent(&window).set_title("Save as");
     if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
@@ -110,14 +112,14 @@ pub fn clipboard_write(app: AppHandle, text: String) -> Result<()> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn window_set_title(window: WebviewWindow, title: String) -> Result<()> {
+pub fn window_set_title(window: Window, title: String) -> Result<()> {
     window
         .set_title(&title)
         .map_err(|error| Error::other(error.to_string()))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn window_toggle_fullscreen(window: WebviewWindow) -> Result<()> {
+pub fn window_toggle_fullscreen(window: Window) -> Result<()> {
     let fullscreen = window.is_fullscreen().unwrap_or(false);
     window
         .set_fullscreen(!fullscreen)

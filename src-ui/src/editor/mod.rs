@@ -11,6 +11,7 @@ mod intel;
 mod minimap;
 pub mod preview;
 mod render;
+mod rows;
 pub mod view;
 
 use leptos::prelude::*;

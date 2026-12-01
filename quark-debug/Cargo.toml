@@ -23,6 +23,9 @@ parking_lot = { workspace = true }
 log = { workspace = true }
 url = { workspace = true }
 dirs = { workspace = true }
+# A private directory per Go debug session: the socket Delve connects to
+# and the binary it builds.
+tempfile = { workspace = true }
 # The inspector bridge only ever talks to `ws://127.0.0.1`, so no TLS backend.
 tokio-tungstenite = "0.30.0"
 
@@ -31,5 +34,3 @@ tokio-tungstenite = "0.30.0"
 # signals for stopping process trees (see `process.rs`).
 rustix = { version = "1.1.6", features = ["pty", "termios", "fs", "process"] }
 
-[dev-dependencies]
-tempfile = { workspace = true }

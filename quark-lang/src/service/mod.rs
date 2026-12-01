@@ -73,7 +73,7 @@ pub(crate) struct State {
     pub(crate) settings: LangSettings,
     /// Open documents by path key.
     pub(crate) docs: HashMap<String, Doc>,
-    pub(crate) slots: [SlotState; 3],
+    pub(crate) slots: [SlotState; Slot::COUNT],
     /// What native analysis last said about each open document, by path key.
     pub(crate) native_diagnostics: HashMap<String, FileDiagnostics>,
     /// What each server last said about each file, by slot and path key.
@@ -281,8 +281,8 @@ fn native_statuses() -> Vec<ServerStatus> {
         ),
         row(
             "native-data",
-            "JSON and TOML (built in)",
-            &[Language::Json, Language::Toml],
+            "JSON, TOML and YAML (built in)",
+            &[Language::Json, Language::Toml, Language::Yaml],
         ),
     ]
 }

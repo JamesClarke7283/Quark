@@ -6,8 +6,9 @@
 use std::future::Future;
 
 use leptos::prelude::*;
-use quark_protocol::git::{
-    CommitOptions, DiffTarget, GitChange, GitCommit, GitFileStatus, GitOutput,
+use quark_protocol::{
+    ai::AiCommitRequest,
+    git::{CommitOptions, DiffTarget, GitChange, GitCommit, GitFileStatus, GitOutput},
 };
 use quark_ui_kit::{
     prelude::*,
@@ -202,7 +203,9 @@ pub fn SourceControl() -> impl IntoView {
     let commit = move |amend: bool, all: bool| {
         let text = message.get_untracked();
         if text.trim().is_empty() && !amend {
-            app.toast(Toast::warning("Write a commit message first."));
+            app.toast(Toast::warning(
+                "Write a commit message first, or have one written: the sparkle in the message box.",
+            ));
             return;
         }
         let sign_off = app
@@ -224,6 +227,54 @@ pub fn SourceControl() -> impl IntoView {
             Ok(())
         });
     };
+    // The message written by the assistant's model, from what the commit
+    // would record. A second press while it writes stops it.
+    let assistant = crate::assistant::use_assistant();
+    let writing = RwSignal::new(false);
+    let write_message = move || {
+        if writing.get_untracked() {
+            spawn(async move {
+                _ = api::ai_commit_message_cancel().await;
+            });
+            return;
+        }
+        let Some((provider, model)) = untrack(|| assistant.selection(app)) else {
+            app.toast(Toast::warning(
+                "Add a provider first, in Settings under Providers: the assistant's model writes the message.",
+            ));
+            return;
+        };
+        let request = AiCommitRequest {
+            provider_id: provider.id,
+            model: model.id,
+        };
+        let before = message.get_untracked();
+        writing.set(true);
+        spawn(async move {
+            let outcome = api::ai_commit_message(&request).await;
+            writing.set(false);
+            match outcome {
+                Ok(written) => message.update(|text| {
+                    // What was typed while the model wrote is the user's:
+                    // the message goes below it rather than over it.
+                    if *text == before || text.trim().is_empty() {
+                        *text = written;
+                    } else {
+                        *text = format!("{}\n\n{written}", text.trim_end());
+                    }
+                }),
+                Err(error) => app.error("Could not write the commit message", &error),
+            }
+        });
+    };
+    app.register_scoped([Command::new(
+        "git.writeMessage",
+        "Source control",
+        "Write the commit message from the changes",
+        write_message,
+    )
+    .icon("auto_awesome")]);
+
     let commit_keys = Callback::new(move |event: web_sys::KeyboardEvent| {
         if event.key() == "Enter" && (event.ctrl_key() || event.meta_key()) {
             event.prevent_default();
@@ -446,7 +497,29 @@ pub fn SourceControl() -> impl IntoView {
                     })
             }}
             <div class="flex flex-none flex-col gap-2 px-2 pb-3">
-                <TextArea value=message placeholder="Commit message" label="Commit message" min_rows=2 max_rows=8 on_keydown=commit_keys />
+                <TextArea value=message placeholder="Commit message" label="Commit message" min_rows=2 max_rows=8 on_keydown=commit_keys>
+                    <button
+                        type="button"
+                        class="icon-btn icon-btn-sm ripple -mr-1.5 -mt-1 flex-none self-start text-primary"
+                        aria-label=move || {
+                            if writing.get() { "Stop writing the message" } else { "Write the message from the changes" }
+                        }
+                        data-tip=move || {
+                            if writing.get() { "Stop writing the message" } else { "Write the message from the changes" }
+                        }
+                        data-writing=move || writing.get().then_some("")
+                        disabled=move || !writing.get() && staged.with(Vec::is_empty) && changes.with(Vec::is_empty)
+                        on:click=move |_| write_message()
+                    >
+                        {move || {
+                            if writing.get() {
+                                view! { <Quarks class="size-4" /> }.into_any()
+                            } else {
+                                view! { <span class="icon text-[1.125rem]" aria-hidden="true">"auto_awesome"</span> }.into_any()
+                            }
+                        }}
+                    </button>
+                </TextArea>
                 <div class="flex items-stretch gap-0.5">
                     <Button
                         label=commit_label

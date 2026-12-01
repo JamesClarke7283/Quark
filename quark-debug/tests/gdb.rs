@@ -142,6 +142,7 @@ fn spec(args: &[&str]) -> DebugSpec {
             vec!["build".into(), "--message-format=json".into()],
         )),
         cargo_artifact: true,
+        tests: false,
     }
 }
 
@@ -157,7 +158,9 @@ async fn gdb_is_listed_with_its_executable() {
     let adapters = service.adapters(None);
     assert_eq!(
         adapters.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-        ["gdb", "lldb-dap", "codelldb", "debugpy", "node", "bun"]
+        [
+            "gdb", "lldb-dap", "codelldb", "debugpy", "delve", "node", "bun"
+        ]
     );
     let gdb = &adapters[0];
     assert_eq!(gdb.name, "GDB");

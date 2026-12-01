@@ -7,10 +7,10 @@
 use quark_protocol::{
     Pos, Range, Result,
     ai::{
-        AiEvent, AiEventEnvelope, AiMessage, AiMode, AiPart, AiRole, AiSession, AiSessionSummary,
-        AiSkill, AuthState, McpOverview, McpScope, McpServer, McpState, McpTool, McpTransport,
-        ModelInfo, ProviderConfig, ProviderKind, ProviderPreset, ProviderProbe, SkillScope,
-        TokenUsage, ToolResult, ToolStatus, WireApi,
+        AiCheckpoint, AiEvent, AiEventEnvelope, AiMessage, AiMode, AiPart, AiRole, AiSession,
+        AiSessionSummary, AiSkill, AuthState, McpOverview, McpScope, McpServer, McpState, McpTool,
+        McpTransport, ModelInfo, ProviderConfig, ProviderKind, ProviderPreset, ProviderProbe,
+        SkillScope, TokenUsage, ToolResult, ToolStatus, WireApi,
     },
     debug::{
         DebugEvent, DebugEventEnvelope, DebugSessionInfo, DebugThread, EvalResult, OutputCategory,
@@ -308,7 +308,33 @@ fn providers() -> Vec<ProviderConfig> {
         enabled: true,
         default_model: models.first().map(|model| model.id.clone()),
         models,
+        command: String::new(),
     };
+    // An agent that was found on the machine and added by itself.
+    let mut claude = provider(
+        "claude-code",
+        "Claude Code",
+        ProviderKind::Agent,
+        "",
+        AuthState::None,
+        vec![
+            model(
+                "default",
+                "Default (recommended)",
+                &["low", "medium", "high"],
+            ),
+            model("sonnet", "Sonnet 5.5", &["low", "medium", "high"]),
+        ],
+    );
+    claude.preset_id = Some(quark_protocol::ai::AGENT_CLAUDE.to_owned());
+    let mut list = vec![claude];
+    list.extend(servers(provider));
+    list
+}
+
+fn servers(
+    provider: impl Fn(&str, &str, ProviderKind, &str, AuthState, Vec<ModelInfo>) -> ProviderConfig,
+) -> Vec<ProviderConfig> {
     vec![
         provider(
             "moonshot",
@@ -448,6 +474,15 @@ fn stream_text(id: &'static str, text: &'static str, at: u64) -> u64 {
 const EDIT_DIFF: &str = "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -20,5 +20,6 @@\n     /// Electric charge in units of e, times three.\n     fn charge_thirds(&self) -> i32 {\n-        self.quarks.iter().map(|quark| quark.charge_thirds()).sum()\n+        let thirds: i32 = self.quarks.iter().map(|quark| quark.charge_thirds()).sum();\n+        debug_assert_eq!(thirds % 3, 0, \"hadrons have whole charges\");\n+        thirds\n     }\n";
 
 /// Play the assistant's side of the demo conversation.
+/// What the demo conversation's edit can be undone by.
+fn demo_checkpoint(undone: bool) -> AiCheckpoint {
+    AiCheckpoint {
+        turn: "u1".to_owned(),
+        files: vec![format!("{}/src/main.rs", data::ROOT)],
+        undone,
+    }
+}
+
 fn play_chat(text: String) {
     ai(AiEvent::UserMessage {
         message: AiMessage {
@@ -458,6 +493,7 @@ fn play_chat(text: String) {
             model: None,
             usage: None,
             error: None,
+            automatic: false,
         },
     });
     ai(AiEvent::TitleChanged {
@@ -1041,6 +1077,13 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
                     "/home/ada/hadron/.venv/bin/python (debugpy 1.8.22)",
                 ),
                 adapter(
+                    "delve",
+                    "Delve",
+                    "Go",
+                    false,
+                    "Install Delve with `go install github.com/go-delve/delve/cmd/dlv@latest`. It needs Go itself, from https://go.dev/dl.",
+                ),
+                adapter(
                     "node",
                     "Node.js",
                     "JavaScript, TypeScript",
@@ -1172,6 +1215,39 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
         "debug_pause" | "debug_send_input" => ok(()),
         "ai_providers" => ok(providers()),
         "ai_presets" => ok(presets()),
+        "ai_agents" | "ai_detect_agents" => ok(vec![
+            quark_protocol::ai::AgentStatus {
+                id: quark_protocol::ai::AGENT_CLAUDE.to_owned(),
+                name: "Claude Code".to_owned(),
+                program: Some("/usr/bin/claude".to_owned()),
+                version: Some("2.1.331".to_owned()),
+                launch: Some("npx -y @agentclientprotocol/claude-agent-acp".to_owned()),
+                problem: None,
+                provider_id: Some("claude-code".to_owned()),
+            },
+            quark_protocol::ai::AgentStatus {
+                id: quark_protocol::ai::AGENT_CODEX.to_owned(),
+                name: "Codex".to_owned(),
+                program: Some("/usr/local/bin/codex".to_owned()),
+                version: Some("0.172.0".to_owned()),
+                launch: Some("npx -y @agentclientprotocol/codex-acp".to_owned()),
+                problem: None,
+                provider_id: None,
+            },
+        ]),
+        "ai_agent_commands" => ok(vec![
+            quark_protocol::ai::AiCommand {
+                name: "review".to_owned(),
+                description: "Review the changes of this branch".to_owned(),
+                hint: None,
+            },
+            quark_protocol::ai::AiCommand {
+                name: "compact".to_owned(),
+                description: "Make room in the context".to_owned(),
+                hint: Some("what to keep".to_owned()),
+            },
+        ]),
+        "ai_choose" => ok(()),
         "ai_models" => ok(providers()
             .into_iter()
             .find(|provider| provider.id == text(args, "id"))
@@ -1212,6 +1288,10 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
             mode: AiMode::Agent,
             messages: Vec::new(),
             usage: TokenUsage::default(),
+            checkpoints: Vec::new(),
+            goal: None,
+            queued: Vec::new(),
+            interrupted: false,
         }),
         "ai_send" => {
             let said = args
@@ -1238,6 +1318,9 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
                         diff: Some(EDIT_DIFF.replace("\\n", "\n").replace("\\\"", "\"")),
                         paths: vec![format!("{}/src/main.rs", data::ROOT)],
                     },
+                });
+                ai(AiEvent::Checkpoints {
+                    checkpoints: vec![demo_checkpoint(false)],
                 });
                 ai(AiEvent::MessageFinished {
                     message_id: "a2".to_owned(),
@@ -1271,6 +1354,7 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
                 ai(AiEvent::TurnFinished {
                     reason: quark_protocol::ai::StopReason::Complete,
                     error: None,
+                    next: false,
                 });
             });
             ok(())
@@ -1281,6 +1365,13 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
             data::ROOT,
             text(args, "name")
         )),
+        "ai_undo_changes" | "ai_redo_changes" => {
+            let point = demo_checkpoint(command == "ai_undo_changes");
+            ai(AiEvent::Checkpoints {
+                checkpoints: vec![point.clone()],
+            });
+            ok(point)
+        }
         "ai_mcp_servers" => ok(mcp_overview()),
         "ai_mcp_save" | "ai_mcp_remove" | "ai_mcp_set_enabled" | "ai_mcp_restart"
         | "ai_set_approval" => ok(()),
@@ -1291,7 +1382,12 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
         }
         "ai_save_provider" => ok(providers().remove(0)),
         "ai_delete_provider" | "ai_delete_session" | "ai_rename_session" | "ai_sign_out"
-        | "ai_cancel" | "ai_cancel_sign_in" => ok(()),
+        | "ai_cancel" | "ai_cancel_sign_in" | "ai_retry" | "ai_commit_message_cancel"
+        | "ai_resume" | "ai_steer" | "ai_unqueue" | "ai_answer" | "ai_clear_goal" => ok(()),
+        "ai_commit_message" => ok(
+            "Show the area of every shape\n\nThe list printed names only. Each line now carries the area too,\nand the total follows at the end."
+                .to_owned(),
+        ),
         "ai_sign_in" => ok("https://auth.openai.com/api/accounts/authorize".to_owned()),
         "lang_runnables" => {
             if !text(args, "path").ends_with("src/main.rs") {

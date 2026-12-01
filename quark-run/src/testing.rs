@@ -4,12 +4,13 @@
 //! The test explorer: finding tests without running anything, then running
 //! the selected ones and reporting each result.
 //!
-//! Discovery is static: Rust sources are scanned lexically, Python and
-//! JavaScript/TypeScript test files are analysed by `quark-analysis`.
+//! Discovery is static: Rust and Go sources are scanned lexically, Python
+//! and JavaScript/TypeScript test files are analysed by `quark-analysis`.
 //! Running groups the selected tests into as few runner invocations as
-//! possible — `cargo test` per target, `pytest`/`unittest` per project,
-//! `bun test`/`vitest`/`jest`/`node --test` per package — and maps the
-//! runners' reports back to the tests of the tree.
+//! possible — `cargo test` per target, `go test` per package,
+//! `pytest`/`unittest` per project, `bun test`/`vitest`/`jest`/`node --test`
+//! per package — and maps the runners' reports back to the tests of the
+//! tree.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -33,7 +34,7 @@ use quark_protocol::{
 };
 
 use crate::{
-    Env, RunContext, js, python,
+    Env, RunContext, go, js, python,
     rust::{self, cargo::TargetKind},
     tools::{self, Tools},
     util,
@@ -257,6 +258,44 @@ pub(crate) fn discover(env: Env<'_>) -> Vec<TestNode> {
         }
     }
 
+    // ---- Go: one project per module -----------------------------------------
+    let mut go_modules: BTreeMap<PathBuf, Vec<TestNode>> = BTreeMap::new();
+    for path in files_under(root, go::is_test_file) {
+        let Some(text) = util::read_text(&path, MAX_SOURCE_BYTES) else {
+            continue;
+        };
+        // Benchmarks are run from the code, not from the explorer: they
+        // measure, and pass or fail nothing.
+        let sites: Vec<RunnableSite> = crate::go_runnable_sites(&text, true)
+            .into_iter()
+            .filter(|site| site.kind == RunnableKind::Test)
+            .collect();
+        if sites.is_empty() {
+            continue;
+        }
+        // Test files outside a module are run where they are.
+        let Some(dir) =
+            go::module_dir_for(env, &path).or_else(|| path.parent().map(Path::to_path_buf))
+        else {
+            continue;
+        };
+        let file = util::path_str(&path);
+        let mut node = file_node(&path, &dir, go::SOURCE);
+        nest(&mut node, &sites, go::SOURCE, &path, |test_path| {
+            id(&["go", &file, &test_path.join("/")])
+        });
+        go_modules.entry(dir).or_default().push(node);
+    }
+    for (dir, files) in go_modules {
+        projects.push(project_node(
+            go::module_name(&dir),
+            &format!("go:{}", util::path_str(&dir)),
+            go::SOURCE,
+            &dir,
+            files,
+        ));
+    }
+
     // ---- Python and JavaScript: by project directory ------------------------------
     let read_sites = |path: &Path, language: Language| -> Vec<RunnableSite> {
         let Some(text) = util::read_text(path, MAX_SOURCE_BYTES) else {
@@ -394,6 +433,8 @@ struct Batch {
 #[derive(Clone, Copy, PartialEq)]
 enum BatchKind {
     Cargo,
+    /// `go test -json`: every line of the output is an event.
+    Go,
     Pytest,
     Unittest,
     JsJunit,
@@ -499,8 +540,18 @@ fn batches(env: Env<'_>, tests: &[TestNode], scratch: &Path) -> Vec<Batch> {
     let mut cargo: BTreeMap<CargoTarget, Vec<(String, String)>> = BTreeMap::new();
     let mut py: BTreeMap<PathBuf, Picked> = BTreeMap::new();
     let mut js: BTreeMap<(PathBuf, js::JsRunner), Picked> = BTreeMap::new();
+    // Go: by package, which is a directory.
+    let mut go_packages: BTreeMap<PathBuf, Vec<(String, String)>> = BTreeMap::new();
     for test in tests {
         match parts(&test.id).as_slice() {
+            ["go", file, name] => {
+                if let Some(dir) = Path::new(file).parent() {
+                    go_packages
+                        .entry(dir.to_path_buf())
+                        .or_default()
+                        .push((test.id.clone(), (*name).to_owned()));
+                }
+            }
             ["rust", manifest, kind, target, path] => {
                 cargo
                     .entry((
@@ -558,6 +609,20 @@ fn batches(env: Env<'_>, tests: &[TestNode], scratch: &Path) -> Vec<Batch> {
             tests: list
                 .into_iter()
                 .map(|(test_id, path)| (test_id, path.split("::").map(str::to_owned).collect()))
+                .collect(),
+            report: None,
+        });
+    }
+    for (dir, list) in go_packages {
+        let names: Vec<String> = list.iter().map(|(_, name)| name.clone()).collect();
+        out.push(Batch {
+            program: "go".to_owned(),
+            args: go::json_test_args(&names),
+            cwd: dir,
+            kind: BatchKind::Go,
+            tests: list
+                .into_iter()
+                .map(|(test_id, name)| (test_id, vec![name]))
                 .collect(),
             report: None,
         });
@@ -730,8 +795,16 @@ fn execute(
             report(test_id, TestState::Running, None, None);
         }
         let (output, exit_code) = run_batch(&batch, run_id, events, cancel);
+        // What the runner said, as it was shown: Go's report is JSON, which
+        // nobody reads.
+        let mut shown = None;
         let cases = match batch.kind {
             BatchKind::Cargo => parse_libtest(&output),
+            BatchKind::Go => {
+                let (cases, text) = parse_go_json(&output);
+                shown = Some(text);
+                cases
+            }
             BatchKind::Unittest => parse_unittest(&output),
             BatchKind::Pytest | BatchKind::JsJunit => batch
                 .report
@@ -765,7 +838,8 @@ fn execute(
                         Some("The runner did not report this test.".to_owned()),
                     )
                 } else {
-                    (TestState::Errored, Some(util::cap_tail(&output, 4000)))
+                    let said = shown.as_deref().unwrap_or(&output);
+                    (TestState::Errored, Some(util::cap_tail(said, 4000)))
                 };
                 finish(test_id, state, None, message);
                 continue;
@@ -802,6 +876,8 @@ fn case_matches(case: &Case, names: &[String], kind: BatchKind) -> bool {
         return false;
     };
     match kind {
+        // A test of a Go package is its name and nothing else.
+        BatchKind::Go => case.names == names,
         BatchKind::Cargo => {
             let full = names.join("::");
             let reported = case.names.join("::");
@@ -908,14 +984,23 @@ fn run_batch(
     let mut output = String::new();
     for line in rx {
         let clean = util::strip_ansi(&line).into_owned();
-        events::emit(
-            events,
-            events::TEST_OUTPUT,
-            &TestOutput {
-                run_id,
-                text: clean.clone(),
-            },
-        );
+        // An event of `go test -json` is shown as what it printed, if it
+        // printed anything; the report itself is kept whole for reading
+        // the results from.
+        let shown = match (batch.kind, go::TestEvent::parse(&clean)) {
+            (BatchKind::Go, Some(event)) => event.printed().unwrap_or_default().to_owned(),
+            _ => clean.clone(),
+        };
+        if !shown.is_empty() {
+            events::emit(
+                events,
+                events::TEST_OUTPUT,
+                &TestOutput {
+                    run_id,
+                    text: shown,
+                },
+            );
+        }
         output.push_str(&clean);
     }
     for reader in readers {
@@ -924,6 +1009,69 @@ fn run_batch(
     let exit_code = child.wait().ok().and_then(|status| status.code());
     *cancel.pid.lock() = None;
     (output, exit_code)
+}
+
+/// Results from `go test -json`, and what the run printed as text.
+///
+/// Every test reports `pass`, `fail` or `skip` with the time it took. What a
+/// test printed comes as events of its own, a subtest's under the subtest's
+/// name (`TestParse/empty`): it is collected by the test at the top, whose
+/// failure it explains.
+fn parse_go_json(output: &str) -> (Vec<Case>, String) {
+    let mut cases: Vec<Case> = Vec::new();
+    let mut said: HashMap<String, String> = HashMap::new();
+    let mut text = String::new();
+    for line in output.lines() {
+        let Some(event) = go::TestEvent::parse(line) else {
+            // The tools themselves, in words.
+            text.push_str(line);
+            text.push('\n');
+            continue;
+        };
+        if let Some(printed) = event.printed() {
+            text.push_str(printed);
+        }
+        let Some(name) = event.test.as_deref() else {
+            continue;
+        };
+        let top = name.split('/').next().unwrap_or(name);
+        if let Some(printed) = event.printed() {
+            // `=== RUN`, `=== PAUSE` and `=== CONT` say nothing about why.
+            if !printed.trim_start().starts_with("=== ") {
+                said.entry(top.to_owned()).or_default().push_str(printed);
+            }
+            continue;
+        }
+        if name != top {
+            continue;
+        }
+        let state = match event.action.as_str() {
+            "pass" => TestState::Passed,
+            "fail" => TestState::Failed,
+            "skip" => TestState::Skipped,
+            _ => continue,
+        };
+        cases.push(Case {
+            names: vec![name.to_owned()],
+            state,
+            duration_ms: event
+                .elapsed
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                .map(|seconds| (seconds * 1000.0).round() as u64),
+            message: None,
+        });
+    }
+    for case in &mut cases {
+        if case.state != TestState::Passed {
+            case.message = case
+                .names
+                .first()
+                .and_then(|name| said.get(name))
+                .map(|text| text.trim_end().to_owned())
+                .filter(|text| !text.is_empty());
+        }
+    }
+    (cases, text)
 }
 
 /// Results from libtest's human-readable output.
@@ -1366,5 +1514,266 @@ mod tests {
             }
         };
         assert_eq!((summary.passed, summary.failed, summary.skipped), (1, 0, 0));
+    }
+
+    #[test]
+    fn go_reports_are_understood() {
+        let output = r#"{"Time":"2026-01-01T10:00:00Z","Action":"start","Package":"example.com/shop"}
+{"Action":"run","Package":"example.com/shop","Test":"TestAdds"}
+{"Action":"output","Package":"example.com/shop","Test":"TestAdds","Output":"=== RUN   TestAdds\n"}
+{"Action":"output","Package":"example.com/shop","Test":"TestAdds","Output":"--- PASS: TestAdds (0.00s)\n"}
+{"Action":"pass","Package":"example.com/shop","Test":"TestAdds","Elapsed":0}
+{"Action":"run","Package":"example.com/shop","Test":"TestBreaks"}
+{"Action":"output","Package":"example.com/shop","Test":"TestBreaks","Output":"=== RUN   TestBreaks\n"}
+{"Action":"run","Package":"example.com/shop","Test":"TestBreaks/empty"}
+{"Action":"output","Package":"example.com/shop","Test":"TestBreaks/empty","Output":"=== RUN   TestBreaks/empty\n"}
+{"Action":"output","Package":"example.com/shop","Test":"TestBreaks/empty","Output":"    shop_test.go:14: arithmetic: got 2, want 3\n"}
+{"Action":"output","Package":"example.com/shop","Test":"TestBreaks/empty","Output":"    --- FAIL: TestBreaks/empty (0.00s)\n"}
+{"Action":"fail","Package":"example.com/shop","Test":"TestBreaks/empty","Elapsed":0}
+{"Action":"output","Package":"example.com/shop","Test":"TestBreaks","Output":"--- FAIL: TestBreaks (0.25s)\n"}
+{"Action":"fail","Package":"example.com/shop","Test":"TestBreaks","Elapsed":0.25}
+{"Action":"output","Package":"example.com/shop","Test":"TestLater","Output":"    shop_test.go:20: not yet\n"}
+{"Action":"skip","Package":"example.com/shop","Test":"TestLater","Elapsed":0}
+{"Action":"output","Package":"example.com/shop","Output":"FAIL\n"}
+{"Action":"fail","Package":"example.com/shop","Elapsed":0.3}
+"#;
+        let (cases, text) = parse_go_json(output);
+        let seen: Vec<(&str, TestState)> = cases
+            .iter()
+            .map(|case| (case.names[0].as_str(), case.state))
+            .collect();
+        // Subtests belong to their test; the package's own verdict is no test.
+        assert_eq!(
+            seen,
+            [
+                ("TestAdds", TestState::Passed),
+                ("TestBreaks", TestState::Failed),
+                ("TestLater", TestState::Skipped),
+            ]
+        );
+        assert_eq!(cases[0].message, None);
+        assert_eq!(cases[1].duration_ms, Some(250));
+        assert_eq!(
+            cases[1].message.as_deref(),
+            Some(
+                "    shop_test.go:14: arithmetic: got 2, want 3\n    --- FAIL: TestBreaks/empty (0.00s)\n--- FAIL: TestBreaks (0.25s)"
+            )
+        );
+        assert_eq!(
+            cases[2].message.as_deref(),
+            Some("    shop_test.go:20: not yet")
+        );
+        // What is shown is what the tests printed, not the report.
+        assert!(text.starts_with("=== RUN   TestAdds\n--- PASS: TestAdds (0.00s)\n"));
+        assert!(
+            text.ends_with("FAIL\n") && !text.contains("Action"),
+            "{text}"
+        );
+        assert!(case_matches(
+            &cases[1],
+            &["TestBreaks".to_owned()],
+            BatchKind::Go
+        ));
+        assert!(!case_matches(
+            &cases[1],
+            &["TestBreak".to_owned()],
+            BatchKind::Go
+        ));
+
+        // A package that does not build reports no test: the compiler's
+        // words are what there is, whether Go wraps them or not.
+        let broken = "{\"ImportPath\":\"example.com/shop [example.com/shop.test]\",\"Action\":\"build-output\",\"Output\":\"./shop.go:3:9: undefined: nothing\\n\"}\n{\"ImportPath\":\"example.com/shop [example.com/shop.test]\",\"Action\":\"build-fail\"}\n# example.com/shop\nFAIL\texample.com/shop [build failed]\n";
+        let (cases, text) = parse_go_json(broken);
+        assert!(cases.is_empty());
+        assert_eq!(
+            text,
+            "./shop.go:3:9: undefined: nothing\n# example.com/shop\nFAIL\texample.com/shop [build failed]\n"
+        );
+    }
+
+    /// A Go module in `root` with a program, a library and its tests.
+    fn go_module(root: &Path) {
+        fs::create_dir_all(root.join("cart")).unwrap();
+        fs::write(root.join("go.mod"), "module example.com/shop\n\ngo 1.21\n").unwrap();
+        fs::write(
+            root.join("main.go"),
+            "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/shop/cart\"\n)\n\nfunc main() {\n\tfmt.Println(cart.Add(1, 2))\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("cart/cart.go"),
+            "package cart\n\n// Add adds.\nfunc Add(a, b int) int { return a + b }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("cart/cart_test.go"),
+            "package cart\n\nimport \"testing\"\n\nfunc TestAdds(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n\nfunc TestBreaks(t *testing.T) {\n\tt.Run(\"sum\", func(t *testing.T) {\n\t\tif got := Add(1, 1); got != 3 {\n\t\t\tt.Errorf(\"arithmetic: got %d, want 3\", got)\n\t\t}\n\t})\n}\n\nfunc TestLater(t *testing.T) {\n\tt.Skip(\"not yet\")\n}\n\nfunc BenchmarkAdd(b *testing.B) {\n\tfor i := 0; i < b.N; i++ {\n\t\tAdd(i, i)\n\t}\n}\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_go_module_is_discovered_without_running_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        go_module(root);
+        // A second module below the first is a project of its own.
+        fs::create_dir_all(root.join("tools/gen")).unwrap();
+        fs::write(root.join("tools/go.mod"), "module example.com/shop/tools\n").unwrap();
+        fs::write(
+            root.join("tools/gen/gen_test.go"),
+            "package gen\n\nimport \"testing\"\n\nfunc TestGenerates(t *testing.T) {}\n",
+        )
+        .unwrap();
+        let ctx = RunContext::new(root.to_path_buf(), None, LangSettings::default());
+        let tools = Tools::fake(crate::tools::FakeProbe::default());
+        let tree = discover(Env {
+            ctx: &ctx,
+            tools: &tools,
+        });
+        let labels: Vec<&str> = tree.iter().map(|node| node.label.as_str()).collect();
+        assert_eq!(labels, ["shop", "tools"], "{tree:#?}");
+        let file = &tree[0].children[0];
+        assert_eq!(
+            (file.label.as_str(), file.runner.as_str()),
+            ("cart/cart_test.go", "go")
+        );
+        let tests: Vec<&str> = file
+            .children
+            .iter()
+            .map(|test| test.label.as_str())
+            .collect();
+        assert_eq!(tests, ["TestAdds", "TestBreaks", "TestLater"]);
+        assert_eq!(file.children[0].kind, TestNodeKind::Test);
+        assert_eq!(tree[1].children[0].label, "gen/gen_test.go");
+
+        // The tests of a package run together, in the package.
+        let picked = selected(&tree, &[tree[0].id.clone()]);
+        let scratch = tempfile::tempdir().unwrap();
+        let batches = batches(
+            Env {
+                ctx: &ctx,
+                tools: &tools,
+            },
+            &picked,
+            scratch.path(),
+        );
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].program, "go");
+        assert_eq!(
+            batches[0].args,
+            [
+                "test",
+                "-json",
+                "-count=1",
+                "-run",
+                "^(TestAdds|TestBreaks|TestLater)$",
+                "."
+            ]
+        );
+        assert_eq!(batches[0].cwd, root.join("cart"));
+    }
+
+    #[test]
+    fn a_go_module_is_run_end_to_end() {
+        if quark_proc::find("go").is_none() {
+            eprintln!("skipped: go is not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        go_module(root);
+        let ctx = RunContext::new(root.to_path_buf(), None, LangSettings::default());
+        let tree = discover_tests(&ctx).unwrap();
+        assert_eq!(tree.len(), 1, "{tree:#?}");
+
+        let (tx, rx) = mpsc::channel();
+        let runner = TestRunner::new(Arc::new(Channel(Mutex::new(tx))));
+        let run_id = runner.run(&ctx, &tree, &[]).unwrap();
+        let mut states: HashMap<String, (TestState, Option<String>)> = HashMap::new();
+        let mut printed = String::new();
+        let summary = loop {
+            let (event, payload) = rx
+                .recv_timeout(Duration::from_secs(300))
+                .expect("the run reports");
+            match event.as_str() {
+                events::TEST_EVENT => {
+                    let event: TestEvent = serde_json::from_value(payload).unwrap();
+                    assert_eq!(event.run_id, run_id);
+                    let label = event.test_id.rsplit(SEP).next().unwrap().to_owned();
+                    states.insert(label, (event.state, event.message));
+                }
+                events::TEST_OUTPUT => {
+                    let output: TestOutput = serde_json::from_value(payload).unwrap();
+                    printed.push_str(&output.text);
+                }
+                events::TEST_RUN_FINISHED => {
+                    break serde_json::from_value::<TestRunSummary>(payload).unwrap();
+                }
+                _ => {}
+            }
+        };
+        assert_eq!(
+            (
+                summary.passed,
+                summary.failed,
+                summary.skipped,
+                summary.errored
+            ),
+            (1, 1, 1, 0),
+            "{states:?}\n{printed}"
+        );
+        assert_eq!(states["TestAdds"].0, TestState::Passed);
+        assert_eq!(states["TestBreaks"].0, TestState::Failed);
+        let why = states["TestBreaks"].1.as_deref().unwrap();
+        assert!(why.contains("arithmetic: got 2, want 3"), "{why}");
+        assert_eq!(states["TestLater"].0, TestState::Skipped);
+        // The log reads as `go test -v` would, not as JSON.
+        assert!(printed.starts_with("$ go test -json"), "{printed}");
+        assert!(printed.contains("--- FAIL: TestBreaks"), "{printed}");
+        assert!(!printed.contains("\"Action\""), "{printed}");
+
+        // One test by id.
+        let only = tree[0].children[0].children[0].id.clone();
+        runner.run(&ctx, &tree, &[only]).unwrap();
+        let summary = loop {
+            let (event, payload) = rx
+                .recv_timeout(Duration::from_secs(300))
+                .expect("the run reports");
+            if event == events::TEST_RUN_FINISHED {
+                break serde_json::from_value::<TestRunSummary>(payload).unwrap();
+            }
+        };
+        assert_eq!((summary.passed, summary.failed, summary.skipped), (1, 0, 0));
+
+        // A package that does not compile: every test says what the
+        // compiler said.
+        fs::write(
+            root.join("cart/cart.go"),
+            "package cart\n\nfunc Add(a, b int) int { return nothing }\n",
+        )
+        .unwrap();
+        runner.run(&ctx, &tree, &[]).unwrap();
+        let mut errors = Vec::new();
+        let summary = loop {
+            let (event, payload) = rx
+                .recv_timeout(Duration::from_secs(300))
+                .expect("the run reports");
+            match event.as_str() {
+                events::TEST_EVENT => {
+                    let event: TestEvent = serde_json::from_value(payload).unwrap();
+                    if event.state == TestState::Errored {
+                        errors.push(event.message.unwrap_or_default());
+                    }
+                }
+                events::TEST_RUN_FINISHED => {
+                    break serde_json::from_value::<TestRunSummary>(payload).unwrap();
+                }
+                _ => {}
+            }
+        };
+        assert_eq!(summary.errored, 3, "{errors:?}");
+        assert!(errors[0].contains("undefined: nothing"), "{errors:?}");
+        assert!(!errors[0].contains("\"Action\""), "{errors:?}");
     }
 }

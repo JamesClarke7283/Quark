@@ -175,6 +175,12 @@ pub(crate) fn yaml(lx: &mut Lexer<'_>) {
     if lx.looking_at("---") || lx.looking_at("...") {
         lx.emit(first, first + 3, TokenKind::Meta);
         lx.pos += 3;
+    } else if first == 0 && lx.peek() == b'%' {
+        // A directive (`%YAML 1.2`, `%TAG ! tag:example.com,2000:`): no
+        // scalar can start with a percent sign.
+        let end = lx.src.find(" #").unwrap_or(lx.len());
+        lx.emit(0, lx.src[..end].trim_end().len(), TokenKind::Meta);
+        lx.pos = end;
     }
     // Whether a key may start here (line start, after `- ` or in a flow map).
     let mut key_position = true;

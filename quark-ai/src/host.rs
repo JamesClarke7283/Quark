@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use quark_protocol::Result;
+use quark_protocol::{Result, git::PendingChanges};
 
 /// What the IDE lends to the assistant's tools. Implemented by the Tauri shell.
 ///
@@ -32,6 +32,11 @@ pub trait ToolHost: Send + Sync + 'static {
 
     /// Open a URL in the user's default web browser (OAuth sign-in).
     async fn open_external(&self, url: &str) -> Result<()>;
+
+    /// What a commit made now in the open folder would record, with the
+    /// diff kept to about `limit` characters: what a commit message is
+    /// written from.
+    async fn pending_changes(&self, limit: usize) -> Result<PendingChanges>;
 }
 
 /// An action in the embedded browser pane, which shows the web application

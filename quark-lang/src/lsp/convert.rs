@@ -372,10 +372,16 @@ pub(crate) fn diagnostic(
             .source
             .filter(|source| !source.is_empty())
             .unwrap_or_else(|| server.to_owned()),
-        code: diagnostic.code.map(|code| match code {
-            wire::Code::Number(number) => number.to_string(),
-            wire::Code::Text(text) => text,
-        }),
+        code: diagnostic
+            .code
+            .map(|code| match code {
+                wire::Code::Number(number) => number.to_string(),
+                wire::Code::Text(text) => text,
+            })
+            // gopls gives every finding of an analyser that has no
+            // categories the code `default`, which tells the user nothing:
+            // the analyser's name is the source.
+            .filter(|code| !code.is_empty() && code != "default"),
         code_href: diagnostic
             .code_description
             .map(|description| description.href),
@@ -1074,6 +1080,7 @@ pub(crate) fn runnables(value: Value, document: &str, texts: &Texts) -> Vec<Runn
                 stop_on_entry: false,
                 pre_command: Some((program.clone(), build)),
                 cargo_artifact: true,
+                tests: false,
             })
         });
 
@@ -2113,6 +2120,20 @@ mod tests {
             converted.tags,
             [DiagnosticTag::Unnecessary, DiagnosticTag::Deprecated]
         );
+
+        // gopls: the analyser (of `go vet`, or a check of staticcheck) is
+        // the source, and its placeholder for "no category" is not a code.
+        for (source, message) in [
+            ("assign", "self-assignment of count"),
+            ("SA4018", "self-assignment of count to count"),
+        ] {
+            let finding = json!({
+                "range": lsp_range_json(0, 3, 0, 7), "severity": 2, "code": "default",
+                "source": source, "message": message
+            });
+            let converted = diagnostic(&finding, &main_uri, &texts, "gopls").unwrap();
+            assert_eq!((converted.source.as_str(), converted.code), (source, None));
+        }
 
         // Severity left out: an error. Positions past the end: clamped.
         let vague =

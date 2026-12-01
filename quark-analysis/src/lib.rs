@@ -2,7 +2,8 @@
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
 //! Native code analysis for Quark: Python via Ruff and JavaScript/TypeScript
-//! via oxc.
+//! via oxc, and the syntax of the data formats (JSON, TOML and YAML) by
+//! parsers of their own.
 //!
 //! Everything here is a synchronous function over source text. Nothing spawns
 //! a process, so these analyses are available on every machine, instantly,
@@ -94,7 +95,10 @@ fn is_js(language: Language) -> bool {
 
 /// Whether this crate analyses `language` at all.
 pub fn supports(language: Language) -> bool {
-    matches!(language, Language::Python | Language::Json | Language::Toml) || is_js(language)
+    matches!(
+        language,
+        Language::Python | Language::Json | Language::Toml | Language::Yaml
+    ) || is_js(language)
 }
 
 /// Syntax errors and lint findings.
@@ -103,6 +107,7 @@ pub fn diagnostics(source: &Source<'_>, options: &Options) -> Vec<Diagnostic> {
         Language::Python => python::lint::diagnostics(source, options),
         Language::Json => data::json::diagnostics(source.path, source.text),
         Language::Toml => data::toml::diagnostics(source.text),
+        Language::Yaml => data::yaml::diagnostics(source.text),
         language if is_js(language) => js::diagnostics(source),
         _ => Vec::new(),
     }

@@ -12,11 +12,12 @@ use std::collections::BTreeMap;
 use quark_protocol::{
     Location, Pos, Range, Result, TextEdit, WorkspaceEdit,
     ai::{
-        AiSendRequest, AiSession, AiSessionSummary, AiSkill, AiToolInfo, ApprovalPolicy,
-        McpOverview, McpScope, McpServerInput, ModelInfo, ProviderConfig, ProviderInput,
-        ProviderPreset, ProviderProbe, SkillScope, ToolDecision,
+        AgentStatus, AiAnswer, AiCheckpoint, AiCommand, AiCommitRequest, AiSendRequest, AiSession,
+        AiSessionSummary, AiSkill, AiToolInfo, ApprovalPolicy, McpOverview, McpScope,
+        McpServerInput, ModelInfo, ProviderConfig, ProviderInput, ProviderPreset, ProviderProbe,
+        SkillScope, ToolDecision,
     },
-    browser::{BrowserBounds, BrowserState, ConsoleEntry},
+    browser::{Annotations, BrowserBounds, BrowserState, ConsoleEntry},
     debug::{
         BreakpointStatus, DebugAdapterInfo, DebugSessionId, DebugSessionInfo, DebugSpec,
         DebugThread, EvalResult, Scope, SourceBreakpoint, StackFrame, Variable,
@@ -213,6 +214,14 @@ commands! {
     fn ai_delete_provider(id: &str) -> ();
     fn ai_probe_provider(id: &str) -> ProviderProbe;
     fn ai_models(id: &str, refresh: bool) -> Vec<ModelInfo>;
+    /// The agents Quark knows how to start (Claude Code, Codex), and what
+    /// was found of each on this machine.
+    fn ai_agents() -> Vec<AgentStatus>;
+    /// Look for them again. One that is found and has no provider gets one.
+    fn ai_detect_agents() -> Vec<AgentStatus>;
+    /// The commands the harness of an agent understands, called with a
+    /// slash at the start of a message.
+    fn ai_agent_commands(provider_id: &str) -> Vec<AiCommand>;
     /// Start "Sign in with ChatGPT"; returns the address that was opened in
     /// the browser.
     fn ai_sign_in(provider_id: Option<&str>) -> String;
@@ -224,11 +233,40 @@ commands! {
     fn ai_delete_session(id: &str) -> ();
     fn ai_rename_session(id: &str, title: &str) -> ();
     fn ai_send(request: &AiSendRequest) -> ();
+    /// Go on with a turn that ended in an error, without a new message:
+    /// the request that failed is made again. The request's text is unused.
+    fn ai_retry(request: &AiSendRequest) -> ();
+    /// Take up the work of a conversation that was cut off by closing
+    /// Quark. The request's text is unused.
+    fn ai_resume(request: &AiSendRequest) -> ();
+    /// Send a message that waits its turn now. While the assistant works
+    /// that interrupts it.
+    fn ai_steer(session_id: &str, queued_id: &str) -> ();
+    /// Take a message that waits its turn out of the queue.
+    fn ai_unqueue(session_id: &str, queued_id: &str) -> ();
+    /// Answer the questions the assistant put with its `ask_user` tool,
+    /// one answer per question.
+    fn ai_answer(session_id: &str, call_id: &str, answers: &[AiAnswer]) -> ();
+    /// Drop the goal a conversation works towards.
+    fn ai_clear_goal(session_id: &str) -> ();
+    /// Have the model write the message for the commit the user is about
+    /// to make, from what that commit would record. Nothing is committed.
+    fn ai_commit_message(request: &AiCommitRequest) -> String;
+    /// Stop writing a commit message.
+    fn ai_commit_message_cancel() -> ();
     fn ai_cancel(session_id: &str) -> ();
     fn ai_decide(session_id: &str, call_id: &str, decision: ToolDecision) -> ();
+    /// Answer an agent that asks before it acts with one of the answers it
+    /// offers.
+    fn ai_choose(session_id: &str, call_id: &str, choice_id: &str) -> ();
     /// Change what the turn in progress may do without asking. Calls that
     /// are waiting and need no answer any more go ahead.
     fn ai_set_approval(session_id: &str, approval: ApprovalPolicy) -> ();
+    /// Take back what the assistant's file tools changed in its latest
+    /// turn that is not undone yet; the files are as they were before it.
+    fn ai_undo_changes(session_id: &str) -> AiCheckpoint;
+    /// Bring back the changes that were undone last.
+    fn ai_redo_changes(session_id: &str) -> AiCheckpoint;
     fn ai_tools() -> Vec<AiToolInfo>;
     /// The skills a `$` in a message can call.
     fn ai_skills() -> Vec<AiSkill>;
@@ -256,4 +294,12 @@ commands! {
     fn browser_reload() -> ();
     fn browser_state() -> BrowserState;
     fn browser_console() -> Vec<ConsoleEntry>;
+    /// Let the user pin notes to the page in the pane, or stop. While `on`,
+    /// a click on the page asks for a note; `color` and `ink` are the
+    /// colours of the marks.
+    fn browser_annotate(on: bool, color: &str, ink: &str) -> Annotations;
+    /// The notes pinned so far, and whether the page is taking more.
+    fn browser_annotations() -> Annotations;
+    /// Drop one note by its number, or all of them for 0.
+    fn browser_forget_annotation(number: u32) -> Annotations;
 }

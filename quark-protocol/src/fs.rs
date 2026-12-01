@@ -105,6 +105,8 @@ pub struct FileBytes {
 #[serde(rename_all = "snake_case")]
 pub enum ProjectKind {
     Rust,
+    /// A Go module.
+    Go,
     Python,
     /// A JavaScript or TypeScript package (Bun, Node.js or Deno).
     Node,
@@ -135,7 +137,7 @@ pub struct ProjectInfo {
     pub name: String,
     /// The directory that contains the manifest.
     pub root: String,
-    /// `Cargo.toml`, `pyproject.toml`, `package.json` …
+    /// `Cargo.toml`, `go.mod`, `pyproject.toml`, `package.json` …
     pub manifest: String,
     /// For [`ProjectKind::Node`]: the runtime the project appears to use.
     #[serde(default)]

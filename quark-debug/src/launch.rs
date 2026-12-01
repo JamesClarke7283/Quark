@@ -24,6 +24,14 @@
 //!   standard input is `/dev/null`; with `"integratedTerminal"` debugpy asks
 //!   the client to run its launcher, whose standard streams the debuggee
 //!   inherits — that is the only way to give a Python program input.
+//! * **Delve** (1.27, `service/dap/server.go`): speaks the protocol over a
+//!   socket only, which with `--client-addr` it dials itself. `program` is
+//!   the directory of a package or a source file, which it builds into
+//!   `output` (`mode` `debug`, or `test` for the package's tests), or a
+//!   finished executable (`exec`). `env` is added to its own environment,
+//!   `outputMode: "remote"` sends what the program prints as events, and
+//!   the program's standard input is Delve's own. `stopOnEntry` stops in
+//!   the runtime's start-up code, before any Go of the program has run.
 
 use std::{
     collections::BTreeMap,
@@ -330,6 +338,86 @@ pub(crate) fn debugpy_launch(
     Value::Object(args)
 }
 
+/// What Delve does with the program it is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DelveMode {
+    /// Build the package and debug its program.
+    Debug,
+    /// Build the package's tests and debug those.
+    Test,
+    /// Debug an executable that is built already.
+    Exec,
+}
+
+impl DelveMode {
+    /// The value of `mode` in the launch request.
+    fn name(self) -> &'static str {
+        match self {
+            DelveMode::Debug => "debug",
+            DelveMode::Test => "test",
+            DelveMode::Exec => "exec",
+        }
+    }
+
+    /// Whether Delve builds something first, for which it runs `go`.
+    pub(crate) fn builds(self) -> bool {
+        self != DelveMode::Exec
+    }
+}
+
+/// How Delve is to treat `program`: as tests when the spec asks for them,
+/// as something to build when it is a directory (a package) or a Go source
+/// file, and as a finished executable otherwise.
+pub(crate) fn delve_mode(spec: &DebugSpec, program: &Path) -> DelveMode {
+    let is_source = program
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("go"));
+    if spec.tests {
+        DelveMode::Test
+    } else if is_source || program.is_dir() {
+        DelveMode::Debug
+    } else {
+        DelveMode::Exec
+    }
+}
+
+/// The function a Go program starts in, as Delve names it.
+pub(crate) const GO_ENTRY_FUNCTION: &str = "main.main";
+
+/// The arguments Delve is started with to serve one debug session, for
+/// which it connects to `address`: `127.0.0.1:<port>`, or `unix:<path>` for
+/// a Unix domain socket.
+pub(crate) fn delve_arguments(address: &str) -> Vec<OsString> {
+    vec!["dap".into(), format!("--client-addr={address}").into()]
+}
+
+/// Delve's `launch` arguments. `output` is where it puts what it builds.
+pub(crate) fn delve_launch(plan: &LaunchPlan<'_>, mode: DelveMode, output: Option<&Path>) -> Value {
+    let mut args = plan.base("go");
+    args.insert("mode".into(), json!(mode.name()));
+    args.insert("program".into(), json!(plan.program()));
+    args.insert("args".into(), json!(plan.spec.args));
+    if let Some(cwd) = plan.cwd() {
+        args.insert("cwd".into(), json!(cwd));
+    }
+    if !plan.spec.env.is_empty() {
+        args.insert("env".into(), json!(plan.spec.env));
+    }
+    if let Some(output) = output.filter(|_| mode.builds()) {
+        args.insert("output".into(), json!(output.to_string_lossy()));
+    }
+    // Without this the program would write to Delve's own standard
+    // streams, where its output could not be told from Delve's.
+    args.insert("outputMode".into(), json!("remote"));
+    // Stopping at the start is done with a breakpoint on `main.main`:
+    // Delve's own idea of the entry is the runtime's assembly.
+    args.insert("stopOnEntry".into(), json!(false));
+    // The runtime's own goroutines (the garbage collector's workers, the
+    // finalizer …) are of no interest when debugging a program.
+    args.insert("hideSystemGoroutines".into(), json!(true));
+    Value::Object(args)
+}
+
 /// The arguments a JavaScript runtime is started with so that it waits for a
 /// debugger before running the first line of `program`.
 ///
@@ -347,10 +435,16 @@ pub(crate) fn inspector_arguments(
 }
 
 /// Exception breakpoint filters Quark switches on by default: uncaught
-/// exceptions and Rust panics. Everything else an adapter offers (every
-/// raised or caught exception, C++ throws …) interrupts too often to be a
-/// default.
-const DEFAULT_EXCEPTION_FILTERS: [&str; 2] = ["uncaught", "rust_panic"];
+/// exceptions, Rust panics, and for Go the panics nobody recovers from and
+/// the fatal errors of the runtime (as Delve calls them). Everything else
+/// an adapter offers (every raised or caught exception, C++ throws …)
+/// interrupts too often to be a default.
+const DEFAULT_EXCEPTION_FILTERS: [&str; 4] = [
+    "uncaught",
+    "rust_panic",
+    "unrecovered-panic",
+    "runtime-fatal-throw",
+];
 
 /// The filters to enable among those the adapter advertises in
 /// `capabilities.exceptionBreakpointFilters`.
@@ -415,6 +509,7 @@ mod tests {
             stop_on_entry: true,
             pre_command: None,
             cargo_artifact: false,
+            tests: false,
         }
     }
 
@@ -780,8 +875,98 @@ mod tests {
             {"filter": "throw", "label": "C++ exceptions, when thrown"},
         ]});
         assert!(exception_filters(&gdb).is_empty());
+
+        // Delve: both of its filters, which are what "the program crashed"
+        // means in Go.
+        let delve = json!({"exceptionBreakpointFilters": [
+            {"filter": "unrecovered-panic", "label": "Unrecovered Panics", "default": true},
+            {"filter": "runtime-fatal-throw", "label": "Fatal Throws", "default": true},
+        ]});
+        assert_eq!(
+            exception_filters(&delve),
+            ["unrecovered-panic", "runtime-fatal-throw"]
+        );
         assert!(exception_filters(&json!({})).is_empty());
         assert!(exception_filters(&json!({"exceptionBreakpointFilters": "bogus"})).is_empty());
+    }
+
+    #[test]
+    fn delve_builds_packages_and_sources_and_runs_what_is_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("cmd");
+        std::fs::create_dir(&package).unwrap();
+        let source = package.join("main.go");
+        std::fs::write(&source, "package main\n").unwrap();
+        let binary = dir.path().join("shop");
+        std::fs::write(&binary, "").unwrap();
+
+        let mut spec = spec();
+        assert_eq!(delve_mode(&spec, &package), DelveMode::Debug);
+        assert_eq!(delve_mode(&spec, &source), DelveMode::Debug);
+        // A source that does not exist yet is still a source.
+        assert_eq!(
+            delve_mode(&spec, &dir.path().join("later.GO")),
+            DelveMode::Debug
+        );
+        assert_eq!(delve_mode(&spec, &binary), DelveMode::Exec);
+        assert!(DelveMode::Debug.builds() && DelveMode::Test.builds());
+        assert!(!DelveMode::Exec.builds());
+        spec.tests = true;
+        assert_eq!(delve_mode(&spec, &package), DelveMode::Test);
+
+        assert_eq!(
+            delve_arguments("127.0.0.1:4711"),
+            ["dap", "--client-addr=127.0.0.1:4711"].map(OsString::from)
+        );
+        assert_eq!(
+            delve_arguments("unix:/run/quark/dlv.sock"),
+            ["dap", "--client-addr=unix:/run/quark/dlv.sock"].map(OsString::from)
+        );
+    }
+
+    #[test]
+    fn delve_launch_names_the_mode_and_takes_the_output_as_events() {
+        let spec = spec();
+        let mut plan = plan(&spec, None, false);
+        plan.program = Path::new("/w/shop/cmd");
+        plan.cwd = Some(Path::new("/w/shop"));
+        let launch = delve_launch(&plan, DelveMode::Debug, Some(Path::new("/tmp/q/debug")));
+        assert_eq!(
+            launch,
+            json!({
+                "name": "Debug demo",
+                "type": "go",
+                "request": "launch",
+                "mode": "debug",
+                "program": "/w/shop/cmd",
+                "args": ["--verbose", "two words"],
+                "cwd": "/w/shop",
+                "env": {"DEMO_MODE": "1"},
+                "output": "/tmp/q/debug",
+                "outputMode": "remote",
+                // Quark stops in `main.main` itself.
+                "stopOnEntry": false,
+                "hideSystemGoroutines": true,
+            })
+        );
+
+        let test = delve_launch(&plan, DelveMode::Test, None);
+        assert_eq!(test["mode"], "test");
+        assert!(test.get("output").is_none());
+
+        // Nothing is built for a finished executable, so nothing is put
+        // anywhere; and no variables means none are sent.
+        let mut bare = spec.clone();
+        bare.env.clear();
+        let mut plan = super::LaunchPlan {
+            spec: &bare,
+            ..plan
+        };
+        plan.cwd = None;
+        let exec = delve_launch(&plan, DelveMode::Exec, Some(Path::new("/tmp/q/debug")));
+        assert_eq!(exec["mode"], "exec");
+        assert!(exec.get("output").is_none());
+        assert!(exec.get("env").is_none() && exec.get("cwd").is_none());
     }
 
     #[test]

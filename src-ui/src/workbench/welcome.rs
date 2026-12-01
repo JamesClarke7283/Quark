@@ -150,6 +150,7 @@ pub fn Welcome() -> impl IntoView {
                                             .map(|project| {
                                                 let (icon, kind) = match project.kind {
                                                     ProjectKind::Rust => ("deployed_code", "Rust"),
+                                                    ProjectKind::Go => ("data_object", "Go"),
                                                     ProjectKind::Python => ("code_blocks", "Python"),
                                                     ProjectKind::Node => {
                                                         (

@@ -18,6 +18,49 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent-client-protocol"
+version = "5.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2889673b9bc92e57857cb780f5431b684840c78a95a8edaa4afc00293d10dda"
+dependencies = [
+ "agent-client-protocol-derive",
+ "agent-client-protocol-schema",
+ "anyhow",
+ "futures",
+ "futures-concurrency",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "agent-client-protocol-derive"
+version = "5.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28022fad62329e9d350c3ddf818b6966b91196ef948e772d9a4d27f441f955f3"
+dependencies = [
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "agent-client-protocol-schema"
+version = "1.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "650e76dae0c8d3e772acb35184e6dd4defa0e15e130c96bf4c4586597f1f2d91"
+dependencies = [
+ "anyhow",
+ "derive_more",
+ "indexmap 2.14.2",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "strum",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -176,6 +219,12 @@ checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
 dependencies = [
  "rustversion",
 ]
+
+[[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "arrayvec"
@@ -1514,6 +1563,15 @@ dependencies = [
 
 [[package]]
 name = "convert_case"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
+dependencies = [
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "convert_case"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1af709f1f33454bf52eadfc8c78b3b9ef9cb26fb54d16dc9cd9a7299f899fd1b"
@@ -2001,10 +2059,12 @@ version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
 dependencies = [
+ "convert_case 0.10.0",
  "proc-macro2",
  "quote",
  "rustc_version",
  "syn 2.0.119",
+ "unicode-xid",
 ]
 
 [[package]]
@@ -2547,6 +2607,19 @@ checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
  "futures-sink",
+]
+
+[[package]]
+name = "futures-concurrency"
+version = "7.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175cd8cca9e1d45b87f18ffa75088f2099e3c4fe5e2f83e42de112560bea8ea6"
+dependencies = [
+ "fixedbitset",
+ "futures-core",
+ "futures-lite",
+ "pin-project",
+ "smallvec",
 ]
 
 [[package]]
@@ -4769,6 +4842,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ecded084f9b9a718d39668a42657c32253663d1f6afb3fbb9134f0305f73f48"
+
+[[package]]
 name = "jsonptr"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6783,7 +6862,7 @@ dependencies = [
 
 [[package]]
 name = "quark"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "gdk",
@@ -6811,8 +6890,9 @@ dependencies = [
 
 [[package]]
 name = "quark-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "agent-client-protocol",
  "async-openai",
  "async-trait",
  "base64 0.23.1",
@@ -6852,7 +6932,7 @@ dependencies = [
 
 [[package]]
 name = "quark-analysis"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "biome_formatter",
@@ -6891,6 +6971,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "ruff_workspace",
+ "saphyr-parser",
  "serde",
  "serde_json",
  "taplo",
@@ -6901,7 +6982,7 @@ dependencies = [
 
 [[package]]
 name = "quark-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chardetng",
@@ -6930,7 +7011,7 @@ dependencies = [
 
 [[package]]
 name = "quark-debug"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 7.0.0",
  "futures",
@@ -6949,7 +7030,7 @@ dependencies = [
 
 [[package]]
 name = "quark-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "quark-protocol",
  "quark-syntax",
@@ -6961,7 +7042,7 @@ dependencies = [
 
 [[package]]
 name = "quark-git"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gix",
  "quark-proc",
@@ -6973,7 +7054,7 @@ dependencies = [
 
 [[package]]
 name = "quark-lang"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "globset",
  "log",
@@ -6994,7 +7075,7 @@ dependencies = [
 
 [[package]]
 name = "quark-proc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 7.0.0",
  "tempfile",
@@ -7004,7 +7085,7 @@ dependencies = [
 
 [[package]]
 name = "quark-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7012,7 +7093,7 @@ dependencies = [
 
 [[package]]
 name = "quark-run"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "ignore",
@@ -7029,14 +7110,17 @@ dependencies = [
 
 [[package]]
 name = "quark-syntax"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "jsonc-parser",
  "quark-protocol",
+ "saphyr-parser",
+ "toml_parser",
 ]
 
 [[package]]
 name = "quark-term"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "parking_lot 0.13.0",
@@ -7048,7 +7132,7 @@ dependencies = [
 
 [[package]]
 name = "quark-theme"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "material-colors",
  "quark-protocol",
@@ -7056,7 +7140,7 @@ dependencies = [
 
 [[package]]
 name = "quark-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "console_error_panic_hook",
@@ -7083,7 +7167,7 @@ dependencies = [
 
 [[package]]
 name = "quark-ui-kit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -7102,7 +7186,7 @@ dependencies = [
 
 [[package]]
 name = "quark-xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8303,6 +8387,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -9906,6 +10000,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",

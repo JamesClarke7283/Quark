@@ -14,7 +14,10 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -288,13 +291,20 @@ struct Terminal {
     child: ProcessTree,
 }
 
-/// Remembers the end of what the adapter printed, to explain a crash.
-struct Tail(Arc<Mutex<String>>);
+/// Remembers the end of what the adapter printed, to explain a crash, and
+/// passes it on to the console — until Quark has told the adapter to go.
+/// What an adapter prints while it shuts down is about itself, not about
+/// the user's program: debugpy, for one, logs a traceback when the request
+/// to disconnect reaches it while it is closing the session on its own.
+struct Tail {
+    kept: Arc<Mutex<String>>,
+    leaving: Arc<AtomicBool>,
+}
 
 impl TextFilter for Tail {
     fn push(&mut self, text: &str) -> String {
         const KEEP: usize = 2000;
-        let mut tail = self.0.lock();
+        let mut tail = self.kept.lock();
         tail.push_str(text);
         if tail.len() > KEEP {
             let mut cut = tail.len() - KEEP;
@@ -303,7 +313,11 @@ impl TextFilter for Tail {
             }
             tail.drain(..cut);
         }
-        text.to_owned()
+        if self.leaving.load(Ordering::Relaxed) {
+            String::new()
+        } else {
+            text.to_owned()
+        }
     }
 
     fn finish(&mut self) -> String {
@@ -328,7 +342,13 @@ pub(crate) struct DapSession {
     terminal_pumps: Mutex<Vec<JoinHandle<()>>>,
     /// The task forwarding what the adapter prints on standard error.
     stderr_pump: Mutex<Option<JoinHandle<()>>>,
+    /// The task forwarding what an adapter that speaks the protocol
+    /// elsewhere prints on standard output.
+    stdout_pump: Mutex<Option<JoinHandle<()>>>,
     stderr_tail: Arc<Mutex<String>>,
+    /// Quark has told the adapter to disconnect: what it prints from now on
+    /// is kept for a crash report, and no longer shown.
+    leaving: Arc<AtomicBool>,
     /// The terminal the debuggee runs on, when Quark provides one.
     pty: Option<Pty>,
     pty_reader: Mutex<Option<JoinHandle<()>>>,
@@ -345,6 +365,13 @@ pub(crate) struct AdapterLink<R, W> {
     pub(crate) child: Option<ProcessTree>,
     /// The adapter's standard error.
     pub(crate) stderr: Option<ChildStderr>,
+    /// The adapter's standard input, when the protocol does not run over
+    /// it: Delve talks through a socket and hands its own input on to the
+    /// program it starts, so this is where the program is given input.
+    pub(crate) input: Option<ChildStdin>,
+    /// The adapter's standard output, likewise: whatever arrives there is
+    /// shown as the program's.
+    pub(crate) output: Option<ChildStdout>,
     /// The terminal the debuggee will run on, when Quark provides one.
     pub(crate) pty: Option<Pty>,
 }
@@ -369,18 +396,26 @@ impl DapSession {
             writer,
             child,
             stderr,
+            input,
+            output,
             pty,
         } = link;
         let (client, incoming) = DapClient::connect(reader, writer);
         let stderr_tail = Arc::new(Mutex::new(String::new()));
+        let leaving = Arc::new(AtomicBool::new(false));
         let stderr_pump = stderr.map(|stderr| {
             process::pump_output(
                 stderr,
                 core.clone(),
                 OutputCategory::Console,
-                Some(Box::new(Tail(stderr_tail.clone()))),
+                Some(Box::new(Tail {
+                    kept: stderr_tail.clone(),
+                    leaving: leaving.clone(),
+                })),
             )
         });
+        let stdout_pump = output
+            .map(|output| process::pump_output(output, core.clone(), OutputCategory::Stdout, None));
         let pty_reader = pty.as_ref().map(|pty| pty.spawn_reader(core.clone()));
         let session = Arc::new(DapSession {
             core,
@@ -407,10 +442,12 @@ impl DapSession {
             breakpoints: tokio::sync::Mutex::new(BreakpointSync::default()),
             adapter: tokio::sync::Mutex::new(child),
             terminals: tokio::sync::Mutex::new(Vec::new()),
-            terminal_input: tokio::sync::Mutex::new(None),
+            terminal_input: tokio::sync::Mutex::new(input),
             terminal_pumps: Mutex::new(Vec::new()),
             stderr_pump: Mutex::new(stderr_pump),
+            stdout_pump: Mutex::new(stdout_pump),
             stderr_tail,
+            leaving,
             pty,
             pty_reader: Mutex::new(pty_reader),
             events: Mutex::new(None),
@@ -568,6 +605,7 @@ impl DapSession {
 
         self.sync_all_breakpoints().await;
         self.set_panic_breakpoint().await;
+        self.set_entry_breakpoint().await;
         self.set_exception_breakpoints().await;
         if self.supports("supportsConfigurationDoneRequest") {
             // This request is what lets the program run: GDB and debugpy
@@ -721,6 +759,10 @@ impl DapSession {
     async fn stop_processes(&self, polite: bool) {
         let tunables = self.tunables();
         if polite && !self.client.is_closed() {
+            // From here on the adapter talks about its own end. An adapter
+            // that is gone already (it crashed) is not asked, and what it
+            // still has to say is shown.
+            self.leaving.store(true, Ordering::Relaxed);
             let _ = self
                 .client
                 .request(
@@ -750,9 +792,15 @@ impl DapSession {
                 process::stop_child(&mut terminal.child, tunables.exit_grace).await;
             }
         }
-        let stderr_pump = self.stderr_pump.lock().take();
-        if let Some(pump) = stderr_pump {
-            process::drain_pumps(vec![pump], Duration::from_millis(500)).await;
+        let pumps: Vec<JoinHandle<()>> = [
+            self.stderr_pump.lock().take(),
+            self.stdout_pump.lock().take(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !pumps.is_empty() {
+            process::drain_pumps(pumps, Duration::from_millis(500)).await;
         }
         // With the adapter gone nothing more will arrive; an in-memory
         // adapter in tests may never hang up, so the listener is stopped.
@@ -886,6 +934,20 @@ impl DapSession {
                 category = OutputCategory::Console;
             }
         }
+        if category == OutputCategory::Console && self.leaving.load(Ordering::Relaxed) {
+            // Told to disconnect, the adapter talks about its own end
+            // ("Detaching"), which is not news about the program.
+            return;
+        }
+        if self.config.kind == AdapterKind::Delve
+            && raw == Some("stdout")
+            && !self.progress.borrow().initialized
+        {
+            // Delve reports what it builds through the channel meant for
+            // the program's output; the program itself only runs once the
+            // session is configured.
+            category = OutputCategory::Console;
+        }
         if self.config.kind == AdapterKind::Gdb && raw == Some("console") && !text.ends_with('\n') {
             // GDB prints the message of a log point without ending the line.
             self.core.output(category, format!("{text}\n"));
@@ -941,9 +1003,13 @@ impl DapSession {
         } else if first
             && self.config.stop_on_entry
             && !hit_ours
-            && matches!(reason.as_str(), "entry" | "breakpoint" | "step")
+            && matches!(
+                reason.as_str(),
+                "entry" | "breakpoint" | "function breakpoint" | "step"
+            )
         {
-            // GDB stops in `main` with a temporary breakpoint of its own.
+            // GDB stops in `main` with a temporary breakpoint of its own,
+            // and for Delve Quark sets one (see `set_entry_breakpoint`).
             reason = "entry".to_owned();
             description = None;
         } else if reason == "signal" && self.config.kind == AdapterKind::Gdb {
@@ -1284,6 +1350,29 @@ impl DapSession {
                 .unwrap_or_default();
             self.run.lock().panic_breakpoints = ids;
         }
+    }
+
+    /// Stop a Go program where it starts, when that was asked for.
+    ///
+    /// Delve's own `stopOnEntry` stops in the start-up code of the runtime,
+    /// before a single line of Go has run and with no source to show. What
+    /// is meant is the first line of `main`, and `main.main` is called
+    /// exactly once, so a breakpoint on it does the job.
+    async fn set_entry_breakpoint(&self) {
+        if self.config.kind != AdapterKind::Delve
+            || !self.config.stop_on_entry
+            || !self.supports("supportsFunctionBreakpoints")
+        {
+            return;
+        }
+        let _ = self
+            .client
+            .request(
+                "setFunctionBreakpoints",
+                Some(json!({"breakpoints": [{"name": launch::GO_ENTRY_FUNCTION}]})),
+                self.tunables().request,
+            )
+            .await;
     }
 
     async fn set_exception_breakpoints(&self) {

@@ -301,8 +301,9 @@ impl Failure {
                 "{provider} refused the request because the account's quota or credit is used up.{detail}"
             ),
             FailureKind::ContextLength => format!(
-                "The conversation is too long for this model's context window. Start a new session \
-                 or pick a model with a larger context.{detail}"
+                "The conversation is too long for this model's context window, even with its \
+                 older parts left out. Start a new conversation or pick a model with a larger \
+                 context.{detail}"
             ),
             FailureKind::NoToolSupport => {
                 format!(

@@ -15,6 +15,20 @@ fn root_style() -> Option<(web_sys::Element, web_sys::CssStyleDeclaration)> {
     Some((root, style))
 }
 
+/// The interface's accent colour and the colour of what is written on it,
+/// as CSS values: for what is drawn outside the interface and should match
+/// it (the marks on a page in the browser pane). Empty when the theme has
+/// not been applied yet.
+pub fn accent_colors() -> (String, String) {
+    let read = |name: &str| {
+        root_style()
+            .and_then(|(_, style)| style.get_property_value(name).ok())
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default()
+    };
+    (read("--color-primary"), read("--color-on-primary"))
+}
+
 /// Recolour the interface for these settings.
 pub fn apply_theme(settings: &ThemeSettings, system_dark: bool) {
     let Some((root, style)) = root_style() else {

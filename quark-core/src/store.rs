@@ -346,6 +346,7 @@ mod tests {
                 scroll_top: 0.0,
                 preview: false,
                 pinned: true,
+                group: 1,
             }],
             active: Some(0),
             ..WorkspaceSession::default()

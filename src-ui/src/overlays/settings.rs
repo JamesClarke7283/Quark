@@ -8,7 +8,7 @@ use leptos::{ev, html, prelude::*};
 use quark_protocol::{
     ai::{AiMode, ApprovalPolicy},
     lang::ServerState,
-    settings::{AutoSave, ColorStyle, Contrast, Settings, ThemeMode},
+    settings::{AutoSave, ColorStyle, Contrast, GitSettings, Settings, ThemeMode, WordWrap},
 };
 use quark_theme::FLAVORS;
 use quark_ui_kit::{
@@ -381,6 +381,23 @@ fn Editor() -> impl IntoView {
         </Group>
         <Group title="Display">
             {toggle(app, "Line numbers", "", |settings| settings.editor.line_numbers, |settings, value| settings.editor.line_numbers = value)}
+            <Setting
+                title="Wrap long lines"
+                description="Continue a line that is wider than the editor on the next row. \u{201c}Prose\u{201d} does so in Markdown and plain text. Alt+Z switches it for the file you are in."
+            >
+                <Segmented
+                    value=Signal::derive(move || app.settings.with(|settings| settings.editor.word_wrap))
+                    options=vec![(WordWrap::Off, "Off", ""), (WordWrap::Prose, "Prose", ""), (WordWrap::On, "On", "")]
+                    on_change=move |mode| app.update_settings(|settings| settings.editor.word_wrap = mode)
+                />
+            </Setting>
+            {toggle(
+                app,
+                "Folding",
+                "Fold blocks of code away from the gutter, or with the keyboard.",
+                |settings| settings.editor.folding,
+                |settings, value| settings.editor.folding = value,
+            )}
             {toggle(
                 app,
                 "Minimap",
@@ -715,6 +732,23 @@ fn Languages() -> impl IntoView {
                 |settings, value| settings.lang.rust_clippy = value,
             )}
         </Group>
+        <Group title="Go">
+            {text(
+                app,
+                "Language server",
+                "auto uses gopls, also where go install puts it; off leaves Go to syntax highlighting; or give a command.",
+                "auto",
+                |settings| settings.lang.go_server.clone(),
+                |settings, value| settings.lang.go_server = value.trim().to_owned(),
+            )}
+            {toggle(
+                app,
+                "Check with staticcheck",
+                "Have gopls report staticcheck's findings beside those of go vet.",
+                |settings| settings.lang.go_staticcheck,
+                |settings, value| settings.lang.go_staticcheck = value,
+            )}
+        </Group>
         <Group title="Python">
             {text(
                 app,
@@ -772,6 +806,29 @@ fn Languages() -> impl IntoView {
 #[component]
 fn SourceControl() -> impl IntoView {
     let app = use_app();
+    // The line that credits the model: one line, and never none.
+    let line = RwSignal::new(
+        app.settings
+            .with_untracked(|settings| settings.git.co_author_line.clone()),
+    );
+    let keep_line = move || {
+        let typed = line.get_untracked();
+        let wanted = typed.lines().next().unwrap_or("").trim();
+        let wanted = if wanted.is_empty() {
+            GitSettings::CO_AUTHOR_LINE.to_owned()
+        } else {
+            wanted.to_owned()
+        };
+        if wanted != typed {
+            line.set(wanted.clone());
+        }
+        if app
+            .settings
+            .with_untracked(|settings| settings.git.co_author_line != wanted)
+        {
+            app.update_settings(|settings| settings.git.co_author_line = wanted);
+        }
+    };
     view! {
         <Group title="Source control">
             {toggle(
@@ -809,6 +866,33 @@ fn SourceControl() -> impl IntoView {
                 |settings| settings.git.sign_off,
                 |settings, value| settings.git.sign_off = value,
             )}
+        </Group>
+        <Group title="Commit messages by the assistant">
+            {toggle(
+                app,
+                "Credit the model",
+                "End the commit messages the assistant writes with a Co-Authored-By line that names the model: the ones it writes for you in the Source Control panel, and those of commits it makes itself in Agent mode.",
+                |settings| settings.git.co_author,
+                |settings, value| settings.git.co_author = value,
+            )}
+            <Show when=move || app.settings.with(|settings| settings.git.co_author)>
+                <Setting
+                    title="The line"
+                    description="{model} stands for the model's name. Hosting sites show a co-author only when an address follows the name, as in: Co-Authored-By: {model} <noreply@example.com>"
+                    stacked=true
+                >
+                    <span class="block" on:focusout=move |_| keep_line()>
+                        <TextField
+                            value=line
+                            label="The line that credits the model"
+                            placeholder=GitSettings::CO_AUTHOR_LINE
+                            mono=true
+                            class="w-full"
+                            on_enter=move |_: String| keep_line()
+                        />
+                    </span>
+                </Setting>
+            </Show>
         </Group>
     }
 }
@@ -853,6 +937,13 @@ fn Assistant() -> impl IntoView {
                     on_change=move |approval| app.update_settings(|settings| settings.ai.approval = approval)
                 />
             </Setting>
+            {toggle(
+                app,
+                "Take up interrupted work",
+                "When Quark was closed while the assistant was working, it goes on where it was cut off the next time the folder is opened. What it may do without asking stays as you set it.",
+                |settings| settings.ai.resume,
+                |settings, value| settings.ai.resume = value,
+            )}
             <Setting
                 title="Your instructions"
                 description="Added to every conversation: how you like answers, conventions to follow."

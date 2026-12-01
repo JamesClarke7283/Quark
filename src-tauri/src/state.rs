@@ -117,6 +117,7 @@ impl AppState {
             runtime,
         );
         ai.set_instructions(settings.ai.instructions.clone());
+        ai.set_co_author(settings.git.co_author_template());
         // The sink was created just above; nothing else can have set these.
         let _ = sink.lang.set(Arc::clone(&lang));
         let _ = sink.ai.set(Arc::clone(&ai));

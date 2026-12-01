@@ -3,7 +3,7 @@
 
 [package]
 name = "quark-syntax"
-description = "Incremental, dependency-light syntax highlighting for the Quark editor."
+description = "Incremental syntax highlighting for the Quark editor."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,3 +14,16 @@ publish = false
 
 [dependencies]
 quark-protocol = { workspace = true }
+
+# Parsers for the formats that are highlighted by what a parser makes of
+# them (see `src/parsed.rs`). All three are plain Rust without I/O, and
+# compile to WebAssembly.
+#
+# TOML: the lexer and event parser underneath the `toml` crate. It recovers
+# from errors, so a document that is being typed still parses.
+toml_parser = "1.1.6"
+# YAML: a parser of YAML 1.2 that reports what it reads as events, each
+# with its place in the text.
+saphyr-parser = "0.4.1"
+# JSON, with the comments and trailing commas of JSONC and JSON5.
+jsonc-parser = "0.34.0"

@@ -22,6 +22,7 @@ mod markdown;
 mod overlays;
 mod panels;
 mod shell;
+mod term_grid;
 mod terminal;
 mod workbench;
 mod workspace;

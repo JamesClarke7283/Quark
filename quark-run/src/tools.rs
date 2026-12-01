@@ -181,7 +181,8 @@ pub(crate) fn install_hint(program: &str) -> String {
         "pytest" => "Install pytest: python -m pip install pytest",
         "cargo-tauri" => "Install the Tauri CLI: cargo install tauri-cli",
         "poetry" => "Install Poetry: https://python-poetry.org/docs/#installation",
-        "make" | "just" | "docker" | "go" | "git" => {
+        "go" => "Install Go: https://go.dev/dl",
+        "make" | "just" | "docker" | "git" => {
             return format!("Install `{name}` with your system's package manager.");
         }
         _ => "Install it, or check that its directory is on your PATH.",
@@ -290,6 +291,7 @@ mod tests {
             ("pnpm", "pnpm.io"),
             ("yarn", "yarnpkg.com"),
             ("deno", "deno.com"),
+            ("go", "go.dev"),
             ("C:\\Tools\\Bun.EXE", "bun.sh"),
             ("make", "package manager"),
             ("frobnicate", "PATH"),

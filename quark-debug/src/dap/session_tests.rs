@@ -55,6 +55,15 @@ fn config(kind: AdapterKind) -> DapConfig {
 }
 
 fn start_with(config: DapConfig, store: Arc<BreakpointStore>) -> Harness {
+    start_linked(config, store, None)
+}
+
+/// Like [`start_with`], with something for the adapter's standard error.
+fn start_linked(
+    config: DapConfig,
+    store: Arc<BreakpointStore>,
+    stderr: Option<ChildStderr>,
+) -> Harness {
     let recorder = Recorder::new();
     let core = SessionCore::new(ID, "Test", config.kind.id(), recorder.clone(), None);
     core.started();
@@ -67,7 +76,9 @@ fn start_with(config: DapConfig, store: Arc<BreakpointStore>) -> Harness {
             reader,
             writer,
             child: None,
-            stderr: None,
+            stderr,
+            input: None,
+            output: None,
             pty: None,
         },
     );
@@ -1773,6 +1784,74 @@ async fn an_adapter_that_ignores_the_goodbye_does_not_hold_the_session_up() {
     assert_eq!(events[events.len() - 2], DebugEvent::Exited { code: None });
 }
 
+/// What an adapter prints on standard error is shown while the session
+/// runs, and no longer once Quark has told it to disconnect: from then on
+/// it talks about its own end. debugpy logs a traceback there when the
+/// request reaches it while it is closing the session on its own, which
+/// used to land in the console after the program's exit. It is still kept,
+/// in case the adapter's end has to be explained.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_leaving_adapter_prints_is_not_shown() {
+    use tokio::io::AsyncWriteExt;
+
+    // The adapter's standard error, played by a process of its own: it
+    // prints one line at once and another when it is sent a line.
+    let noise = AdapterCommand {
+        program: PathBuf::from("sh"),
+        args: vec![
+            "-c".into(),
+            "echo 'warming up' >&2; read line; echo 'Traceback: no more messages' >&2".into(),
+        ],
+        cwd: None,
+        env: Vec::new(),
+    };
+    let mut spawned = noise.spawn().unwrap();
+    let mut h = start_linked(
+        config(AdapterKind::Debugpy),
+        Arc::new(BreakpointStore::default()),
+        Some(spawned.stderr),
+    );
+    h.handshake(full_capabilities()).await;
+    h.recorder
+        .wait_for(ID, 0, "the adapter's first line", |e| {
+            matches!(e, DebugEvent::Output { category: OutputCategory::Console, text }
+                if text.contains("warming up"))
+        })
+        .await;
+
+    h.adapter.event("exited", json!({"exitCode": 0})).await;
+    h.adapter.event("terminated", Value::Null).await;
+    let disconnect = h.adapter.expect("disconnect").await;
+    // The adapter complains while it deals with the request.
+    spawned.stdin.write_all(b"\n").await.unwrap();
+    spawned.stdin.flush().await.unwrap();
+    for _ in 0..300 {
+        if h.session.stderr_tail().contains("Traceback") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        h.session.stderr_tail(),
+        "warming up\nTraceback: no more messages"
+    );
+    h.adapter.reply(&disconnect, Value::Null).await;
+
+    let recorder = h.recorder.clone();
+    let events = h.join().await;
+    assert_eq!(
+        recorder.output(ID, OutputCategory::Console),
+        "warming up\n",
+        "{events:#?}"
+    );
+    assert_eq!(
+        events[events.len() - 2],
+        DebugEvent::Exited { code: Some(0) },
+        "nothing comes between the program's exit and the end: {events:#?}"
+    );
+}
+
 /// An adapter process that never speaks the protocol and ignores polite
 /// requests to leave: the session must give up on it and leave no process.
 #[cfg(unix)]
@@ -1803,6 +1882,8 @@ async fn a_deaf_adapter_process_is_killed() {
             writer: spawned.stdin,
             child: Some(spawned.child),
             stderr: Some(spawned.stderr),
+            input: None,
+            output: None,
             pty: None,
         },
     );

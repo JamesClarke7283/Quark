@@ -171,7 +171,8 @@ pub async fn lang_semantic_tokens(state: App<'_>, path: String) -> Result<Vec<Se
 }
 
 /// The "Run" and "Test" markers of a file: rust-analyzer's runnables for
-/// Rust when it is running, otherwise what Quark's own scanners find.
+/// Rust when it is running, otherwise what Quark's own scanners find (which
+/// is how Go's programs, tests and benchmarks are found).
 #[tauri::command(rename_all = "snake_case")]
 pub async fn lang_runnables(state: App<'_>, path: String) -> Result<Vec<Runnable>> {
     let language = Language::from_path(&path);
@@ -184,6 +185,13 @@ pub async fn lang_runnables(state: App<'_>, path: String) -> Result<Vec<Runnable
             .lang
             .document_text(&path)
             .map(|text| quark_run::rust_runnable_sites(&text))
+            .unwrap_or_default()
+    } else if language == Language::Go {
+        let is_test_file = path.ends_with("_test.go");
+        state
+            .lang
+            .document_text(&path)
+            .map(|text| quark_run::go_runnable_sites(&text, is_test_file))
             .unwrap_or_default()
     } else {
         state.lang.runnable_sites(&path).await?

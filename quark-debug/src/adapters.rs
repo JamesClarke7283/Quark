@@ -25,6 +25,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// enough to drive (it first appeared in GDB 14).
 pub(crate) const MIN_GDB_MAJOR: u32 = 14;
 
+/// The oldest Delve that can be told to connect to its client
+/// (`--client-addr`), which is how Quark reaches it.
+pub(crate) const MIN_DELVE: (u32, u32, u32) = (1, 7, 3);
+
 /// A debugger back end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AdapterKind {
@@ -36,6 +40,8 @@ pub(crate) enum AdapterKind {
     CodeLldb,
     /// Microsoft's debugger for Python.
     Debugpy,
+    /// Delve, the debugger for Go.
+    Delve,
     /// Node.js through its V8 inspector.
     Node,
     /// Bun through its WebKit inspector.
@@ -44,11 +50,12 @@ pub(crate) enum AdapterKind {
 
 impl AdapterKind {
     /// Every adapter, in the order they are listed to the user.
-    pub(crate) const ALL: [AdapterKind; 6] = [
+    pub(crate) const ALL: [AdapterKind; 7] = [
         AdapterKind::Gdb,
         AdapterKind::LldbDap,
         AdapterKind::CodeLldb,
         AdapterKind::Debugpy,
+        AdapterKind::Delve,
         AdapterKind::Node,
         AdapterKind::Bun,
     ];
@@ -60,6 +67,7 @@ impl AdapterKind {
             AdapterKind::LldbDap => "lldb-dap",
             AdapterKind::CodeLldb => "codelldb",
             AdapterKind::Debugpy => "debugpy",
+            AdapterKind::Delve => "delve",
             AdapterKind::Node => "node",
             AdapterKind::Bun => "bun",
         }
@@ -78,6 +86,7 @@ impl AdapterKind {
             AdapterKind::LldbDap => "LLDB",
             AdapterKind::CodeLldb => "CodeLLDB",
             AdapterKind::Debugpy => "debugpy",
+            AdapterKind::Delve => "Delve",
             AdapterKind::Node => "Node.js",
             AdapterKind::Bun => "Bun",
         }
@@ -89,6 +98,7 @@ impl AdapterKind {
             AdapterKind::Gdb | AdapterKind::CodeLldb => "Rust, C, C++",
             AdapterKind::LldbDap => "Rust, C, C++, Swift",
             AdapterKind::Debugpy => "Python",
+            AdapterKind::Delve => "Go",
             AdapterKind::Node => "JavaScript, TypeScript",
             AdapterKind::Bun => "JavaScript, TypeScript, JSX",
         }
@@ -135,6 +145,9 @@ impl AdapterKind {
             AdapterKind::Debugpy => {
                 "Run `python -m pip install debugpy` in the project's Python environment."
             }
+            AdapterKind::Delve => {
+                "Install Delve with `go install github.com/go-delve/delve/cmd/dlv@latest`. It needs Go itself, from https://go.dev/dl."
+            }
             AdapterKind::Node => {
                 "Install Node.js from https://nodejs.org or with your package manager."
             }
@@ -148,6 +161,8 @@ impl AdapterKind {
 pub(crate) enum ProgramKind {
     /// A Python script.
     Python,
+    /// A Go source file, or the directory of a Go package.
+    Go,
     /// A script for a JavaScript runtime.
     Script {
         /// Needs type annotations removed before it runs.
@@ -159,7 +174,8 @@ pub(crate) enum ProgramKind {
     Native,
 }
 
-/// Classify `program` by its extension.
+/// Classify `program` by its extension. (A Go package is a directory, which
+/// has none: see [`is_go_package`].)
 pub(crate) fn program_kind(program: &str) -> ProgramKind {
     let extension = Path::new(program)
         .extension()
@@ -167,6 +183,7 @@ pub(crate) fn program_kind(program: &str) -> ProgramKind {
         .unwrap_or_default();
     match extension.as_str() {
         "py" | "pyw" => ProgramKind::Python,
+        "go" => ProgramKind::Go,
         "js" | "mjs" | "cjs" => ProgramKind::Script {
             typescript: false,
             jsx: false,
@@ -220,6 +237,7 @@ pub(crate) fn choose_adapter(
 ) -> AdapterKind {
     match program {
         ProgramKind::Python => AdapterKind::Debugpy,
+        ProgramKind::Go => AdapterKind::Delve,
         ProgramKind::Script { .. } => {
             if bun_project || (available(AdapterKind::Bun) && !available(AdapterKind::Node)) {
                 AdapterKind::Bun
@@ -264,6 +282,17 @@ pub(crate) fn is_bun_project(workspace_root: Option<&Path>, program: &Path) -> b
         dir = current.parent();
     }
     false
+}
+
+/// True when `dir` is a directory with Go sources in it: a package that
+/// Delve can build and debug.
+pub(crate) fn is_go_package(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().take(4096).any(|entry| {
+            let path = entry.path();
+            path.extension().is_some_and(|ext| ext == "go") && path.is_file()
+        })
+    })
 }
 
 /// True when `program` is most likely built from Rust: Cargo builds it, or a
@@ -433,6 +462,78 @@ pub(crate) fn find_python(python: Option<&Path>) -> Option<PathBuf> {
         Some(path) => quark_proc::find(path),
         None => quark_proc::find("python3").or_else(|| quark_proc::find("python")),
     }
+}
+
+/// Where `go install` puts programs, most specific first: `GOBIN`, the
+/// `bin` of every `GOPATH` entry, and `~/go/bin`, which is where they land
+/// when neither is set. None of these has to be on PATH.
+pub(crate) fn go_bin_dirs(
+    gobin: Option<&std::ffi::OsStr>,
+    gopath: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(gobin) = gobin.filter(|value| !value.is_empty()) {
+        dirs.push(PathBuf::from(gobin));
+    }
+    if let Some(gopath) = gopath.filter(|value| !value.is_empty()) {
+        dirs.extend(
+            std::env::split_paths(gopath)
+                .filter(|entry| !entry.as_os_str().is_empty())
+                .map(|entry| entry.join("bin")),
+        );
+    }
+    if let Some(home) = home {
+        dirs.push(home.join("go").join("bin"));
+    }
+    dirs
+}
+
+/// Locate Delve: on PATH, or where `go install` put it.
+pub(crate) fn find_dlv() -> Option<PathBuf> {
+    quark_proc::find("dlv").or_else(|| {
+        let name = if cfg!(windows) { "dlv.exe" } else { "dlv" };
+        go_bin_dirs(
+            std::env::var_os("GOBIN").as_deref(),
+            std::env::var_os("GOPATH").as_deref(),
+            dirs::home_dir().as_deref(),
+        )
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+    })
+}
+
+/// The version in what `dlv version` prints (`Version: 1.25.2`).
+pub(crate) fn parse_delve_version(text: &str) -> Option<(u32, u32, u32)> {
+    let version = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Version:"))?;
+    parse_runtime_version(version)
+}
+
+/// What to tell the user about a Delve of version `numbers` that is too old
+/// to be driven, or `None` when it will do.
+pub(crate) fn delve_too_old(dlv: &Path, numbers: (u32, u32, u32)) -> Option<String> {
+    if numbers >= MIN_DELVE {
+        return None;
+    }
+    let (major, minor, patch) = numbers;
+    let (need_major, need_minor, need_patch) = MIN_DELVE;
+    Some(format!(
+        "Delve {major}.{minor}.{patch} at {} is too old: Quark needs Delve \
+         {need_major}.{need_minor}.{need_patch} or newer. Update it with `go install \
+         github.com/go-delve/delve/cmd/dlv@latest`.",
+        dlv.display()
+    ))
+}
+
+/// Ask Delve for its version.
+pub(crate) fn delve_version(dlv: &Path) -> Option<(u32, u32, u32)> {
+    let mut command = quark_proc::command(dlv);
+    command.arg("version");
+    let output = run_capture(command, PROBE_TIMEOUT)?;
+    parse_delve_version(&output.stdout)
 }
 
 /// Locate Node.js.
@@ -722,6 +823,27 @@ pub(crate) fn locate(kind: AdapterKind, python: Option<&Path>) -> Result<Located
                 numbers: None,
             })
         }
+        AdapterKind::Delve => {
+            let program = find_dlv().ok_or_else(|| missing("Delve is not installed."))?;
+            // A `dlv` that cannot say what it is cannot be driven either
+            // (another program of that name, or a broken installation).
+            let numbers = delve_version(&program).ok_or_else(|| {
+                format!(
+                    "{} did not report a version, so it cannot be used. {}",
+                    program.display(),
+                    kind.install_hint()
+                )
+            })?;
+            if let Some(problem) = delve_too_old(&program, numbers) {
+                return Err(problem);
+            }
+            let (major, minor, patch) = numbers;
+            Ok(Located {
+                program,
+                version: Some(format!("Delve {major}.{minor}.{patch}")),
+                numbers: Some(numbers),
+            })
+        }
         AdapterKind::Node | AdapterKind::Bun => {
             let (program, what) = match kind {
                 AdapterKind::Bun => (find_bun(), "Bun is not installed."),
@@ -748,6 +870,7 @@ pub(crate) fn is_installed(kind: AdapterKind) -> bool {
         AdapterKind::LldbDap => find_lldb_dap().is_some(),
         AdapterKind::CodeLldb => find_codelldb().is_some(),
         AdapterKind::Debugpy => find_python(None).is_some(),
+        AdapterKind::Delve => find_dlv().is_some(),
         AdapterKind::Node => find_node().is_some(),
         AdapterKind::Bun => find_bun().is_some(),
     }
@@ -772,6 +895,79 @@ mod tests {
         assert!(AdapterKind::Gdb.is_native() && !AdapterKind::Gdb.is_inspector());
         assert!(AdapterKind::Bun.is_inspector() && !AdapterKind::Bun.is_native());
         assert!(!AdapterKind::Debugpy.is_native() && !AdapterKind::Debugpy.is_inspector());
+        assert!(!AdapterKind::Delve.is_native() && !AdapterKind::Delve.is_inspector());
+        assert_eq!(AdapterKind::from_id("Delve"), Some(AdapterKind::Delve));
+    }
+
+    #[test]
+    fn go_programs_use_delve() {
+        assert_eq!(program_kind("/w/shop/main.go"), ProgramKind::Go);
+        assert_eq!(program_kind("cart_test.GO"), ProgramKind::Go);
+        // Whatever else is installed: no other debugger reads Go's runtime.
+        assert_eq!(
+            choose_adapter(ProgramKind::Go, false, &|_| true),
+            AdapterKind::Delve
+        );
+        assert_eq!(
+            choose_adapter(ProgramKind::Go, true, &|_| false),
+            AdapterKind::Delve
+        );
+        // A package is a directory with Go sources in it.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_go_package(dir.path()));
+        std::fs::write(dir.path().join("notes.txt"), "").unwrap();
+        std::fs::create_dir(dir.path().join("sub.go")).unwrap();
+        assert!(!is_go_package(dir.path()));
+        std::fs::write(dir.path().join("main.go"), "package main\n").unwrap();
+        assert!(is_go_package(dir.path()));
+        assert!(!is_go_package(&dir.path().join("main.go")));
+        assert!(!is_go_package(&dir.path().join("missing")));
+    }
+
+    #[test]
+    fn delve_is_looked_for_where_go_installs_programs() {
+        use std::ffi::OsStr;
+        let home = Path::new("/home/ada");
+        assert_eq!(
+            go_bin_dirs(None, None, Some(home)),
+            [PathBuf::from("/home/ada/go/bin")]
+        );
+        let two = std::env::join_paths(["/work/go", "/opt/gopath"]).unwrap();
+        assert_eq!(
+            go_bin_dirs(Some(OsStr::new("/tools/bin")), Some(&two), Some(home)),
+            [
+                PathBuf::from("/tools/bin"),
+                PathBuf::from("/work/go/bin"),
+                PathBuf::from("/opt/gopath/bin"),
+                PathBuf::from("/home/ada/go/bin"),
+            ]
+        );
+        // Set but empty counts as not set.
+        assert_eq!(
+            go_bin_dirs(Some(OsStr::new("")), Some(OsStr::new("")), None),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_delve_version("Delve Debugger\nVersion: 1.25.2\nBuild: $Id: af3d0f3 $\n"),
+            Some((1, 25, 2))
+        );
+        assert_eq!(parse_delve_version("Version: 1.9\n"), Some((1, 9, 0)));
+        assert_eq!(parse_delve_version("dlv: command not found"), None);
+        assert_eq!(parse_delve_version(""), None);
+        // A Delve from before it could connect to its client is named as
+        // what stands in the way, with the way out.
+        let dlv = Path::new("/usr/bin/dlv");
+        assert_eq!(delve_too_old(dlv, (1, 7, 3)), None);
+        assert_eq!(delve_too_old(dlv, (1, 27, 2)), None);
+        let told = delve_too_old(dlv, (1, 7, 2)).unwrap();
+        assert!(
+            told.starts_with("Delve 1.7.2 at /usr/bin/dlv is too old"),
+            "{told}"
+        );
+        assert!(
+            told.contains("1.7.3 or newer") && told.contains("go install"),
+            "{told}"
+        );
     }
 
     #[test]

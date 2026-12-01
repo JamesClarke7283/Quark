@@ -101,6 +101,7 @@ fn plain_gdb_takes_over_when_the_rust_wrapper_is_broken() {
                         vec!["build".into(), "--message-format=json".into()],
                     )),
                     cargo_artifact: true,
+                    tests: false,
                 },
                 Some(root.clone()),
                 None,

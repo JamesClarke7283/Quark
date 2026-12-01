@@ -148,6 +148,163 @@ pub fn guide_levels(
     levels
 }
 
+/// The indentation of line `index` in cells: `None` past the end of the
+/// document, `Some(None)` for a line without text.
+fn indent_cells(
+    line: &dyn Fn(usize) -> Option<String>,
+    index: usize,
+    tab_size: u32,
+) -> Option<Option<u32>> {
+    let text = line(index)?;
+    let lead = indentation_of(&text);
+    Some((lead.len() < text.len()).then(|| visual_width(lead, tab_size.max(1))))
+}
+
+/// Whether the line `at` heads a block that can be folded away: the next
+/// line with text is indented deeper than it is.
+///
+/// `line` gives the text of a line, `None` past the end of the document.
+pub fn heads_block(line: &dyn Fn(usize) -> Option<String>, at: usize, tab_size: u32) -> bool {
+    /// How many blank lines may stand between a line and its block.
+    const REACH: usize = 100;
+    let Some(Some(own)) = indent_cells(line, at, tab_size) else {
+        return false;
+    };
+    (at + 1..at + 1 + REACH)
+        .map_while(|index| indent_cells(line, index, tab_size))
+        .find_map(|cells| cells)
+        .is_some_and(|next| next > own)
+}
+
+/// The last line of the block that the line `at` heads: the lines below it
+/// that are indented deeper, up to the last of them that has text. A line
+/// that closes the block at the header's own depth (`}`) is not part of it,
+/// and neither are the blank lines after it. `None` when `at` heads no
+/// block.
+pub fn block_end(
+    line: &dyn Fn(usize) -> Option<String>,
+    at: usize,
+    tab_size: u32,
+) -> Option<usize> {
+    let own = indent_cells(line, at, tab_size)??;
+    let mut end = None;
+    for index in at + 1.. {
+        match indent_cells(line, index, tab_size) {
+            Some(Some(cells)) if cells > own => end = Some(index),
+            // A blank line belongs to the block when deeper text follows.
+            Some(None) => {}
+            _ => break,
+        }
+    }
+    end
+}
+
+/// The line that heads the innermost block `at` is in: the nearest line
+/// above it with text that is indented less. `None` at the top level.
+pub fn block_start(
+    line: &dyn Fn(usize) -> Option<String>,
+    at: usize,
+    tab_size: u32,
+) -> Option<usize> {
+    // A blank line is as deep as the text around it: the shallower of the
+    // nearest lines with text above and below.
+    let own = match indent_cells(line, at, tab_size)? {
+        Some(cells) => cells,
+        None => {
+            let above = (0..at)
+                .rev()
+                .find_map(|index| indent_cells(line, index, tab_size)?);
+            let below = (at + 1..)
+                .map_while(|index| indent_cells(line, index, tab_size))
+                .find_map(|cells| cells);
+            match (above, below) {
+                (Some(above), Some(below)) => above.max(below),
+                (Some(only), None) | (None, Some(only)) => only,
+                (None, None) => return None,
+            }
+        }
+    };
+    (0..at).rev().find(|index| {
+        indent_cells(line, *index, tab_size)
+            .is_some_and(|cells| cells.is_some_and(|cells| cells < own))
+    })
+}
+
+/// One grapheme cluster of a line, as the cell grid sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cluster {
+    /// The `char`s it consists of.
+    pub chars: u32,
+    /// The cells it takes.
+    pub cells: u32,
+    /// Whether it is white space, after which a line may be broken.
+    pub space: bool,
+}
+
+/// The grapheme clusters of `line` with the cells each of them takes.
+pub fn clusters(line: &str, tab_size: u32) -> impl Iterator<Item = Cluster> + '_ {
+    let tab_size = tab_size.max(1);
+    let mut visual = 0u32;
+    line.graphemes(true).map(move |cluster| {
+        let cells = cluster_width(cluster, visual, tab_size);
+        visual = visual.saturating_add(cells);
+        Cluster {
+            chars: cluster.chars().count() as u32,
+            cells,
+            space: cluster.chars().all(char::is_whitespace),
+        }
+    })
+}
+
+/// Where a line that is wider than `width` cells is broken into rows: the
+/// cell, counted from the start of the line, at which each row after the
+/// first begins. Empty when the line fits.
+///
+/// `units` are the things on the line from left to right, each with the
+/// cells it takes and whether a row may end after it (white space). A row
+/// is broken after the last white space that fits; a word longer than a row
+/// is broken where the row ends. One space may hang over the edge, so that a
+/// row never starts with the space that separated two words. Rows after the
+/// first are `indent` cells narrower (they are drawn indented).
+pub fn wrap_rows(
+    units: impl IntoIterator<Item = (u32, bool)>,
+    width: u32,
+    indent: u32,
+) -> Vec<u32> {
+    let width = width.max(1);
+    // An indented row keeps at least half the width, however deep the line.
+    let indent = indent.min(width / 2);
+    let mut breaks = Vec::new();
+    let mut row_start = 0u32;
+    let mut room = width;
+    // The cell after the last white space of the row, where it may end.
+    let mut after_space: Option<u32> = None;
+    let mut cell = 0u32;
+    let mut previous_was_space = false;
+    for (cells, space) in units {
+        let hangs = space && !previous_was_space && cells == 1;
+        if cell + cells > row_start + room && cell > row_start && !hangs {
+            let at = after_space.filter(|at| *at > row_start).unwrap_or(cell);
+            breaks.push(at);
+            row_start = at;
+            room = width - indent;
+            after_space = None;
+            // What was carried over from the old row may itself be too long
+            // for the new one: then it is cut where the row ends.
+            while cell + cells > row_start + room && cell > row_start {
+                breaks.push(cell);
+                row_start = cell;
+            }
+        }
+        cell = cell.saturating_add(cells);
+        if space {
+            after_space = Some(cell);
+        }
+        previous_was_space = space;
+    }
+    breaks
+}
+
 /// The leading whitespace (spaces and tabs) of `line`.
 pub fn indentation_of(line: &str) -> &str {
     let end = line
@@ -362,6 +519,155 @@ mod tests {
             false,
         );
         assert_eq!(got, [1, 0, 0, 0]);
+    }
+
+    fn text_of<'a>(lines: &'a [&'a str]) -> impl Fn(usize) -> Option<String> + 'a {
+        move |index| lines.get(index).map(|line| (*line).to_owned())
+    }
+
+    #[test]
+    fn a_block_is_the_deeper_lines_below_its_header() {
+        let code = [
+            "fn a() {",   // 0
+            "    if x {", // 1
+            "        y;", // 2
+            "",           // 3
+            "        z;", // 4
+            "    }",      // 5
+            "",           // 6
+            "}",          // 7
+            "",           // 8
+            "fn b() {}",  // 9
+        ];
+        let line = text_of(&code);
+        assert!(heads_block(&line, 0, 4));
+        assert!(heads_block(&line, 1, 4));
+        assert!(!heads_block(&line, 2, 4));
+        assert!(!heads_block(&line, 3, 4), "a blank line heads nothing");
+        assert!(!heads_block(&line, 5, 4));
+        assert!(!heads_block(&line, 7, 4));
+        assert!(!heads_block(&line, 9, 4));
+        assert!(!heads_block(&line, 99, 4));
+        // The closing bracket and the blank lines after the block stay.
+        assert_eq!(block_end(&line, 0, 4), Some(5));
+        assert_eq!(block_end(&line, 1, 4), Some(4));
+        assert_eq!(block_end(&line, 2, 4), None);
+        assert_eq!(block_end(&line, 9, 4), None);
+        // Where a line is, by the line that heads its block.
+        assert_eq!(block_start(&line, 2, 4), Some(1));
+        assert_eq!(block_start(&line, 3, 4), Some(1));
+        assert_eq!(block_start(&line, 5, 4), Some(0));
+        assert_eq!(block_start(&line, 1, 4), Some(0));
+        assert_eq!(block_start(&line, 0, 4), None);
+        assert_eq!(block_start(&line, 7, 4), None);
+    }
+
+    #[test]
+    fn a_block_delimited_by_indentation_alone_ends_with_its_last_line() {
+        let code = [
+            "def a():", "    b", "", "    c", "", "", "d", "\te:", "\t\tf",
+        ];
+        let line = text_of(&code);
+        assert_eq!(block_end(&line, 0, 4), Some(3));
+        assert!(heads_block(&line, 7, 4));
+        assert_eq!(block_end(&line, 7, 4), Some(8));
+        // The last block runs to the end of the document.
+        let open = ["a:", "  b", "  c"];
+        assert_eq!(block_end(&text_of(&open), 0, 2), Some(2));
+    }
+
+    fn rows(text: &str, width: u32, indent: u32) -> Vec<String> {
+        let units: Vec<Cluster> = clusters(text, 4).collect();
+        let breaks = wrap_rows(
+            units.iter().map(|unit| (unit.cells, unit.space)),
+            width,
+            indent,
+        );
+        let mut out = Vec::new();
+        let mut cell = 0u32;
+        let mut row = String::new();
+        let mut next = 0usize;
+        let mut chars = text.chars();
+        for unit in &units {
+            if breaks.get(next) == Some(&cell) {
+                out.push(std::mem::take(&mut row));
+                next += 1;
+            }
+            row.extend(chars.by_ref().take(unit.chars as usize));
+            cell += unit.cells;
+        }
+        out.push(row);
+        assert_eq!(
+            next,
+            breaks.len(),
+            "every break is at the start of a cluster"
+        );
+        out
+    }
+
+    #[test]
+    fn a_line_is_broken_after_the_last_word_that_fits() {
+        assert_eq!(rows("short", 10, 0), ["short"]);
+        assert_eq!(rows("", 10, 0), [""]);
+        assert_eq!(rows("exactly 10", 10, 0), ["exactly 10"]);
+        assert_eq!(
+            rows("the quick brown fox jumps", 10, 0),
+            ["the quick ", "brown fox ", "jumps"]
+        );
+        // The space between two words hangs over the edge rather than start
+        // the next row.
+        assert_eq!(rows("aaaaaaaaaa bb", 10, 0), ["aaaaaaaaaa ", "bb"]);
+        // More than one space is broken like anything else.
+        assert_eq!(rows("aaaaaaaaaa  bb", 10, 0), ["aaaaaaaaaa ", " bb"]);
+    }
+
+    #[test]
+    fn a_word_longer_than_a_row_is_cut_where_the_row_ends() {
+        assert_eq!(
+            rows("abcdefghijklmnopqrstuvwxy", 10, 0),
+            ["abcdefghij", "klmnopqrst", "uvwxy"]
+        );
+        assert_eq!(
+            rows("see abcdefghijklmnopqrstuvwxy now", 10, 0),
+            ["see ", "abcdefghij", "klmnopqrst", "uvwxy now"]
+        );
+        // Wide characters are never split, and never overhang.
+        assert_eq!(
+            rows("日本語日本語日本語", 5, 0),
+            ["日本", "語日", "本語", "日本", "語"]
+        );
+    }
+
+    #[test]
+    fn rows_after_the_first_are_narrower_by_their_indentation() {
+        assert_eq!(
+            rows("    let value = compute(first, second);", 20, 4),
+            ["    let value = ", "compute(first, ", "second);"]
+        );
+        // However deep the line is, half the width stays for text.
+        assert_eq!(
+            rows("abcdefghijklmnopqrstuvwxyz", 10, 9),
+            ["abcdefghij", "klmno", "pqrst", "uvwxy", "z"]
+        );
+        // A width of nothing is treated as one cell.
+        assert_eq!(rows("abc", 0, 0), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn clusters_know_their_cells() {
+        let got: Vec<(u32, u32, bool)> = clusters("a\t日e\u{301} ", 4)
+            .map(|cluster| (cluster.chars, cluster.cells, cluster.space))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, 1, false),
+                (1, 3, true),
+                (1, 2, false),
+                (2, 1, false),
+                (1, 1, true)
+            ]
+        );
     }
 
     #[test]

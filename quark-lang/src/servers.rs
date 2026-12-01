@@ -4,10 +4,10 @@
 //! Which language server serves which language, where to find it and how
 //! to configure it.
 //!
-//! Quark has three *slots* for external servers: rust-analyzer, one Python
-//! server and one JavaScript/TypeScript server. A slot keeps its identifier
-//! whatever program ends up filling it, so the interface can track it
-//! across settings changes.
+//! Quark has four *slots* for external servers: rust-analyzer, one Python
+//! server, one JavaScript/TypeScript server and gopls for Go. A slot keeps
+//! its identifier whatever program ends up filling it, so the interface can
+//! track it across settings changes.
 
 use std::{
     path::{Path, PathBuf},
@@ -25,10 +25,15 @@ pub(crate) enum Slot {
     Rust,
     Python,
     TypeScript,
+    Go,
 }
 
 impl Slot {
-    pub(crate) const ALL: [Slot; 3] = [Slot::Rust, Slot::Python, Slot::TypeScript];
+    /// How many slots there are.
+    pub(crate) const COUNT: usize = 4;
+
+    pub(crate) const ALL: [Slot; Slot::COUNT] =
+        [Slot::Rust, Slot::Python, Slot::TypeScript, Slot::Go];
 
     /// The slot's stable identifier: the `id` of its status row and the
     /// `producer` of its diagnostics.
@@ -37,6 +42,7 @@ impl Slot {
             Slot::Rust => "rust-analyzer",
             Slot::Python => "python-lsp",
             Slot::TypeScript => "typescript-lsp",
+            Slot::Go => "gopls",
         }
     }
 
@@ -49,6 +55,7 @@ impl Slot {
             Slot::Rust => 0,
             Slot::Python => 1,
             Slot::TypeScript => 2,
+            Slot::Go => 3,
         }
     }
 
@@ -63,6 +70,7 @@ impl Slot {
                 Language::Jsx,
                 Language::Tsx,
             ],
+            Slot::Go => &[Language::Go],
         }
     }
 
@@ -79,6 +87,7 @@ impl Slot {
             Slot::Rust => "rust-analyzer",
             Slot::Python => "Python language server",
             Slot::TypeScript => "TypeScript language server",
+            Slot::Go => "gopls",
         }
     }
 }
@@ -94,6 +103,7 @@ pub(crate) enum ServerKind {
     TypeScriptLanguageServer,
     Vtsls,
     Tsgo,
+    Gopls,
     /// A command from the settings that Quark does not recognise.
     Other,
 }
@@ -114,6 +124,7 @@ impl ServerKind {
             "typescript-language-server" => ServerKind::TypeScriptLanguageServer,
             "vtsls" => ServerKind::Vtsls,
             "tsgo" => ServerKind::Tsgo,
+            "gopls" => ServerKind::Gopls,
             _ => ServerKind::Other,
         }
     }
@@ -127,7 +138,11 @@ impl ServerKind {
             | ServerKind::TypeScriptLanguageServer
             | ServerKind::Vtsls => &["--stdio"],
             ServerKind::Tsgo => &["--lsp", "--stdio"],
-            ServerKind::RustAnalyzer | ServerKind::Pylsp | ServerKind::Other => &[],
+            // gopls serves on its standard streams when given nothing.
+            ServerKind::RustAnalyzer
+            | ServerKind::Pylsp
+            | ServerKind::Gopls
+            | ServerKind::Other => &[],
         }
     }
 
@@ -141,6 +156,7 @@ impl ServerKind {
             ServerKind::TypeScriptLanguageServer => "typescript-language-server".into(),
             ServerKind::Vtsls => "vtsls".into(),
             ServerKind::Tsgo => "tsgo".into(),
+            ServerKind::Gopls => "gopls".into(),
             ServerKind::Other => program
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
@@ -199,11 +215,12 @@ pub(crate) fn discover(
     platform: &dyn Platform,
     root: Option<&Path>,
     settings: &LangSettings,
-) -> [Resolution; 3] {
+) -> [Resolution; Slot::COUNT] {
     [
         discover_rust(platform, root, settings),
         discover_python(platform, root, settings),
         discover_typescript(platform, root, settings),
+        discover_go(platform, root, settings),
     ]
 }
 
@@ -330,6 +347,105 @@ fn discover_typescript(
         hint,
         &typescript_settings,
     )
+}
+
+/// Where `go install` puts programs, in the order Go itself looks: `GOBIN`,
+/// the `bin` of every entry of `GOPATH`, and `go/bin` in the home directory,
+/// which is where they are when neither is set. A program started from a
+/// desktop often has none of these on its `PATH`.
+fn go_bin_dirs(env: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut add = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(bin) = env("GOBIN") {
+        add(PathBuf::from(bin));
+    }
+    if let Some(paths) = env("GOPATH") {
+        for path in std::env::split_paths(&paths) {
+            add(path.join("bin"));
+        }
+    }
+    if let Some(home) = home {
+        add(home.join("go").join("bin"));
+    }
+    dirs
+}
+
+fn discover_go(
+    platform: &dyn Platform,
+    root: Option<&Path>,
+    settings: &LangSettings,
+) -> Resolution {
+    let env = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    };
+    let extra = go_bin_dirs(&env, std::env::home_dir().as_deref());
+    let candidates = [("gopls", ServerKind::Gopls)];
+    // gopls is of no use without the toolchain it drives.
+    let hint = if platform.find("go", &[]).is_some() {
+        "gopls is not installed. Install it with `go install golang.org/x/tools/gopls@latest`."
+    } else {
+        "Go is not installed. Install it from https://go.dev/dl, then gopls with \
+         `go install golang.org/x/tools/gopls@latest`."
+    };
+    let staticcheck = settings.go_staticcheck;
+    resolve_slot(
+        platform,
+        Slot::Go,
+        &settings.go_server,
+        root,
+        &extra,
+        &candidates,
+        hint,
+        &|kind| go_settings(kind, staticcheck),
+    )
+}
+
+/// gopls's configuration, which it takes both as initialization options and
+/// as the `gopls` settings section. Its analysers are Go's linter here: the
+/// ones `go vet` runs are on by default, and `staticcheck` adds those of
+/// staticcheck.io.
+fn go_settings(kind: ServerKind, staticcheck: bool) -> KindSettings {
+    if kind != ServerKind::Gopls {
+        return KindSettings {
+            initialization_options: Value::Null,
+            settings: json!({}),
+            push_settings: false,
+        };
+    }
+    let config = json!({
+        "staticcheck": staticcheck,
+        "analyses": {
+            "unusedparams": true,
+            "unusedwrite": true,
+            "nilness": true,
+            "useany": true,
+            "shadow": false,
+        },
+        "hints": {
+            "parameterNames": true,
+            "assignVariableTypes": true,
+            "rangeVariableTypes": true,
+            "constantValues": true,
+            "compositeLiteralFields": false,
+            "compositeLiteralTypes": false,
+            "functionTypeParameters": false,
+        },
+        "semanticTokens": true,
+        "usePlaceholders": false,
+        "completeUnimported": true,
+        "directoryFilters": ["-**/node_modules", "-**/target", "-**/.git"],
+    });
+    KindSettings {
+        initialization_options: config.clone(),
+        settings: json!({ "gopls": config }),
+        push_settings: false,
+    }
 }
 
 /// The parts of a spec that depend on which server it is.
@@ -649,11 +765,109 @@ mod tests {
         ] {
             assert_eq!(Slot::for_language(language), Some(Slot::TypeScript));
         }
+        assert_eq!(Slot::for_language(Language::Go), Some(Slot::Go));
+        assert_eq!(Slot::from_id("gopls"), Some(Slot::Go));
         assert_eq!(Slot::for_language(Language::Json), None);
         assert_eq!(Slot::for_language(Language::Markdown), None);
+        assert_eq!(Slot::ALL.len(), Slot::COUNT);
         for (index, slot) in Slot::ALL.into_iter().enumerate() {
             assert_eq!(slot.index(), index);
         }
+    }
+
+    #[test]
+    fn gopls_is_found_and_told_how_to_lint() {
+        let mut settings = LangSettings::default();
+        let machine = Machine {
+            programs: vec![("go", "/usr/bin/go"), ("gopls", "/usr/bin/gopls")],
+            ..Machine::default()
+        };
+        let found = discover(&machine, None, &settings);
+        let gopls = spec(&found[Slot::Go.index()]);
+        assert_eq!(
+            (gopls.kind, gopls.name.as_str()),
+            (ServerKind::Gopls, "gopls")
+        );
+        assert_eq!(gopls.slot, Slot::Go);
+        assert!(
+            gopls.args.is_empty(),
+            "it serves on its standard streams by itself"
+        );
+        // What `go vet` checks is on in gopls by default; staticcheck's
+        // analyses come on top unless the user says otherwise.
+        assert_eq!(gopls.settings["gopls"]["staticcheck"], true);
+        assert_eq!(gopls.settings["gopls"]["semanticTokens"], true);
+        assert_eq!(gopls.initialization_options, gopls.settings["gopls"]);
+        assert_eq!(
+            configuration(&gopls.settings, Some("gopls.hints.parameterNames")),
+            Value::Bool(true)
+        );
+        settings.go_staticcheck = false;
+        let found = discover(&machine, None, &settings);
+        let quiet = spec(&found[Slot::Go.index()]);
+        assert_eq!(quiet.settings["gopls"]["staticcheck"], false);
+        assert!(
+            gopls.same_process(quiet),
+            "a setting is no reason to start it again"
+        );
+
+        // Off is off, and a command of the user's own is taken at its word.
+        settings.go_server = "off".into();
+        assert!(matches!(
+            discover(&machine, None, &settings)[Slot::Go.index()],
+            Resolution::Off { .. }
+        ));
+        settings.go_server = "gopls -rpc.trace serve".into();
+        let found = discover(&machine, None, &settings);
+        assert_eq!(spec(&found[Slot::Go.index()]).args, ["-rpc.trace", "serve"]);
+    }
+
+    #[test]
+    fn a_missing_gopls_says_what_to_install() {
+        let settings = LangSettings::default();
+        // With Go there, only gopls is wanting…
+        let machine = Machine {
+            programs: vec![("go", "/usr/bin/go")],
+            ..Machine::default()
+        };
+        let found = discover(&machine, None, &settings);
+        let told = hint(&found[Slot::Go.index()]);
+        assert!(told.starts_with("gopls is not installed."), "{told}");
+        assert!(told.contains("go install golang.org/x/tools/gopls@latest"));
+        // …without it, Go comes first.
+        let found = discover(&Machine::default(), None, &settings);
+        let told = hint(&found[Slot::Go.index()]);
+        assert!(told.starts_with("Go is not installed."), "{told}");
+        assert!(told.contains("https://go.dev/dl"));
+    }
+
+    #[test]
+    fn go_programs_are_looked_for_where_go_installs_them() {
+        let env = |name: &str| match name {
+            "GOBIN" => Some("/opt/gobin".to_owned()),
+            "GOPATH" => Some(
+                std::env::join_paths(["/work/go", "/other/go"])
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            _ => None,
+        };
+        assert_eq!(
+            go_bin_dirs(&env, Some(Path::new("/home/ada"))),
+            [
+                PathBuf::from("/opt/gobin"),
+                PathBuf::from("/work/go/bin"),
+                PathBuf::from("/other/go/bin"),
+                PathBuf::from("/home/ada/go/bin"),
+            ]
+        );
+        // With nothing set, it is the directory Go uses by default.
+        assert_eq!(
+            go_bin_dirs(&|_| None, Some(Path::new("/home/ada"))),
+            [PathBuf::from("/home/ada/go/bin")]
+        );
+        assert!(go_bin_dirs(&|_| None, None).is_empty());
     }
 
     #[test]

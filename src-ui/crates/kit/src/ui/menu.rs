@@ -33,6 +33,9 @@ pub enum MenuItem {
     Separator,
     /// A quiet heading for the items below it.
     Label(String),
+    /// A heading with the mark of an agent beside it: the text, and the id
+    /// of the agent's preset.
+    Marked(String, String),
 }
 
 impl MenuItem {
@@ -72,6 +75,11 @@ impl MenuItem {
 
     pub fn label(text: impl Into<String>) -> Self {
         MenuItem::Label(text.into())
+    }
+
+    /// A heading that carries the mark of the agent whose preset is `agent`.
+    pub fn marked(text: impl Into<String>, agent: impl Into<String>) -> Self {
+        MenuItem::Marked(text.into(), agent.into())
     }
 
     pub fn icon(mut self, name: &'static str) -> Self {
@@ -331,6 +339,13 @@ fn OpenMenu(menu: MenuState) -> impl IntoView {
         .map(|(index, item)| match item.clone() {
             MenuItem::Separator => view! { <div class="menu-sep" role="separator"></div> }.into_any(),
             MenuItem::Label(text) => view! { <div class="menu-label">{text}</div> }.into_any(),
+            MenuItem::Marked(text, agent) => view! {
+                <div class="menu-label flex items-center gap-1.5">
+                    <super::brand::BrandMark agent=agent size=0.875 />
+                    {text}
+                </div>
+            }
+            .into_any(),
             MenuItem::Action { label, icon, keys, checked, disabled, danger, .. } => {
                 let leading = match checked {
                     Some(true) => "check",

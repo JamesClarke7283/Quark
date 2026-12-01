@@ -193,8 +193,8 @@ pub struct DebugDef {
     pub cwd: Option<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// `gdb`, `lldb-dap`, `codelldb`, `debugpy`, `node` or `bun`. Detected
-    /// from the program when omitted.
+    /// `gdb`, `lldb-dap`, `codelldb`, `debugpy`, `delve`, `node` or `bun`.
+    /// Detected from the program when omitted.
     #[serde(default)]
     pub adapter: Option<String>,
     /// A command to run before the debugger starts, e.g. `cargo build`.
@@ -202,6 +202,9 @@ pub struct DebugDef {
     pub pre_command: Option<String>,
     #[serde(default)]
     pub stop_on_entry: bool,
+    /// For Go: debug the tests of the package that `program` names.
+    #[serde(default)]
+    pub tests: bool,
 }
 
 #[cfg(test)]

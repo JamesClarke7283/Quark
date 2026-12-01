@@ -10,7 +10,9 @@ use std::{
 };
 
 use quark_ai::{BrowserAction, ToolHost};
-use quark_protocol::{Error, Result, Severity, events, fs::FsChanged, settings::PanelId};
+use quark_protocol::{
+    Error, Result, Severity, events, fs::FsChanged, git::PendingChanges, settings::PanelId,
+};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -215,5 +217,14 @@ impl ToolHost for Host {
             .opener()
             .open_url(url, None::<&str>)
             .map_err(|error| Error::other(format!("Could not open the web browser: {error}")))
+    }
+
+    async fn pending_changes(&self, limit: usize) -> Result<PendingChanges> {
+        let root = self.state()?.root()?;
+        // Reading a repository's status and diffs is work for a thread
+        // that may block.
+        tokio::task::spawn_blocking(move || quark_git::pending_changes(&root, limit))
+            .await
+            .map_err(|error| Error::other(format!("Could not read the changes: {error}")))?
     }
 }

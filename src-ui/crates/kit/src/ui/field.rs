@@ -4,6 +4,9 @@
 //! Text fields.
 
 use leptos::{html, prelude::*};
+use wasm_bindgen::{JsCast, closure::Closure};
+
+use crate::util::next_frame;
 
 /// A one-line text field bound to a signal.
 #[component]
@@ -78,7 +81,26 @@ pub fn TextField(
     }
 }
 
-/// A multi-line text field that grows with its content up to `max_rows`.
+/// Give a text area the height its text takes: no less than the `rows` it
+/// has for the lines as written, no more than `max_rows`.
+fn fit_height(area: &web_sys::HtmlTextAreaElement, rows: u32, max_rows: u32) {
+    // Spelt out: Leptos has a `style` of its own for elements.
+    let style = web_sys::HtmlElement::style(area);
+    // Back to the height of its rows, which says how tall one row is.
+    _ = style.remove_property("height");
+    let (natural, wanted) = (area.client_height(), area.scroll_height());
+    if rows == 0 || natural <= 0 || wanted <= natural {
+        // Not laid out (its panel is hidden), or nothing has wrapped.
+        return;
+    }
+    let row = f64::from(natural) / f64::from(rows);
+    let most = (row * f64::from(max_rows.max(rows))).round();
+    let height = f64::from(wanted).min(most);
+    _ = style.set_property("height", &format!("{height}px"));
+}
+
+/// A multi-line text field that grows with its content up to `max_rows`:
+/// with the lines written, and with the rows that long lines wrap into.
 #[component]
 pub fn TextArea(
     value: RwSignal<String>,
@@ -93,10 +115,63 @@ pub fn TextArea(
     #[prop(optional, into)]
     on_keydown: Option<Callback<web_sys::KeyboardEvent>>,
     #[prop(optional)] node_ref: NodeRef<html::Textarea>,
+    /// Trailing content inside the field, beside the text: a button that
+    /// acts on what is written.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let rows = Memo::new(move |_| {
         let lines = value.with(|text| text.split('\n').count() as u32);
         lines.clamp(min_rows.max(1), max_rows.max(1))
+    });
+    // The rows above count the lines as written. How many rows those take
+    // once long lines have wrapped only the layout knows, so the height is
+    // taken from it: after every change of the text, and whenever the
+    // field gets wider or narrower (its panel is resized, or shown again).
+    let fit = move || {
+        // Also asked for from callbacks that may outlive the field.
+        if let (Some(Some(area)), Some(rows)) =
+            (node_ref.try_get_untracked(), rows.try_get_untracked())
+        {
+            fit_height(&area, rows, max_rows);
+        }
+    };
+    type Observer = (web_sys::ResizeObserver, Closure<dyn FnMut(js_sys::Array)>);
+    let observer = StoredValue::new_local(None::<Observer>);
+    Effect::new(move |_| {
+        value.track();
+        rows.track();
+        let Some(area) = node_ref.get() else { return };
+        // Now, for what was typed; and once more before the next repaint,
+        // for text that was set from elsewhere: this may run before the
+        // field has been given it.
+        fit();
+        next_frame(fit);
+        if observer.with_value(Option::is_some) {
+            return;
+        }
+        // Fitting changes the height, which the observer reports like any
+        // other change of size: only another width is a reason to fit.
+        let mut width = area.client_width();
+        let watched = area.clone();
+        let callback = Closure::<dyn FnMut(js_sys::Array)>::new(move |_entries: js_sys::Array| {
+            let now = watched.client_width();
+            if now != width {
+                width = now;
+                fit();
+            }
+        });
+        if let Ok(created) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+            created.observe(&area);
+            observer.set_value(Some((created, callback)));
+        }
+    });
+    on_cleanup(move || {
+        observer.try_update_value(|slot| {
+            if let Some((old, _)) = slot.take() {
+                old.disconnect();
+            }
+        });
     });
     view! {
         <span class=format!("field field-area {class}")>
@@ -117,6 +192,7 @@ pub fn TextArea(
                     }
                 }
             ></textarea>
+            {children.map(|children| children())}
         </span>
     }
 }

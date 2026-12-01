@@ -62,6 +62,7 @@ const PYTHON_MANIFESTS: &[&str] = &[
 pub(crate) const MANIFEST_NAMES: &[&str] = &[
     "Cargo.toml",
     "Cargo.lock",
+    "go.mod",
     "pyproject.toml",
     "setup.py",
     "setup.cfg",
@@ -92,6 +93,8 @@ pub(crate) const MANIFEST_NAMES: &[&str] = &[
 ///
 /// * **Rust**: a `Cargo.toml` that is a workspace root, or a package that
 ///   does not belong to a workspace found further up in the scan.
+/// * **Go**: a directory with `go.mod`, named by the last part of the path
+///   its module declares.
 /// * **Python**: a directory with `pyproject.toml`, `setup.py`, `setup.cfg`,
 ///   `requirements.txt` or `Pipfile`. Failing those, the root itself when it
 ///   directly contains `.py` files (the directory is then the manifest).
@@ -171,6 +174,7 @@ impl Scan<'_> {
         }
 
         self.detect_rust(dir, &files);
+        self.detect_go(dir, &files);
         self.detect_python(dir, depth, &files);
         let context = self.detect_node(dir, &files, inherited);
 
@@ -232,6 +236,24 @@ impl Scan<'_> {
                 listed(&workspace.members) || !listed(&workspace.exclude)
             }
         }
+    }
+
+    fn detect_go(&mut self, dir: &Path, files: &BTreeSet<String>) {
+        if !files.contains("go.mod") {
+            return;
+        }
+        let manifest_path = dir.join("go.mod");
+        let name = read_manifest(&manifest_path)
+            .and_then(|text| go_module_name(&text))
+            .unwrap_or_else(|| util::display_name(dir));
+        self.projects.push(ProjectInfo {
+            kind: ProjectKind::Go,
+            name,
+            root: path_string(dir),
+            manifest: path_string(&manifest_path),
+            js_runtime: None,
+            package_manager: None,
+        });
     }
 
     fn detect_python(&mut self, dir: &Path, depth: usize, files: &BTreeSet<String>) {
@@ -323,6 +345,29 @@ impl Scan<'_> {
         }
         context
     }
+}
+
+/// What a Go module calls itself: the last part of the path its `go.mod`
+/// declares, leaving out a major version (`example.com/tool/v2` is `tool`).
+fn go_module_name(text: &str) -> Option<String> {
+    let path = text.lines().find_map(|line| {
+        let declared = line.trim().strip_prefix("module")?;
+        declared.starts_with(char::is_whitespace).then(|| {
+            declared
+                .split("//")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+        })
+    })?;
+    let is_version = |part: &str| {
+        part.strip_prefix('v')
+            .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+    };
+    path.rsplit('/')
+        .find(|part| !part.is_empty() && !is_version(part))
+        .map(str::to_owned)
 }
 
 pub(crate) fn is_python_file(name: &str) -> bool {
@@ -536,6 +581,38 @@ mod tests {
         assert_eq!(projects[0].js_runtime, None);
         assert_eq!(projects[0].package_manager, None);
         assert_eq!(projects[0].root, path_string(&root));
+    }
+
+    #[test]
+    fn go_modules_are_named_by_their_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root_of(&dir);
+        write(
+            &root,
+            "go.mod",
+            "// The shop.\nmodule example.com/acme/shop // v1\n\ngo 1.22\n",
+        );
+        write(&root, "main.go", "package main\n");
+        write(
+            &root,
+            "tools/gen/go.mod",
+            "module \"example.com/acme/gen/v2\"\n",
+        );
+        write(&root, "scratch/go.mod", "go 1.22\n");
+        // Dependencies that were copied in are not projects.
+        write(&root, "vendor/dep/go.mod", "module example.com/dep\n");
+        let projects = detect_projects(&root);
+        assert_eq!(
+            summary(&root, &projects),
+            [
+                entry(ProjectKind::Go, "shop", "", "go.mod"),
+                entry(ProjectKind::Go, "scratch", "scratch", "go.mod"),
+                entry(ProjectKind::Go, "gen", "tools/gen", "go.mod"),
+            ]
+        );
+        assert_eq!(go_module_name("module solo\n").as_deref(), Some("solo"));
+        assert_eq!(go_module_name("modules are fun\n"), None);
+        assert_eq!(go_module_name("module v2\n"), None);
     }
 
     #[test]

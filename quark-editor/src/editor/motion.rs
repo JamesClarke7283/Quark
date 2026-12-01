@@ -123,6 +123,56 @@ impl Editor {
         });
     }
 
+    /// Where a vertical move starts for every cursor, and the goal column
+    /// remembered for it: the first half of a vertical move that the view
+    /// works out itself, because it does not draw one line per row (a
+    /// wrapped line takes several rows, lines folded away take none). The
+    /// view says where each move lands and finishes with
+    /// [`Editor::move_heads_to`].
+    ///
+    /// Like [`Command::MoveUp`](crate::Command::MoveUp) and its kin, a move
+    /// that does not extend leaves a selection from its edge in the
+    /// direction of travel.
+    pub fn vertical_origins(&self, down: bool, extend: bool) -> Vec<(Pos, Option<u32>)> {
+        self.selections
+            .iter()
+            .zip(&self.goals)
+            .map(|(sel, &goal)| {
+                if !extend && !sel.is_empty() {
+                    let edge = if down { sel.end() } else { sel.start() };
+                    (edge, if edge == sel.head { goal } else { None })
+                } else {
+                    (sel.head, goal)
+                }
+            })
+            .collect()
+    }
+
+    /// Moves the head of every cursor to the place given for it, in the
+    /// order of [`Editor::selections`], and remembers the goal column that
+    /// comes with it (in whatever unit the view counts) for the next
+    /// vertical move. Places are clamped to the document; cursors without a
+    /// place stay where they are.
+    pub fn move_heads_to(&mut self, extend: bool, targets: &[(Pos, Option<u32>)]) {
+        self.interrupt();
+        let list = self
+            .selections
+            .iter()
+            .zip(&self.goals)
+            .enumerate()
+            .map(|(index, (&sel, &goal))| match targets.get(index) {
+                Some(&(head, goal)) => {
+                    let head = self.clamp(head);
+                    let anchor = if extend { sel.anchor } else { head };
+                    (Selection::new(anchor, head), goal)
+                }
+                None => (sel, goal),
+            })
+            .collect();
+        self.install(list, self.primary);
+        self.prune_snippets();
+    }
+
     /// The start of the word in front of `offset`, without leaving the line:
     /// white space is skipped, then one run of word characters or one run of
     /// punctuation.

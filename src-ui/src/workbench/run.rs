@@ -109,7 +109,9 @@ pub fn RunControls() -> impl IntoView {
                                 view! { <span class="icon icon-fill" aria-hidden="true">"play_arrow"</span> }.into_any()
                             }
                         }}
-                        <span class="min-w-0 truncate">
+                        // Beside a second editor group there is no
+                        // room for words: the icon and the tooltip say it.
+                        <span class="min-w-0 truncate @max-[38rem]:hidden">
                             {move || match (running.get(), target.get()) {
                                 (Some(_), _) => "Stop".to_owned(),
                                 (None, Some(task)) => task.label,
@@ -144,7 +146,7 @@ pub fn RunControls() -> impl IntoView {
                         }
                     >
                         <span class="icon" aria-hidden="true">"build"</span>
-                        <span>"Build"</span>
+                        <span class="@max-[38rem]:hidden">"Build"</span>
                     </button>
                 </Show>
                 <IconButton

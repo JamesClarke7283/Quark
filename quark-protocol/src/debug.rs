@@ -14,11 +14,12 @@ pub type DebugSessionId = u32;
 pub struct DebugSpec {
     /// Display name of the session.
     pub name: String,
-    /// `gdb`, `lldb-dap`, `codelldb`, `debugpy`, `node` or `bun`.
+    /// `gdb`, `lldb-dap`, `codelldb`, `debugpy`, `delve`, `node` or `bun`.
     /// Empty means "pick one for `program`".
     #[serde(default)]
     pub adapter: String,
-    /// The executable or script to debug.
+    /// The executable or script to debug. For Go it may also be the
+    /// directory of a package, or one of its source files: Delve builds it.
     pub program: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -36,6 +37,10 @@ pub struct DebugSpec {
     /// (the artifact whose name or kind matches `program`).
     #[serde(default)]
     pub cargo_artifact: bool,
+    /// For Go: debug the tests of the package `program` names instead of
+    /// its program. `args` then go to the test binary (`-test.run`, …).
+    #[serde(default)]
+    pub tests: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

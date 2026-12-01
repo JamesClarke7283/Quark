@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com> */
+
+/*
+ * The loading screen.
+ *
+ * It is part of the page itself (`index.html`), so it shows before the
+ * WebAssembly module has arrived, and stays until the interface says it has
+ * started: settings read, folder reopened. Then `data-done` fades it out and
+ * the interface removes it. Its colours are the theme's tokens: the defaults
+ * at first, the user's own as soon as the settings are read.
+ */
+@layer components {
+  .boot {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1.125rem;
+    background: var(--color-field);
+    color: var(--color-on-surface);
+    cursor: progress;
+    transition:
+      opacity 360ms var(--ease-standard),
+      visibility 0s linear 360ms;
+  }
+  .boot[data-done] {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .boot-mark {
+    width: 5.5rem;
+    height: 5.5rem;
+    animation: boot-in 520ms var(--ease-spring) both;
+  }
+  .boot[data-done] .boot-mark {
+    transform: scale(1.12);
+    transition: transform 360ms var(--ease-standard);
+  }
+  /* The three quarks change places around the middle of the ring. */
+  .boot-quarks {
+    transform-origin: 246px 236px;
+    animation: boot-exchange 2.4s infinite;
+  }
+  .boot-quarks > circle:nth-child(1) {
+    fill: var(--color-primary);
+  }
+  .boot-quarks > circle:nth-child(2) {
+    fill: var(--color-tertiary);
+  }
+  .boot-quarks > circle:nth-child(3) {
+    fill: var(--color-secondary);
+  }
+  .boot-name {
+    font-family: var(--font-display);
+    font-variation-settings: var(--font-display--font-variation-settings);
+    font-size: 1.375rem;
+    font-weight: 760;
+    letter-spacing: 0.01em;
+    animation: boot-in 520ms var(--ease-spring) 80ms both;
+  }
+  /* Said only when starting takes far longer than it should. */
+  .boot-slow {
+    position: absolute;
+    bottom: 12%;
+    max-width: 28rem;
+    padding: 0 1.5rem;
+    text-align: center;
+    font-size: var(--text-sm);
+    color: var(--color-on-surface-variant);
+    opacity: 0;
+    animation: boot-slow 400ms var(--ease-standard) 40s forwards;
+  }
+
+  @keyframes boot-in {
+    from {
+      opacity: 0;
+      transform: scale(0.86);
+    }
+  }
+  @keyframes boot-exchange {
+    0% {
+      transform: rotate(0deg);
+      animation-timing-function: cubic-bezier(0.6, 0, 0.1, 1);
+    }
+    33.33% {
+      transform: rotate(120deg);
+      animation-timing-function: cubic-bezier(0.6, 0, 0.1, 1);
+    }
+    66.66% {
+      transform: rotate(240deg);
+      animation-timing-function: cubic-bezier(0.6, 0, 0.1, 1);
+    }
+    100% {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes boot-slow {
+    to {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .boot-mark,
+    .boot-name {
+      animation: none;
+    }
+    .boot-quarks {
+      animation: var(--animate-pulse-soft);
+    }
+  }
+}

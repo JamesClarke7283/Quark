@@ -13,11 +13,13 @@
 //!
 //! # Two mechanisms, one service
 //!
-//! * **Debug adapters.** Native programs and Python are debugged by existing
-//!   debuggers that speak the Debug Adapter Protocol: GDB (`gdb
+//! * **Debug adapters.** Native programs, Python and Go are debugged by
+//!   existing debuggers that speak the Debug Adapter Protocol: GDB (`gdb
 //!   --interpreter=dap`, through `rust-gdb` for Rust programs so that the
-//!   standard library's pretty-printers load), `lldb-dap`, CodeLLDB and
-//!   debugpy. The client for that protocol lives in this crate.
+//!   standard library's pretty-printers load), `lldb-dap`, CodeLLDB,
+//!   debugpy and Delve (`dlv dap`, which builds the Go package it is given
+//!   and connects to a socket of Quark's). The client for that protocol
+//!   lives in this crate.
 //! * **The inspector bridge.** JavaScript and TypeScript need no adapter:
 //!   Node (and Bun) are started with `--inspect-brk`, and this crate speaks
 //!   their inspector protocol over a WebSocket directly.
@@ -60,6 +62,8 @@
 //!   because the debug console is plain text);
 //! * debugpy is asked to launch through its "terminal" mode, in which the
 //!   client runs the launcher: Quark runs it with pipes;
+//! * Delve sends what a Go program prints as events and hands its own
+//!   standard input, a pipe of Quark's, on to the program;
 //! * Node and Bun are Quark's own child processes.
 //!
 //! On Windows, GDB and the LLDB adapters capture the program's output

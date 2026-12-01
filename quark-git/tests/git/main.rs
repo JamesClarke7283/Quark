@@ -15,6 +15,7 @@ mod diff;
 mod formats;
 mod history;
 mod misc;
+mod pending;
 mod remote;
 mod staging;
 mod status;

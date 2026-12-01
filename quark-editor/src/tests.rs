@@ -790,3 +790,64 @@ fn large_documents_stay_fast() {
     // Generous for debug builds; in release this takes a few milliseconds.
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_view_moves_the_cursors_over_its_own_rows() {
+    // A view that shows the lines three characters to a row.
+    fn step(editor: &mut Editor, down: bool, extend: bool) -> Vec<Option<u32>> {
+        let origins = editor.vertical_origins(down, extend);
+        let targets: Vec<(Pos, Option<u32>)> = origins
+            .iter()
+            .map(|&(pos, goal)| {
+                let goal = goal.unwrap_or(pos.col % 3);
+                let col = if down {
+                    pos.col / 3 * 3 + 3 + goal
+                } else {
+                    (pos.col / 3 * 3 + goal).saturating_sub(3)
+                };
+                (Pos::new(pos.line, col), Some(goal))
+            })
+            .collect();
+        editor.move_heads_to(extend, &targets);
+        origins.into_iter().map(|(_, goal)| goal).collect()
+    }
+    let mut harness = Harness::new("a^bcdefgh\nxy");
+    assert_eq!(step(&mut harness.editor, true, false), [None]);
+    assert_eq!(harness.state(), "abcd^efgh\nxy");
+    // The goal the view gave comes back with the next move, and a place
+    // past the end of the line is clamped to it.
+    assert_eq!(step(&mut harness.editor, true, false), [Some(1)]);
+    assert_eq!(step(&mut harness.editor, true, false), [Some(1)]);
+    assert_eq!(harness.state(), "abcdefgh^\nxy");
+    // Extending keeps the anchor; any other movement forgets the goal.
+    step(&mut harness.editor, false, true);
+    assert_eq!(harness.state(), "abcd^efgh»\nxy");
+    harness.exec(Command::MoveLeft { extend: false });
+    assert_eq!(step(&mut harness.editor, true, false), [None]);
+    // Leaving a selection without extending starts at its edge in the
+    // direction of travel.
+    let harness = Harness::new("«abc^defgh");
+    assert_eq!(
+        harness.editor.vertical_origins(false, false),
+        [(Pos::ZERO, None)]
+    );
+    assert_eq!(
+        harness.editor.vertical_origins(true, false),
+        [(Pos::new(0, 3), None)]
+    );
+    assert_eq!(
+        harness.editor.vertical_origins(false, true),
+        [(Pos::new(0, 3), None)]
+    );
+    // Heads go where the view says, clamped to the document; a cursor
+    // without a place stays.
+    let mut harness = Harness::new("ab^c\nd^ef\ng^");
+    harness
+        .editor
+        .move_heads_to(true, &[(Pos::new(0, 99), None), (Pos::new(1, 99), None)]);
+    assert_eq!(harness.state(), "ab«c^\nd«ef^\ng^");
+    harness
+        .editor
+        .move_heads_to(false, &[(Pos::new(7, 0), None); 3]);
+    assert_eq!(harness.state(), "abc\ndef\ng^");
+}

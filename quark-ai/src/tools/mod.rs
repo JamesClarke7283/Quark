@@ -13,7 +13,9 @@ pub(crate) mod path;
 
 use std::{path::Path, sync::Arc};
 
-use quark_protocol::ai::{AiToolInfo, ApprovalPolicy, ToolResult};
+use quark_protocol::ai::{
+    ASK_TOOL, AiQuestion, AiToolInfo, ApprovalPolicy, MAX_QUESTIONS, ToolResult,
+};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -52,6 +54,15 @@ impl Class {
 
 /// The tool that loads a skill; offered only when there are skills.
 const SKILL_TOOL: &str = "skill";
+/// The tool with which the model says that the goal of the conversation is
+/// met, or cannot be; offered only while there is a goal to work on.
+pub(crate) const GOAL_TOOL: &str = "finish_goal";
+/// The tool that keeps the list of subtasks of the work at hand.
+pub(crate) const TASKS_TOOL: &str = "update_tasks";
+/// The tool that hands a piece of work to a subagent.
+pub(crate) const SUBAGENT_TOOL: &str = "subagent";
+/// The most subtasks a list may have.
+const MAX_TASKS: usize = 40;
 /// The most tools a request may carry: what providers accept.
 const MAX_TOOLS: usize = 128;
 
@@ -409,6 +420,78 @@ const TOOLS: &[ToolDef] = &[
         ],
     },
     ToolDef {
+        name: ASK_TOOL,
+        description: "Ask the user one to four questions and wait for the answers. Use it when \
+                      a decision is theirs to make and you cannot settle it from the request, \
+                      the code or a sensible default: which of several approaches, what a vague \
+                      requirement means, whether to take a risky step. Give each question two to \
+                      four options, the one you recommend first. Do not add an option for \
+                      \"other\": the user can always type an answer of their own. Do not ask \
+                      what you can find out yourself, and do not ask for permission to go on.",
+        class: Class::Read,
+        params: &[],
+    },
+    ToolDef {
+        name: GOAL_TOOL,
+        description: "Say that the goal the user set for this conversation is met, or that it \
+                      cannot be met. Call it only when you have checked: run the tests, look at \
+                      the result. Until you call it you are sent back to work on the goal.",
+        class: Class::Read,
+        params: &[
+            (
+                "met",
+                "boolean",
+                "true when the goal is met; false when it cannot be met and you are giving up.",
+                true,
+            ),
+            (
+                "evidence",
+                "string",
+                "What shows that the goal is met (what you ran or looked at, and what came of \
+                 it), or what stands in the way.",
+                true,
+            ),
+        ],
+    },
+    ToolDef {
+        name: TASKS_TOOL,
+        description: "Keep the list of subtasks of the work at hand, which the user sees as a \
+                      checklist. Use it for work of three steps or more: write the list before \
+                      you start, then call it again with the whole list whenever a subtask is \
+                      begun, done or added. Have one subtask in progress at a time, and mark it \
+                      done as soon as it is, not at the end.",
+        class: Class::Read,
+        params: &[],
+    },
+    ToolDef {
+        name: SUBAGENT_TOOL,
+        description: "Hand a piece of work that stands on its own to a subagent: a second \
+                      assistant that starts with a fresh context, has the same tools as you \
+                      (except asking the user and delegating again) and is bound by the same \
+                      limits on what may happen without the user's consent. It works by itself \
+                      and answers with a report; only the report comes back into this \
+                      conversation, so your own context stays free of what it read. Use it to \
+                      look into a question across many files, for a subtask that needs nothing \
+                      from the others, or to do several such things at once (call it several \
+                      times in one step). It has not seen this conversation: say everything it \
+                      needs to know, what to return, and whether it may change files.",
+        class: Class::Read,
+        params: &[
+            (
+                "description",
+                "string",
+                "What it is about, in three to six words: the user sees this.",
+                true,
+            ),
+            (
+                "prompt",
+                "string",
+                "The task in full, with everything the subagent needs to know.",
+                true,
+            ),
+        ],
+    },
+    ToolDef {
         name: "browser_wait",
         description: "Wait for the page in the browser pane to settle.",
         class: Class::Act,
@@ -421,9 +504,156 @@ const TOOLS: &[ToolDef] = &[
     },
 ];
 
+/// The arguments of the tool that asks the user: questions, each with the
+/// answers it offers.
+fn ask_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_QUESTIONS,
+                "description": "The questions, one to four of them.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "question": {
+                            "type": "string",
+                            "description": "The question in full, ending with a question mark.",
+                        },
+                        "header": {
+                            "type": "string",
+                            "description": "One or two words naming what is being decided, such as \"Database\".",
+                        },
+                        "options": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "description": "The answers to choose from, the recommended one first.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": {
+                                        "type": "string",
+                                        "description": "The answer in one to five words.",
+                                    },
+                                    "description": {
+                                        "type": "string",
+                                        "description": "What choosing it means or leads to.",
+                                    },
+                                },
+                                "required": ["label"],
+                                "additionalProperties": false,
+                            },
+                        },
+                        "multi_select": {
+                            "type": "boolean",
+                            "description": "true when more than one option may be chosen.",
+                        },
+                    },
+                    "required": ["question", "options"],
+                    "additionalProperties": false,
+                },
+            },
+        },
+        "required": ["questions"],
+        "additionalProperties": false,
+    })
+}
+
+/// The arguments of the tool that keeps the subtasks: the whole list.
+fn tasks_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_TASKS,
+                "description": "Every subtask, in the order they are worked on.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "description": "The subtask in a few words, as a thing to do: \"Add the parser tests\".",
+                        },
+                        "status": {
+                            "type": "string",
+                            "enum": ["pending", "in_progress", "done"],
+                        },
+                    },
+                    "required": ["title", "status"],
+                    "additionalProperties": false,
+                },
+            },
+        },
+        "required": ["tasks"],
+        "additionalProperties": false,
+    })
+}
+
+/// The subtasks in the arguments of a [`TASKS_TOOL`] call, as a checklist
+/// (`[x]` done, `[~]` in progress, `[ ]` to do) with how many are done and
+/// how many there are. `Err` says what is wrong, in words for the model.
+pub(crate) fn task_list(args: &Value) -> Result<(String, usize, usize), String> {
+    let Some(tasks) = args.get("tasks").and_then(Value::as_array) else {
+        return Err(format!(
+            "`{TASKS_TOOL}` takes the whole list: \"tasks\": [{{\"title\": …, \"status\": \
+             \"pending\" | \"in_progress\" | \"done\"}}]."
+        ));
+    };
+    let mut list = String::new();
+    let (mut done, mut total) = (0, 0);
+    for task in tasks.iter().take(MAX_TASKS) {
+        let title = task
+            .get("title")
+            .or_else(|| task.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if title.is_empty() {
+            continue;
+        }
+        let mark = match task
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending")
+        {
+            "done" | "completed" | "complete" => {
+                done += 1;
+                "[x]"
+            }
+            "in_progress" | "in-progress" | "active" | "doing" => "[~]",
+            "pending" | "todo" | "open" => "[ ]",
+            other => {
+                return Err(format!(
+                    "\"{other}\" is not a status. Use \"pending\", \"in_progress\" or \"done\"."
+                ));
+            }
+        };
+        total += 1;
+        list.push_str(&format!(
+            "{mark} {}\n",
+            title.lines().next().unwrap_or(title)
+        ));
+    }
+    if total == 0 {
+        return Err("The list has no subtask with a title.".to_owned());
+    }
+    Ok((list.trim_end().to_owned(), done, total))
+}
+
 impl ToolDef {
     /// The JSON Schema of the tool's arguments.
     fn schema(&self) -> Value {
+        if self.name == ASK_TOOL {
+            return ask_schema();
+        }
+        if self.name == TASKS_TOOL {
+            return tasks_schema();
+        }
         let properties: serde_json::Map<String, Value> = self
             .params
             .iter()
@@ -464,10 +694,11 @@ pub(crate) fn class_of(name: &str, servers: &Snapshot) -> Option<Class> {
 
 /// The tools as models are told about them: Quark's own, then those of the
 /// MCP servers that are running.
-pub(crate) fn specs(servers: &Snapshot, with_skills: bool) -> Vec<ToolSpec> {
+pub(crate) fn specs(servers: &Snapshot, with_skills: bool, with_goal: bool) -> Vec<ToolSpec> {
     let own = TOOLS
         .iter()
         .filter(|tool| with_skills || tool.name != SKILL_TOOL)
+        .filter(|tool| with_goal || tool.name != GOAL_TOOL)
         .map(|tool| ToolSpec {
             name: tool.name.to_owned(),
             description: tool.description.to_owned(),
@@ -488,6 +719,21 @@ pub(crate) fn specs(servers: &Snapshot, with_skills: bool) -> Vec<ToolSpec> {
         );
     }
     all.into_iter().take(MAX_TOOLS).collect()
+}
+
+/// The tools a subagent has: everything but what is the main assistant's
+/// own to do — asking the user, saying the goal is met, keeping the list of
+/// subtasks, delegating again.
+pub(crate) fn subagent_specs(servers: &Snapshot, with_skills: bool) -> Vec<ToolSpec> {
+    specs(servers, with_skills, false)
+        .into_iter()
+        .filter(|tool| ![ASK_TOOL, TASKS_TOOL, SUBAGENT_TOOL].contains(&tool.name.as_str()))
+        .collect()
+}
+
+/// Whether a subagent may call the tool called `name`.
+pub(crate) fn subagent_may(name: &str) -> bool {
+    ![ASK_TOOL, GOAL_TOOL, TASKS_TOOL, SUBAGENT_TOOL].contains(&name)
 }
 
 /// The tools as the interface lists them.
@@ -512,6 +758,57 @@ pub(crate) struct ToolContext {
     pub mcp: Arc<Mcp>,
     /// Where the user's skills are.
     pub skills: SkillDirs,
+    /// Where a tool keeps what it is about to change, so that the turn's
+    /// changes can be undone. `None` where nothing is kept.
+    pub journal: Option<crate::checkpoints::Journal>,
+    /// The directories whose own `AGENTS.md` the model has been handed in
+    /// this turn: each is handed over once, when a file below it is first
+    /// touched.
+    pub told: Told,
+}
+
+/// See [`ToolContext::told`].
+pub(crate) type Told = Arc<parking_lot::Mutex<std::collections::HashSet<String>>>;
+
+/// The instructions of the directory a file tool has just worked in, when
+/// that directory (or one above it, below the root) has an `AGENTS.md` of
+/// its own which the model has not been handed yet: by the convention the
+/// closest such file counts for a file, so the model gets it the moment it
+/// goes there.
+fn guidance(ctx: &ToolContext, name: &str, args: &Value) -> Option<String> {
+    let key = match name {
+        "read_file" | "write_file" | "edit_file" | "delete_file" => "path",
+        "move_file" => "to",
+        _ => return None,
+    };
+    let space = path::Workspace::open(ctx.host.workspace_root()).ok()?;
+    let file = space.resolve(args.get(key)?.as_str()?).ok()?;
+    let (dir, text) = crate::instructions::nearest(space.real_root(), &file.real)?;
+    if !ctx.told.lock().insert(dir.clone()) {
+        return None;
+    }
+    // Reading the file itself is being told.
+    if file
+        .real
+        .file_name()
+        .is_some_and(|name| name == crate::instructions::AGENTS_FILE)
+    {
+        return None;
+    }
+    Some(format!(
+        "\n\n[Note from the IDE: files under `{dir}/` have instructions of their own, in \
+         {dir}/AGENTS.md. There they take precedence over the project's general instructions:]\n\
+         {text}"
+    ))
+}
+
+impl ToolContext {
+    /// Keep what `file` is now: it is about to be changed.
+    pub(crate) async fn keep(&self, file: &path::Resolved) {
+        if let Some(journal) = &self.journal {
+            journal.keep(&file.ide, &file.real).await;
+        }
+    }
 }
 
 /// What a tool call came to.
@@ -654,6 +951,23 @@ pub(crate) fn summarize(name: &str, raw_args: &str, root: Option<&Path>) -> Stri
             "Run {}",
             clip(get("command").lines().next().unwrap_or(""), 80)
         ),
+        ASK_TOOL => match AiQuestion::parse_all(raw_args) {
+            Ok(questions) if questions.len() == 1 => {
+                format!("Ask: {}", clip(&questions[0].question, 80))
+            }
+            Ok(questions) => format!("Ask {} questions", questions.len()),
+            Err(_) => "Ask a question".into(),
+        },
+        GOAL_TOOL if args.get("met").and_then(Value::as_bool) == Some(false) => {
+            "Give up on the goal".into()
+        }
+        GOAL_TOOL => "Say the goal is met".into(),
+        TASKS_TOOL => match task_list(&args) {
+            Ok((_, done, total)) => format!("Tasks: {done} of {total} done"),
+            Err(_) => "Update the tasks".into(),
+        },
+        SUBAGENT_TOOL if get("description").is_empty() => "Subagent".into(),
+        SUBAGENT_TOOL => format!("Subagent: {}", clip(&get("description"), 70)),
         "fetch_url" => format!("Fetch {}", clip(&get("url"), 80)),
         "browser_navigate" => format!("Open {} in the browser", clip(&get("url"), 80)),
         "browser_click" => format!("Click {}", clip(&get("target"), 60)),
@@ -720,6 +1034,19 @@ pub(crate) async fn run(ctx: &ToolContext, name: &str, raw_args: &str) -> ToolOu
         "delete_file" => files::delete_file(ctx, &args).await,
         "move_file" => files::move_file(ctx, &args).await,
         "run_command" => command::run_command(ctx, &args).await,
+        // These belong to the turn, which runs them itself: one waits for
+        // the user, one changes how the conversation goes on, one is a
+        // conversation of its own.
+        ASK_TOOL | GOAL_TOOL | SUBAGENT_TOOL => Err(format!("`{name}` cannot be used here.")),
+        TASKS_TOOL => task_list(&args).map(|(list, done, total)| ToolOutcome {
+            model_output: format!("Recorded: {done} of {total} done."),
+            result: ToolResult {
+                ok: true,
+                output: list,
+                diff: None,
+                paths: Vec::new(),
+            },
+        }),
         SKILL_TOOL => extend::skill(ctx, &args).await,
         "mcp_servers" => extend::mcp_servers(ctx).await,
         "mcp_add_server" => extend::mcp_add_server(ctx, &args).await,
@@ -749,7 +1076,12 @@ pub(crate) async fn run(ctx: &ToolContext, name: &str, raw_args: &str) -> ToolOu
         _ => browser(ctx, name, &args).await,
     };
     match outcome {
-        Ok(outcome) => outcome,
+        Ok(mut outcome) => {
+            if let Some(guidance) = guidance(ctx, name, &args) {
+                outcome.model_output.push_str(&guidance);
+            }
+            outcome
+        }
         Err(problem) => ToolOutcome::failure(problem),
     }
 }

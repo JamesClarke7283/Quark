@@ -151,6 +151,20 @@ pub enum AutoSave {
     OnFocusChange,
 }
 
+/// Whether lines that are wider than the editor continue on the next row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordWrap {
+    /// Never: long lines are scrolled sideways.
+    Off,
+    /// In files of prose (Markdown, plain text), where a paragraph is one
+    /// long line.
+    #[default]
+    Prose,
+    /// In every file.
+    On,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorSettings {
@@ -168,6 +182,11 @@ pub struct EditorSettings {
     pub cursive_comments: bool,
     pub line_numbers: bool,
     pub minimap: bool,
+    /// Which files wrap their long lines; "Toggle word wrap" overrides it
+    /// for one file.
+    pub word_wrap: WordWrap,
+    /// Blocks of code can be folded away from the gutter.
+    pub folding: bool,
     pub indent_guides: bool,
     pub render_whitespace: bool,
     pub highlight_current_line: bool,
@@ -200,6 +219,8 @@ impl Default for EditorSettings {
             cursive_comments: true,
             line_numbers: true,
             minimap: true,
+            word_wrap: WordWrap::Prose,
+            folding: true,
             indent_guides: true,
             render_whitespace: false,
             highlight_current_line: true,
@@ -295,6 +316,11 @@ pub struct LangSettings {
     pub python: String,
     /// Preferred JavaScript runtime: `auto`, `bun` or `node`.
     pub js_runtime: String,
+    /// The Go language server command: `auto` looks for `gopls` (also where
+    /// `go install` puts it), `off` leaves Go to syntax highlighting.
+    pub go_server: String,
+    /// Have gopls run staticcheck's analyses beside those of `go vet`.
+    pub go_staticcheck: bool,
 }
 
 impl Default for LangSettings {
@@ -307,6 +333,8 @@ impl Default for LangSettings {
             typescript_server: "auto".into(),
             python: String::new(),
             js_runtime: "auto".into(),
+            go_server: "auto".into(),
+            go_staticcheck: true,
         }
     }
 }
@@ -323,6 +351,51 @@ pub struct GitSettings {
     pub sign_off: bool,
     /// Show, beside the line the cursor is on, who last changed it.
     pub inline_blame: bool,
+    /// End the commit messages the assistant writes — the ones it is asked
+    /// for in the Source Control panel and the ones of commits it makes
+    /// itself — with a line that credits the model.
+    pub co_author: bool,
+    /// That line. `{model}` stands for the name of the model.
+    pub co_author_line: String,
+}
+
+impl GitSettings {
+    /// The line that credits the model when the user has written none.
+    pub const CO_AUTHOR_LINE: &'static str = "Co-Authored-By: {model}";
+
+    /// The line that credits a model in a commit message, with `{model}`
+    /// still standing for its name; `None` unless the user wants one.
+    pub fn co_author_template(&self) -> Option<String> {
+        if !self.co_author {
+            return None;
+        }
+        // A commit trailer is one line.
+        let line = self.co_author_line.lines().next().unwrap_or("").trim();
+        Some(if line.is_empty() {
+            Self::CO_AUTHOR_LINE.to_owned()
+        } else {
+            line.to_owned()
+        })
+    }
+
+    /// The line that credits `model` in a commit message, when the user
+    /// wants one.
+    pub fn co_author_for(&self, model: &str) -> Option<String> {
+        self.co_author_template()
+            .map(|template| credit_line(&template, model))
+    }
+}
+
+/// A line crediting a model, from its template: `{model}` becomes the
+/// model's name.
+pub fn credit_line(template: &str, model: &str) -> String {
+    let model = model.trim();
+    let model = if model.is_empty() {
+        "the assistant"
+    } else {
+        model
+    };
+    template.replace("{model}", model)
 }
 
 impl Default for GitSettings {
@@ -333,11 +406,13 @@ impl Default for GitSettings {
             auto_fetch: false,
             confirm_discard: true,
             sign_off: false,
+            co_author: false,
+            co_author_line: Self::CO_AUTHOR_LINE.to_owned(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
     pub provider_id: Option<String>,
@@ -347,6 +422,23 @@ pub struct AiSettings {
     pub effort: Option<String>,
     /// Extra instructions appended to the assistant's system prompt.
     pub instructions: String,
+    /// When a folder is opened, take up the assistant's work again if it
+    /// was cut off by closing Quark.
+    pub resume: bool,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            provider_id: None,
+            model: None,
+            mode: AiMode::default(),
+            approval: ApprovalPolicy::default(),
+            effort: None,
+            instructions: String::new(),
+            resume: true,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -615,6 +707,9 @@ pub struct TabState {
     pub preview: bool,
     #[serde(default)]
     pub pinned: bool,
+    /// The editor group the tab is in: 0, or 1 for the one beside it.
+    #[serde(default)]
+    pub group: u8,
 }
 
 /// What Quark restores when a workspace is reopened.
@@ -623,6 +718,12 @@ pub struct TabState {
 pub struct WorkspaceSession {
     pub tabs: Vec<TabState>,
     pub active: Option<usize>,
+    /// The tab the other editor group shows, when the editors are side by
+    /// side.
+    pub side: Option<usize>,
+    /// The share of the editor area the first group takes beside the
+    /// second; `None` for an even split.
+    pub split: Option<f32>,
     /// Expanded directories of the explorer.
     pub expanded: Vec<String>,
     pub breakpoints: BTreeMap<String, Vec<SourceBreakpoint>>,
@@ -631,6 +732,8 @@ pub struct WorkspaceSession {
     pub last_build: Option<String>,
     /// URL last shown in the browser pane.
     pub browser_url: Option<String>,
+    /// The assistant's conversation that was on show.
+    pub conversation: Option<String>,
 }
 
 #[cfg(test)]
@@ -649,6 +752,29 @@ mod tests {
             EditorSettings::default().font_size
         );
         assert_eq!(partial.layout, Layout::default());
+    }
+
+    #[test]
+    fn the_model_is_credited_only_when_asked() {
+        let mut git = GitSettings::default();
+        assert_eq!(git.co_author_for("Sonnet"), None, "off unless switched on");
+        git.co_author = true;
+        assert_eq!(
+            git.co_author_for("Claude Sonnet 4.5").as_deref(),
+            Some("Co-Authored-By: Claude Sonnet 4.5")
+        );
+        // The user's own line, with an address; only its first line counts.
+        git.co_author_line = " Co-Authored-By: {model} <noreply@example.com> \nmore".into();
+        assert_eq!(
+            git.co_author_for("GPT").as_deref(),
+            Some("Co-Authored-By: GPT <noreply@example.com>")
+        );
+        // An emptied field falls back on the usual line.
+        git.co_author_line = "  ".into();
+        assert_eq!(
+            git.co_author_for("").as_deref(),
+            Some("Co-Authored-By: the assistant")
+        );
     }
 
     #[test]

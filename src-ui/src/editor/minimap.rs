@@ -263,14 +263,15 @@ fn paint(
 
 /// The minimap of the document behind `handle`.
 ///
-/// `scroll_top`, `view_height`, `line_height` and `content_height` describe
-/// the editor's scrolling; `on_scroll` asks it to scroll to a position.
+/// `scroll_top`, `view_height` and `content_height` describe the editor's
+/// scrolling, `viewport` the lines it shows (the first, and how many);
+/// `on_scroll` asks it to bring a line to its middle.
 #[component]
 pub fn Minimap(
     handle: DocHandle,
     #[prop(into)] scroll_top: Signal<f64>,
     #[prop(into)] view_height: Signal<f64>,
-    #[prop(into)] line_height: Signal<f64>,
+    #[prop(into)] viewport: Signal<(f64, f64)>,
     #[prop(into)] content_height: Signal<f64>,
     #[prop(into)] diagnostics: Signal<Vec<Diagnostic>>,
     on_scroll: Callback<f64>,
@@ -321,7 +322,6 @@ pub fn Minimap(
             return;
         };
         _ = context.set_transform(ratio, 0.0, 0.0, ratio, 0.0, 0.0);
-        let line = line_height.get_untracked().max(1.0);
         colors.with_value(|palette| {
             diagnostics.with_untracked(|diagnostics| {
                 paint(
@@ -330,7 +330,7 @@ pub fn Minimap(
                     &Scene {
                         palette,
                         frame: frame(),
-                        viewport: (scroll_top.get_untracked() / line, height / line),
+                        viewport: viewport.get_untracked(),
                         diagnostics,
                     },
                 );
@@ -374,7 +374,7 @@ pub fn Minimap(
         handle.rev.track();
         scroll_top.track();
         view_height.track();
-        line_height.track();
+        viewport.track();
         content_height.track();
         diagnostics.track();
         repaint.track();
@@ -388,9 +388,7 @@ pub fn Minimap(
             return;
         };
         let y = f64::from(event.client_y()) - element.get_bounding_client_rect().top();
-        let line = frame().line_at(y);
-        let wanted = line * line_height.get_untracked() - view_height.get_untracked() / 2.0;
-        on_scroll.run(wanted.max(0.0));
+        on_scroll.run(frame().line_at(y));
     };
 
     view! {

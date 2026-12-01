@@ -4,7 +4,7 @@
 //! The assistant's public face: providers, sign-in, sessions and turns.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc,
@@ -17,10 +17,11 @@ use parking_lot::Mutex;
 use quark_protocol::{
     Error, Result,
     ai::{
-        AiEvent, AiEventEnvelope, AiMessage, AiPart, AiRole, AiSendRequest, AiSession,
-        AiSessionSummary, AiSkill, AiToolInfo, ApprovalPolicy, McpOverview, McpScope,
-        McpServerInput, ModelInfo, OAuthProgress, ProviderConfig, ProviderInput, ProviderKind,
-        ProviderPreset, ProviderProbe, SkillScope, ToolDecision, WireApi,
+        AgentStatus, AiAnswer, AiCheckpoint, AiChoice, AiCommand, AiCommitRequest, AiEvent,
+        AiEventEnvelope, AiMode, AiRole, AiSendRequest, AiSession, AiSessionSummary, AiSkill,
+        AiToolInfo, ApprovalPolicy, ChoiceKind, McpOverview, McpScope, McpServerInput, ModelInfo,
+        OAuthProgress, ProviderConfig, ProviderInput, ProviderKind, ProviderPreset, ProviderProbe,
+        SkillScope, ToolDecision, ToolStatus, WireApi,
     },
     events::{self, EventSink},
 };
@@ -28,20 +29,22 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    acp::{self, Agents, Begin},
     agent,
+    checkpoints::{self, Blobs},
     discovery::{self, OllamaCache},
     error::{Failure, FailureKind},
     host::ToolHost,
     mcp::{Mcp, McpPaths},
-    mentions,
     net::{self, HttpClients},
     oauth::{self, OAuthConfig},
-    presets, prompt,
+    presets,
     providers::{self, Registry, StoredProvider},
     sessions::SessionStore,
     skills::{self, SkillDirs},
-    store::{new_id, now_ms},
+    store::now_ms,
     tools,
+    turns::{self, GoalCommand, Queued},
     wire::Endpoint,
 };
 
@@ -91,15 +94,46 @@ impl Default for AiOptions {
     }
 }
 
+/// What a tool call waits for from the user.
+pub(crate) enum Waiting {
+    /// Consent to run: the tool, and where the decision goes.
+    Consent(String, oneshot::Sender<ToolDecision>),
+    /// Answers to the questions it puts.
+    Answers(oneshot::Sender<Vec<AiAnswer>>),
+    /// The user's pick among the answers an agent offers before it acts:
+    /// the id of one of `choices`, or `None` for no answer at all.
+    Choice {
+        choices: Vec<AiChoice>,
+        /// What waits is a change to files, which "edit files freely"
+        /// covers.
+        changes: bool,
+        answer: oneshot::Sender<Option<String>>,
+    },
+}
+
+/// The answer an agent offers that says what `decision` says.
+fn choice_for(choices: &[AiChoice], decision: ToolDecision) -> Option<String> {
+    let kinds: &[ChoiceKind] = match decision {
+        ToolDecision::AllowOnce => &[ChoiceKind::AllowOnce, ChoiceKind::AllowAlways],
+        ToolDecision::AllowSession => &[ChoiceKind::AllowAlways, ChoiceKind::AllowOnce],
+        ToolDecision::Deny => &[ChoiceKind::RejectOnce, ChoiceKind::RejectAlways],
+    };
+    kinds
+        .iter()
+        .find_map(|kind| choices.iter().find(|choice| choice.kind == *kind))
+        .map(|choice| choice.id.clone())
+}
+
 /// A turn in progress.
 pub(crate) struct ActiveTurn {
     pub cancel: CancellationToken,
-    /// Calls waiting for the user's word: call id → tool name and where the
-    /// decision goes.
-    pub pending: HashMap<String, (String, oneshot::Sender<ToolDecision>)>,
+    /// Calls waiting for the user's word, by call id.
+    pub pending: HashMap<String, Waiting>,
     /// What the turn may do without asking. It starts as the message asked
     /// and follows the user when they change their mind while it runs.
     pub approval: ApprovalPolicy,
+    /// The user interrupted the turn with a message, which follows it.
+    pub steered: bool,
 }
 
 pub(crate) struct Inner {
@@ -109,22 +143,36 @@ pub(crate) struct Inner {
     pub http: HttpClients,
     pub registry: Registry,
     pub sessions: SessionStore,
+    /// The files kept for undoing what the assistant changed.
+    pub blobs: Blobs,
     pub oauth: OAuthConfig,
     /// Serialises token refreshes, so that two requests do not both use up
     /// the same refresh token.
     refresh: tokio::sync::Mutex<()>,
     ollama: OllamaCache,
     pub active: Mutex<HashMap<String, ActiveTurn>>,
+    /// The messages that wait for a turn to end, by session id. Locked
+    /// after `active`, never before it.
+    pub queue: Mutex<HashMap<String, VecDeque<Queued>>>,
     /// Tools the user allowed for the rest of a session, by session id.
     pub allowed: Mutex<HashMap<String, HashSet<String>>>,
     sign_in: Mutex<Option<(u64, CancellationToken)>>,
     pub instructions: Mutex<String>,
+    /// The line that credits the model in commit messages, with `{model}`
+    /// standing for its name; `None` unless the user wants one.
+    pub co_author: Mutex<Option<String>>,
+    /// The commit message being written, for stopping it.
+    commit_writer: Mutex<Option<(u64, CancellationToken)>>,
     pub generate_titles: bool,
     counter: AtomicU64,
     /// The Model Context Protocol servers and the tools they lend.
     pub mcp: Arc<Mcp>,
     /// Where the user's skills are.
     pub skills: SkillDirs,
+    /// The agents that run in a harness of their own.
+    pub agents: Arc<Agents>,
+    /// What the open project tells its agents (`AGENTS.md`).
+    pub project: crate::instructions::Known,
 }
 
 /// The AI harness. Everything the assistant panel and the Providers page do
@@ -145,9 +193,43 @@ impl Inner {
         }
     }
 
-    fn providers_changed(&self) {
+    pub(crate) fn providers_changed(&self) {
         self.events
             .emit(events::AI_PROVIDERS_CHANGED, serde_json::Value::Null);
+    }
+
+    /// Look for the agents Quark knows by name and add a provider for each
+    /// one found that has none yet (and that the user has not removed).
+    async fn look_for_agents(&self) -> Vec<AgentStatus> {
+        let found = self.agents.detect().await;
+        let ids: Vec<String> = found
+            .iter()
+            .filter(|agent| agent.program.is_some())
+            .map(|agent| agent.id.clone())
+            .collect();
+        match self.registry.adopt_agents(&ids) {
+            Ok(added) if !added.is_empty() => log::info!("added the agents {}", added.join(", ")),
+            Ok(_) => {}
+            Err(error) => log::warn!("an agent could not be added: {}", error.message),
+        }
+        // What was found is news to the interface either way.
+        self.providers_changed();
+        self.agent_statuses()
+    }
+
+    /// The agents Quark knows by name, each with the provider that uses it.
+    fn agent_statuses(&self) -> Vec<AgentStatus> {
+        let providers = self.registry.list();
+        let mut found = self.agents.found();
+        for agent in &mut found {
+            agent.provider_id = providers
+                .iter()
+                .find(|provider| {
+                    provider.kind.is_agent() && provider.preset_id.as_deref() == Some(&agent.id)
+                })
+                .map(|provider| provider.id.clone());
+        }
+        found
     }
 
     fn oauth_progress(&self, progress: &OAuthProgress) {
@@ -279,7 +361,8 @@ impl AiService {
     }
 
     /// Create the harness. Unusable `default_headers` are left out with a
-    /// note in the log.
+    /// note in the log. The agents this machine has (Claude Code, Codex)
+    /// are looked for in the background and added as providers.
     pub fn with_options(
         paths: AiPaths,
         events: Arc<dyn EventSink>,
@@ -287,14 +370,19 @@ impl AiService {
         runtime: tokio::runtime::Handle,
         options: AiOptions,
     ) -> Arc<AiService> {
-        Self::build(
+        let service = Self::build(
             paths,
             events,
             host,
             runtime,
             options,
             providers::process_env(),
-        )
+        );
+        let inner = Arc::clone(&service.inner);
+        service.inner.runtime.spawn(async move {
+            inner.look_for_agents().await;
+        });
+        service
     }
 
     pub(crate) fn build(
@@ -304,6 +392,28 @@ impl AiService {
         runtime: tokio::runtime::Handle,
         options: AiOptions,
         env: providers::EnvLookup,
+    ) -> Arc<AiService> {
+        Self::build_with(
+            paths,
+            events,
+            host,
+            runtime,
+            options,
+            env,
+            Agents::of_this_machine(),
+        )
+    }
+
+    /// [`AiService::build`] with the agents given: tests say which ones are
+    /// "installed" and put agents of their own behind them.
+    pub(crate) fn build_with(
+        paths: AiPaths,
+        events: Arc<dyn EventSink>,
+        host: Arc<dyn ToolHost>,
+        runtime: tokio::runtime::Handle,
+        options: AiOptions,
+        env: providers::EnvLookup,
+        agents: Agents,
     ) -> Arc<AiService> {
         let headers =
             net::header_map(&options.default_headers, "default headers").unwrap_or_else(|error| {
@@ -331,19 +441,25 @@ impl AiService {
                     user: paths.user_dir.clone(),
                     home: paths.home_dir.clone(),
                 },
+                agents: Arc::new(agents),
+                project: crate::instructions::Known::default(),
                 events,
                 host,
                 runtime,
                 http,
                 registry: Registry::load(&paths.config_dir, env, resource.clone()),
                 sessions: SessionStore::new(&paths.data_dir),
+                blobs: Blobs::new(&paths.data_dir),
                 oauth: OAuthConfig { issuer, resource },
                 refresh: tokio::sync::Mutex::new(()),
                 ollama: OllamaCache::default(),
                 active: Mutex::new(HashMap::new()),
+                queue: Mutex::new(HashMap::new()),
                 allowed: Mutex::new(HashMap::new()),
                 sign_in: Mutex::new(None),
                 instructions: Mutex::new(String::new()),
+                co_author: Mutex::new(None),
+                commit_writer: Mutex::new(None),
                 generate_titles: options.generate_titles,
                 counter: AtomicU64::new(0),
             }),
@@ -354,6 +470,46 @@ impl AiService {
     /// prompt.
     pub fn set_instructions(&self, text: String) {
         *self.inner.instructions.lock() = text;
+    }
+
+    /// The line that credits the model in the commit messages the
+    /// assistant writes, with `{model}` standing for the model's name;
+    /// `None` when the user wants no such line (which is the default).
+    pub fn set_co_author(&self, line: Option<String>) {
+        *self.inner.co_author.lock() = line
+            .map(|line| line.trim().to_owned())
+            .filter(|line| !line.is_empty());
+    }
+
+    // ----- Commit messages ------------------------------------------------
+
+    /// Have a model write the message for the commit the user is about to
+    /// make, from what the IDE says that commit would record. Nothing is
+    /// committed: the message is returned for the user to read and change.
+    /// Asking again while a message is being written stops the earlier one.
+    pub async fn commit_message(&self, request: AiCommitRequest) -> Result<String> {
+        let inner = &self.inner;
+        let ticket = inner.counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel = CancellationToken::new();
+        if let Some((_, earlier)) = inner.commit_writer.lock().replace((ticket, cancel.clone())) {
+            earlier.cancel();
+        }
+        let outcome = crate::commit::write(inner, &request, &cancel).await;
+        let mut writer = inner.commit_writer.lock();
+        if writer
+            .as_ref()
+            .is_some_and(|(current, _)| *current == ticket)
+        {
+            *writer = None;
+        }
+        outcome
+    }
+
+    /// Stop writing a commit message, if one is being written.
+    pub fn cancel_commit_message(&self) {
+        if let Some((_, cancel)) = self.inner.commit_writer.lock().take() {
+            cancel.cancel();
+        }
     }
 
     // ----- Providers ------------------------------------------------------
@@ -371,14 +527,40 @@ impl AiService {
     /// Create a provider (no `id`) or change one.
     pub async fn save_provider(&self, input: ProviderInput) -> Result<ProviderConfig> {
         let config = self.inner.registry.save(input)?;
+        if config.kind.is_agent() && !config.enabled {
+            // Switched off, an agent does not go on running. One whose
+            // command changed is started afresh when it is next used.
+            self.inner.agents.stop(&config.id);
+        }
         self.inner.providers_changed();
         Ok(config)
     }
 
+    /// The agents Quark knows how to start (Claude Code, Codex): what was
+    /// found of each on this machine when it was last looked for, and the
+    /// provider that uses it.
+    pub fn agents(&self) -> Vec<AgentStatus> {
+        self.inner.agent_statuses()
+    }
+
+    /// Look for those agents again. One that is found and has no provider
+    /// yet gets one, unless the user removed it before.
+    pub async fn detect_agents(&self) -> Vec<AgentStatus> {
+        self.inner.look_for_agents().await
+    }
+
+    /// The commands the harness of an agent understands, called with a
+    /// slash at the start of a message. Known once a conversation with the
+    /// agent has begun.
+    pub fn agent_commands(&self, provider_id: &str) -> Vec<AiCommand> {
+        self.inner.agents.commands(provider_id)
+    }
+
     /// Remove a provider and its stored secrets. A ChatGPT sign-in is
-    /// revoked.
+    /// revoked, an agent stopped.
     pub async fn delete_provider(&self, id: &str) -> Result<()> {
         let credential = self.inner.registry.delete(id)?;
+        self.inner.agents.stop(id);
         self.inner.providers_changed();
         if let Some(credential) = credential {
             oauth::revoke(&self.inner.oauth, &self.inner.http, &credential).await;
@@ -386,10 +568,93 @@ impl AiService {
         Ok(())
     }
 
-    /// Check that the provider's server answers and list its models.
+    /// Start the agent of `provider`, open a session with it and read the
+    /// models it offers there. Returns them with what the agent calls
+    /// itself.
+    async fn ask_agent(
+        &self,
+        provider: &StoredProvider,
+    ) -> std::result::Result<(Vec<ModelInfo>, String), String> {
+        let inner = &self.inner;
+        // Without an open folder a scratch one will do: nothing is asked
+        // of the agent there.
+        let scratch;
+        let cwd = match inner.host.workspace_root() {
+            Some(root) => root,
+            None => {
+                scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
+                scratch.path().to_owned()
+            }
+        };
+        let cancel = CancellationToken::new();
+        let connection = inner
+            .agents
+            .connect(provider, &cwd, &inner.runtime, &cancel)
+            .await?;
+        let said = match &connection.info.agent_info {
+            Some(info) => format!(
+                "{} {}",
+                info.title.as_deref().unwrap_or(&info.name),
+                info.version
+            ),
+            None => provider.name.clone(),
+        };
+        let probe = crate::store::new_id("probe");
+        let (live, _) = match inner
+            .agents
+            .open(&connection, &probe, None, &cwd, None)
+            .await
+        {
+            Ok(opened) => opened,
+            Err(acp::OpenError::SignIn) => {
+                let how = acp::launch::known_for(provider)
+                    .map_or("Sign in with the agent's own program.", |agent| {
+                        agent.sign_in
+                    });
+                return Err(format!("{said} answers, but is not signed in. {how}"));
+            }
+            Err(acp::OpenError::Other(problem)) => {
+                return Err(format!(
+                    "{said} answers, but could not open a session: {problem}"
+                ));
+            }
+        };
+        let models = acp::models_of(&live.options);
+        Agents::close(&connection, live);
+        match inner.registry.set_discovered(&provider.id, models.clone()) {
+            Ok(true) => inner.providers_changed(),
+            Ok(false) => {}
+            Err(error) => log::warn!("the model list could not be saved: {}", error.message),
+        }
+        Ok((models, said))
+    }
+
+    /// Check that the provider's server answers and list its models. An
+    /// agent is started for it and asked.
     pub async fn probe_provider(&self, id: &str) -> Result<ProviderProbe> {
         let provider = self.inner.registry.get(id)?;
         let started = Instant::now();
+        if provider.kind.is_agent() {
+            let outcome = self.ask_agent(&provider).await;
+            let latency_ms = Some(u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX));
+            return Ok(match outcome {
+                Ok((models, said)) => ProviderProbe {
+                    ok: true,
+                    message: match models.len() {
+                        1 => format!("Started {said}. It chooses its model itself."),
+                        count => format!("Started {said}. {count} models are available."),
+                    },
+                    models,
+                    latency_ms,
+                },
+                Err(message) => ProviderProbe {
+                    ok: false,
+                    message,
+                    models: Vec::new(),
+                    latency_ms,
+                },
+            });
+        }
         let outcome = self.inner.discover(&provider).await;
         let latency_ms = Some(u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX));
         Ok(match outcome {
@@ -424,6 +689,12 @@ impl AiService {
         let known = provider.effective_models();
         if !refresh && !known.is_empty() {
             return Ok(known);
+        }
+        if provider.kind.is_agent() {
+            return match self.ask_agent(&provider).await {
+                Ok((models, _)) => Ok(models),
+                Err(problem) => Err(Error::other(problem)),
+            };
         }
         match self.inner.discover(&provider).await {
             // The user's own list, when there is one, stays in charge.
@@ -538,8 +809,14 @@ impl AiService {
         self.inner.sessions.list(workspace)
     }
 
+    /// A conversation as it stands now: what is stored of it, the messages
+    /// that wait in it, and whether its work was cut off by closing Quark.
     pub fn session(&self, id: &str) -> Result<AiSession> {
-        Ok(self.inner.sessions.get(id)?.session)
+        let stored = self.inner.sessions.get(id)?;
+        let mut session = stored.session;
+        session.queued = turns::queued(&self.inner, id);
+        session.interrupted = stored.running && !self.is_busy(id);
+        Ok(session)
     }
 
     pub fn create_session(&self, workspace: Option<String>) -> Result<AiSession> {
@@ -548,8 +825,26 @@ impl AiService {
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
         self.cancel(id);
+        turns::forget(&self.inner, id);
+        self.inner.agents.forget(id);
         self.inner.allowed.lock().remove(id);
-        self.inner.sessions.delete(id)
+        self.inner.sessions.delete(id)?;
+        self.inner.blobs.delete_session(id);
+        Ok(())
+    }
+
+    /// Take back what the assistant's file tools changed in the latest turn
+    /// that is not undone yet: the files are as they were before that
+    /// turn. What commands changed that the assistant ran is not known and
+    /// stays.
+    pub async fn undo_changes(&self, session_id: &str) -> Result<AiCheckpoint> {
+        checkpoints::travel(&self.inner, session_id, true).await
+    }
+
+    /// Bring back the changes that [`AiService::undo_changes`] took back
+    /// last.
+    pub async fn redo_changes(&self, session_id: &str) -> Result<AiCheckpoint> {
+        checkpoints::travel(&self.inner, session_id, false).await
     }
 
     pub fn rename_session(&self, id: &str, title: &str) -> Result<()> {
@@ -567,103 +862,174 @@ impl AiService {
 
     // ----- Conversation ------------------------------------------------------------
 
-    /// Record the user's message and start answering it. Returns as soon as
-    /// the turn runs; the rest arrives as [`events::AI_EVENT`].
+    /// Take in the user's message. In an idle session it is recorded and
+    /// answered: this returns as soon as the turn runs, and the rest
+    /// arrives as [`events::AI_EVENT`]. While the assistant works the
+    /// message waits its turn instead ([`AiEvent::Queue`]) and is sent when
+    /// the turn in progress has ended well; [`AiService::steer`] sends it
+    /// at once.
+    ///
+    /// `/goal …` at the start of a message sets what the conversation works
+    /// towards: the assistant is sent back to it, turn after turn, until it
+    /// says the goal is met or cannot be. `/goal clear` ends that.
     pub async fn send(&self, request: AiSendRequest) -> Result<()> {
-        let inner = &self.inner;
         if request.text.trim().is_empty() && request.attachments.is_empty() {
             return Err(Error::invalid("Write a message first."));
         }
-        let stored = inner.sessions.get(&request.session_id)?;
-        let provider = inner.registry.get(&request.provider_id).map_err(|_| {
-            Error::invalid("Choose a provider first: open Settings, then Providers, and add one.")
-        })?;
-        if !provider.enabled {
-            return Err(Error::invalid(format!(
-                "{} is switched off. Switch it on in Settings, under Providers.",
-                provider.name
-            )));
-        }
-        if request.model.trim().is_empty() {
-            return Err(Error::invalid("Choose a model first."));
-        }
-        // Claim the session before anything is awaited.
-        let cancel = CancellationToken::new();
-        {
-            let mut active = inner.active.lock();
-            if active.contains_key(&request.session_id) {
-                return Err(Error::invalid(
-                    "The assistant is still working on the previous message. Wait for it or stop it.",
-                ));
+        // An agent has commands of its own, `/goal` among them: what begins
+        // with a slash is its harness's to read.
+        if !turns::is_agent(&self.inner, &request) {
+            match turns::goal_command(&request.text) {
+                // Said and done, also while the assistant works.
+                Some(GoalCommand::Clear) => return self.clear_goal(&request.session_id),
+                Some(GoalCommand::Missing) => return Err(Error::invalid(turns::GOAL_USAGE)),
+                Some(GoalCommand::Set(_)) if request.mode != AiMode::Agent => {
+                    return Err(Error::invalid(
+                        "A goal needs the assistant to act: switch it to Agent mode first.",
+                    ));
+                }
+                _ => {}
             }
-            active.insert(
-                request.session_id.clone(),
-                ActiveTurn {
-                    cancel: cancel.clone(),
-                    pending: HashMap::new(),
-                    approval: request.approval,
-                },
-            );
         }
-        // What the message points at with `@` and `$` comes along with what
-        // was attached to it.
-        let root = inner.host.workspace_root();
-        let known_skills = skills::discover(root.as_deref(), &inner.skills);
-        let mut attachments = request.attachments.clone();
-        attachments.extend(mentions::resolve(
-            &request.text,
-            root.as_deref(),
-            &known_skills,
-            &attachments,
-        ));
-        let context =
-            prompt::expand_attachments(inner.host.as_ref(), &attachments, &known_skills).await;
-        let mut parts = Vec::with_capacity(1 + attachments.len());
-        if !request.text.is_empty() {
-            parts.push(AiPart::Text {
-                text: request.text.clone(),
-            });
-        }
-        parts.extend(
-            attachments
-                .into_iter()
-                .map(|attachment| AiPart::Attachment { attachment }),
-        );
-        let message = AiMessage {
-            id: new_id("m"),
-            role: AiRole::User,
-            parts,
-            created_ms: now_ms(),
-            model: None,
-            usage: None,
-            error: None,
+        turns::submit(&self.inner, request).await
+    }
+
+    /// Send a message that waits its turn now. While the assistant works
+    /// this interrupts it: the turn is stopped, and the message follows at
+    /// once, told to the model as an interruption.
+    pub async fn steer(&self, session_id: &str, queued_id: &str) -> Result<()> {
+        turns::steer(&self.inner, session_id, queued_id).await
+    }
+
+    /// Take a message that waits its turn out of the queue.
+    pub fn unqueue(&self, session_id: &str, queued_id: &str) -> Result<()> {
+        turns::unqueue(&self.inner, session_id, queued_id)
+    }
+
+    /// Drop the goal of a conversation: when the turn in progress ends, the
+    /// assistant is not sent back to work.
+    pub fn clear_goal(&self, session_id: &str) -> Result<()> {
+        turns::clear_goal(&self.inner, session_id)
+    }
+
+    /// Take up the work of a conversation that was cut off by closing
+    /// Quark: tool calls that never finished are said to have been cut off,
+    /// and the turn goes on from there. The text of `request` is not used.
+    pub async fn resume(&self, request: AiSendRequest) -> Result<()> {
+        let inner = &self.inner;
+        let stored = inner.sessions.get(&request.session_id)?;
+        let turn = stored
+            .session
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == AiRole::User)
+            .map(|message| message.id.clone());
+        let (Some(turn), true) = (turn, stored.running) else {
+            return Err(Error::invalid(
+                "Nothing was cut off in this conversation: there is no work to take up.",
+            ));
         };
-        let first = stored.session.messages.is_empty();
-        let title = first.then(|| agent::quick_title(&request.text)).flatten();
-        let saved = inner.sessions.update(&request.session_id, |stored| {
-            stored.session.messages.push(message.clone());
+        let (provider, cancel) = turns::claim(inner, &request)?;
+        let closed = inner.sessions.update(&request.session_id, |stored| {
             stored.session.provider_id = Some(request.provider_id.clone());
             stored.session.model = Some(request.model.clone());
             stored.session.mode = request.mode;
-            if !context.is_empty() {
-                stored.context.insert(message.id.clone(), context);
-            }
-            if let Some(title) = &title {
-                stored.session.title = title.clone();
-            }
+            turns::unfinished_calls(&mut stored.session.messages, &mut stored.tool_outputs)
         });
-        if let Err(error) = saved {
-            inner.active.lock().remove(&request.session_id);
-            return Err(error);
-        }
-        inner.emit_ai(&request.session_id, AiEvent::UserMessage { message });
-        if let Some(title) = title {
-            inner.emit_ai(&request.session_id, AiEvent::TitleChanged { title });
+        let closed = match closed {
+            Ok(closed) => closed,
+            Err(error) => {
+                inner.active.lock().remove(&request.session_id);
+                return Err(error);
+            }
+        };
+        for (call_id, result) in closed {
+            inner.emit_ai(
+                &request.session_id,
+                AiEvent::ToolResult {
+                    call_id,
+                    status: ToolStatus::Failed,
+                    result,
+                },
+            );
         }
         let task = Arc::clone(inner);
-        inner
-            .runtime
-            .spawn(agent::run_turn(task, request, provider, cancel, first));
+        inner.runtime.spawn(agent::run_turn(
+            task,
+            request,
+            turn,
+            provider,
+            cancel,
+            false,
+            Begin::Resume,
+        ));
+        Ok(())
+    }
+
+    /// Go on with a turn that ended in an error, without a new message:
+    /// the request that failed is made again, with the conversation as it
+    /// stands. What a failed answer had got to is taken out first, so that
+    /// the model starts that answer afresh; everything before it (the
+    /// tools it ran, what they returned) stays. The text of `request` is
+    /// not used.
+    pub async fn retry(&self, request: AiSendRequest) -> Result<()> {
+        let inner = &self.inner;
+        let stored = inner.sessions.get(&request.session_id)?;
+        let Some(turn) = stored
+            .session
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == AiRole::User)
+            .map(|message| message.id.clone())
+        else {
+            return Err(Error::invalid(
+                "There is nothing to try again: the conversation has no message yet.",
+            ));
+        };
+        let (provider, cancel) = turns::claim(inner, &request)?;
+        let removed = inner.sessions.update(&request.session_id, |stored| {
+            let messages = &mut stored.session.messages;
+            let keep = messages
+                .iter()
+                .rposition(|message| message.role != AiRole::Assistant || message.error.is_none())
+                .map_or(0, |last| last + 1);
+            let removed: Vec<String> = messages.drain(keep..).map(|message| message.id).collect();
+            for id in &removed {
+                stored.replay.remove(id);
+            }
+            stored.session.provider_id = Some(request.provider_id.clone());
+            stored.session.model = Some(request.model.clone());
+            stored.session.mode = request.mode;
+            stored.running = true;
+            removed
+        });
+        let removed = match removed {
+            Ok(removed) => removed,
+            Err(error) => {
+                inner.active.lock().remove(&request.session_id);
+                return Err(error);
+            }
+        };
+        if !removed.is_empty() {
+            inner.emit_ai(
+                &request.session_id,
+                AiEvent::MessagesRemoved {
+                    message_ids: removed,
+                },
+            );
+        }
+        let task = Arc::clone(inner);
+        inner.runtime.spawn(agent::run_turn(
+            task,
+            request,
+            turn,
+            provider,
+            cancel,
+            false,
+            Begin::Retry,
+        ));
         Ok(())
     }
 
@@ -676,37 +1042,109 @@ impl AiService {
 
     /// Answer a tool call that waits for approval.
     pub fn decide(&self, session_id: &str, call_id: &str, decision: ToolDecision) -> Result<()> {
-        let waiting = self
-            .inner
-            .active
-            .lock()
-            .get_mut(session_id)
-            .and_then(|turn| turn.pending.remove(call_id));
-        let Some((tool, answer)) = waiting else {
-            return Err(Error::not_found(
+        let waiting = {
+            let mut active = self.inner.active.lock();
+            let pending = active.get_mut(session_id).map(|turn| &mut turn.pending);
+            match pending {
+                // A question is answered with `answer`, not allowed.
+                Some(pending)
+                    if matches!(
+                        pending.get(call_id),
+                        Some(Waiting::Consent(..) | Waiting::Choice { .. })
+                    ) =>
+                {
+                    pending.remove(call_id)
+                }
+                _ => None,
+            }
+        };
+        match waiting {
+            Some(Waiting::Consent(tool, answer)) => {
+                if decision == ToolDecision::AllowSession {
+                    self.inner
+                        .allowed
+                        .lock()
+                        .entry(session_id.to_owned())
+                        .or_default()
+                        .insert(tool);
+                }
+                // The turn may have been cancelled in this very moment.
+                let _ = answer.send(decision);
+                Ok(())
+            }
+            // An agent asked: it is given the one of its own answers that
+            // says the same. What "always" covers is the agent's to keep.
+            Some(Waiting::Choice {
+                choices, answer, ..
+            }) => {
+                let _ = answer.send(choice_for(&choices, decision));
+                Ok(())
+            }
+            _ => Err(Error::not_found(
                 "This action is no longer waiting for an answer.",
+            )),
+        }
+    }
+
+    /// Answer an agent that asks before it acts with one of the answers it
+    /// offers ([`AiEvent::Choices`]).
+    pub fn choose(&self, session_id: &str, call_id: &str, choice_id: &str) -> Result<()> {
+        let mut active = self.inner.active.lock();
+        let pending = active.get_mut(session_id).map(|turn| &mut turn.pending);
+        let offered = match pending.as_ref().and_then(|pending| pending.get(call_id)) {
+            Some(Waiting::Choice { choices, .. }) => {
+                choices.iter().any(|choice| choice.id == choice_id)
+            }
+            _ => {
+                return Err(Error::not_found(
+                    "This action is no longer waiting for an answer.",
+                ));
+            }
+        };
+        if !offered {
+            return Err(Error::invalid("The agent does not offer this answer."));
+        }
+        if let Some(Waiting::Choice { answer, .. }) =
+            pending.and_then(|pending| pending.remove(call_id))
+        {
+            // The turn may have been cancelled in this very moment.
+            let _ = answer.send(Some(choice_id.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Answer the questions the assistant put with its `ask_user` tool:
+    /// one answer per question, in their order. An answer without anything
+    /// in it passes its question over.
+    pub fn answer(&self, session_id: &str, call_id: &str, answers: Vec<AiAnswer>) -> Result<()> {
+        let waiting = {
+            let mut active = self.inner.active.lock();
+            let pending = active.get_mut(session_id).map(|turn| &mut turn.pending);
+            match pending {
+                Some(pending) if matches!(pending.get(call_id), Some(Waiting::Answers(_))) => {
+                    pending.remove(call_id)
+                }
+                _ => None,
+            }
+        };
+        let Some(Waiting::Answers(answer)) = waiting else {
+            return Err(Error::not_found(
+                "These questions are no longer waiting for an answer.",
             ));
         };
-        if decision == ToolDecision::AllowSession {
-            self.inner
-                .allowed
-                .lock()
-                .entry(session_id.to_owned())
-                .or_default()
-                .insert(tool);
-        }
         // The turn may have been cancelled in this very moment.
-        let _ = answer.send(decision);
+        let _ = answer.send(answers);
         Ok(())
     }
 
     /// Change what the turn in progress may do without asking. Calls that
     /// are waiting for an answer and need none under the new policy go
     /// ahead at once: switching to "never ask" (YOLO mode) while the
-    /// assistant waits is saying yes.
+    /// assistant waits is saying yes. Questions go on waiting: nobody but
+    /// the user can answer those.
     pub fn set_approval(&self, session_id: &str, policy: ApprovalPolicy) {
         let servers = self.inner.mcp.snapshot();
-        let released: Vec<oneshot::Sender<ToolDecision>> = {
+        let released: Vec<Waiting> = {
             let mut active = self.inner.active.lock();
             let Some(turn) = active.get_mut(session_id) else {
                 return;
@@ -715,20 +1153,37 @@ impl AiService {
             let free: Vec<String> = turn
                 .pending
                 .iter()
-                .filter(|(_, (tool, _))| {
-                    !tools::class_of(tool, &servers)
-                        .is_some_and(|class| class.needs_approval(policy))
+                .filter(|(_, waiting)| match waiting {
+                    Waiting::Consent(tool, _) => !tools::class_of(tool, &servers)
+                        .is_some_and(|class| class.needs_approval(policy)),
+                    Waiting::Answers(_) => false,
+                    // What an agent asks: everything under "never ask",
+                    // changes to files under "edit files freely".
+                    Waiting::Choice { changes, .. } => match policy {
+                        ApprovalPolicy::Auto => true,
+                        ApprovalPolicy::AutoEdit => *changes,
+                        ApprovalPolicy::Ask => false,
+                    },
                 })
                 .map(|(call_id, _)| call_id.clone())
                 .collect();
             free.iter()
                 .filter_map(|call_id| turn.pending.remove(call_id))
-                .map(|(_, answer)| answer)
                 .collect()
         };
-        for answer in released {
+        for waiting in released {
             // The turn may have been cancelled in this very moment.
-            let _ = answer.send(ToolDecision::AllowOnce);
+            match waiting {
+                Waiting::Consent(_, answer) => {
+                    let _ = answer.send(ToolDecision::AllowOnce);
+                }
+                Waiting::Choice {
+                    choices, answer, ..
+                } => {
+                    let _ = answer.send(choice_for(&choices, ToolDecision::AllowOnce));
+                }
+                Waiting::Answers(_) => {}
+            }
         }
     }
 
@@ -807,6 +1262,7 @@ impl AiService {
     /// Files changed on disk. When one of them configures MCP servers, the
     /// servers are brought in line with it.
     pub fn files_changed(&self, paths: &[String]) {
+        self.inner.project.forget(paths);
         if paths
             .iter()
             .any(|path| self.inner.mcp.is_config_file(std::path::Path::new(path)))
@@ -815,9 +1271,11 @@ impl AiService {
         }
     }
 
-    /// Stop the MCP servers and wait for them to be gone. Call it before the
-    /// application exits, so that no server outlives it.
+    /// Stop the agents and the MCP servers, and wait for the servers to be
+    /// gone. Call it before the application exits, so that nothing Quark
+    /// started outlives it.
     pub async fn shutdown(&self) {
+        self.inner.agents.shutdown();
         self.inner.mcp.shutdown().await;
     }
 }

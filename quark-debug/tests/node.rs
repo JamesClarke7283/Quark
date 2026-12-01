@@ -157,6 +157,7 @@ fn spec(script: &Path, args: &[&str]) -> DebugSpec {
         stop_on_entry: false,
         pre_command: None,
         cargo_artifact: false,
+        tests: false,
     }
 }
 
@@ -247,7 +248,10 @@ async fn breakpoints_stepping_variables_and_output() {
         Some("a")
     );
     assert_eq!(variable(&arguments, "b").value, "0");
-    assert_eq!(variable(&arguments, "sum").value, "<value unavailable>");
+    // Declared further down and not initialised yet, which the runtime says
+    // from Node 22 on; Node 20 reports such a binding as `undefined`.
+    let sum = &variable(&arguments, "sum").value;
+    assert!(sum == "<value unavailable>" || sum == "undefined", "{sum}");
 
     // The module's variables: an object, an array, a class instance, a
     // closure.

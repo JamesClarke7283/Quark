@@ -305,7 +305,8 @@ async fn servers_a_folder_defines_wait_for_the_user() {
         Some(
             bench
                 .root()
-                .join(".quark/mcp.json")
+                .join(".quark")
+                .join("mcp.json")
                 .to_string_lossy()
                 .as_ref()
         )

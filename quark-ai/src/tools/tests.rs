@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc};
 
 use quark_protocol::ai::ApprovalPolicy;
 use serde_json::{Value, json};
@@ -38,6 +38,8 @@ fn context(host: Arc<FakeHost>, user: &Path) -> ToolContext {
             user: user.to_path_buf(),
             home: None,
         },
+        journal: None,
+        told: Default::default(),
         host,
         http,
         cancel: CancellationToken::new(),
@@ -299,7 +301,12 @@ async fn files_are_written_edited_moved_and_deleted() {
     assert!(created.result.diff.as_deref().unwrap().contains("+# Guide"));
     assert_eq!(
         created.result.paths,
-        [bench.dir.path().join("docs/guide.md").to_string_lossy()]
+        [bench
+            .dir
+            .path()
+            .join("docs")
+            .join("guide.md")
+            .to_string_lossy()]
     );
     assert_eq!(bench.host.changed.lock().len(), 1);
 
@@ -429,6 +436,8 @@ async fn files_are_written_edited_moved_and_deleted() {
 #[cfg(unix)]
 #[tokio::test]
 async fn commands_run_in_the_shell_with_their_output_and_exit_code() {
+    use std::time::Duration;
+
     let bench = Bench::new();
     bench.write("sub/file.txt", "x");
     let out = bench
@@ -633,7 +642,7 @@ async fn the_browser_and_the_diagnostics_go_through_the_host() {
 
 #[test]
 fn tools_are_declared_for_strict_servers_and_classified_for_consent() {
-    let specs = specs(&Snapshot::default(), true);
+    let specs = specs(&Snapshot::default(), true, true);
     assert_eq!(specs.len(), infos().len());
     for spec in &specs {
         assert_eq!(spec.parameters["type"], "object", "{}", spec.name);
@@ -802,7 +811,7 @@ async fn skills_are_loaded_by_name_and_give_up_their_files() {
     // Loading a skill only reads; it is offered only when there are skills.
     assert_eq!(find("skill").unwrap().class, Class::Read);
     let named = |with_skills| -> Vec<String> {
-        specs(&Snapshot::default(), with_skills)
+        specs(&Snapshot::default(), with_skills, false)
             .into_iter()
             .map(|spec| spec.name)
             .collect()
@@ -870,7 +879,7 @@ async fn mcp_servers_are_connected_listed_and_removed_through_tools() {
     );
     assert_eq!(bench.err("mcp__fake__fail", json!({})).await, "It broke.");
     assert!(
-        specs(&servers, false)
+        specs(&servers, false, false)
             .iter()
             .any(|spec| spec.name == "mcp__fake__echo" && spec.description == "Say it back.")
     );
@@ -946,4 +955,148 @@ async fn mcp_servers_are_connected_listed_and_removed_through_tools() {
         assert!(!class.needs_approval(ApprovalPolicy::Auto));
     }
     bench.context.mcp.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_list_of_subtasks_is_a_checklist_and_says_what_is_wrong_with_it() {
+    let bench = Bench::new();
+    let outcome = bench
+        .call(
+            "update_tasks",
+            json!({ "tasks": [
+                { "title": "  Read the parser ", "status": "completed" },
+                { "title": "Fix the token\nand more", "status": "in_progress" },
+                { "title": "", "status": "pending" },
+                { "title": "Run the tests" }
+            ] }),
+        )
+        .await;
+    assert!(outcome.result.ok);
+    assert_eq!(
+        outcome.result.output,
+        "[x] Read the parser\n[~] Fix the token\n[ ] Run the tests"
+    );
+    assert_eq!(outcome.model_output, "Recorded: 1 of 3 done.");
+    let wrong = bench
+        .call(
+            "update_tasks",
+            json!({ "tasks": [{ "title": "A", "status": "blocked" }] }),
+        )
+        .await;
+    assert!(!wrong.result.ok);
+    assert!(
+        wrong.model_output.contains("\"blocked\" is not a status"),
+        "{}",
+        wrong.model_output
+    );
+    let empty = bench.call("update_tasks", json!({})).await;
+    assert!(
+        empty.model_output.contains("takes the whole list"),
+        "{}",
+        empty.model_output
+    );
+    assert_eq!(
+        summarize(
+            "update_tasks",
+            r#"{"tasks":[{"title":"A","status":"done"},{"title":"B","status":"pending"}]}"#,
+            None
+        ),
+        "Tasks: 1 of 2 done"
+    );
+    assert_eq!(
+        summarize(
+            "subagent",
+            r#"{"description":"Map the modules","prompt":"…"}"#,
+            None
+        ),
+        "Subagent: Map the modules"
+    );
+    // The schema says what a list is made of.
+    let specs = specs(&Snapshot::default(), false, false);
+    let tasks = specs
+        .iter()
+        .find(|tool| tool.name == "update_tasks")
+        .unwrap();
+    assert_eq!(
+        tasks.parameters["properties"]["tasks"]["items"]["properties"]["status"]["enum"],
+        json!(["pending", "in_progress", "done"])
+    );
+    // A subagent has the tools for work, not those for running the show.
+    let sub: Vec<String> = subagent_specs(&Snapshot::default(), true)
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert!(sub.contains(&"edit_file".to_owned()) && sub.contains(&"skill".to_owned()));
+    for own in ["ask_user", "update_tasks", "subagent", "finish_goal"] {
+        assert!(!sub.contains(&own.to_owned()), "{own}");
+        assert!(!subagent_may(own));
+    }
+    assert!(subagent_may("run_command"));
+}
+
+#[tokio::test]
+async fn a_directorys_own_instructions_come_with_the_first_file_touched_there() {
+    let bench = Bench::new();
+    let root = bench.dir.path();
+    std::fs::create_dir_all(root.join("web/app")).unwrap();
+    std::fs::write(root.join("AGENTS.md"), "Root rules.").unwrap();
+    std::fs::write(root.join("web/AGENTS.md"), "Web rules.").unwrap();
+    std::fs::write(root.join("web/app/AGENTS.md"), "App rules.").unwrap();
+    std::fs::write(root.join("web/index.html"), "<p></p>\n").unwrap();
+    std::fs::write(root.join("web/app/main.ts"), "export {};\n").unwrap();
+    std::fs::write(root.join("README.md"), "Read me.\n").unwrap();
+    // At the root nothing is added: its file is part of every request.
+    let outcome = bench
+        .call("read_file", json!({ "path": "README.md" }))
+        .await;
+    assert!(!outcome.model_output.contains("Note from the IDE"));
+    // Below `web/`, that directory's file comes along, for the model only…
+    let outcome = bench
+        .call("read_file", json!({ "path": "web/index.html" }))
+        .await;
+    assert!(
+        outcome.model_output.ends_with("Web rules."),
+        "{}",
+        outcome.model_output
+    );
+    assert!(
+        outcome
+            .model_output
+            .contains("files under `web/` have instructions of their own, in web/AGENTS.md")
+    );
+    assert!(!outcome.result.output.contains("Web rules."));
+    // …once: the model has it now.
+    let again = bench
+        .call(
+            "edit_file",
+            json!({ "path": "web/index.html", "old_string": "<p></p>", "new_string": "<p>x</p>" }),
+        )
+        .await;
+    assert!(again.result.ok && !again.model_output.contains("Web rules."));
+    // The closest file counts, also for a file that is only being written.
+    let outcome = bench
+        .call(
+            "write_file",
+            json!({ "path": "web/app/new.ts", "content": "1" }),
+        )
+        .await;
+    assert!(
+        outcome.model_output.ends_with("App rules."),
+        "{}",
+        outcome.model_output
+    );
+    // Reading the instructions themselves is being told.
+    let bench = Bench::new();
+    let root = bench.dir.path();
+    std::fs::create_dir_all(root.join("api")).unwrap();
+    std::fs::write(root.join("api/AGENTS.md"), "Api rules.").unwrap();
+    std::fs::write(root.join("api/routes.rs"), "fn x() {}\n").unwrap();
+    let outcome = bench
+        .call("read_file", json!({ "path": "api/AGENTS.md" }))
+        .await;
+    assert!(!outcome.model_output.contains("Note from the IDE"));
+    let outcome = bench
+        .call("read_file", json!({ "path": "api/routes.rs" }))
+        .await;
+    assert!(!outcome.model_output.contains("Note from the IDE"));
 }

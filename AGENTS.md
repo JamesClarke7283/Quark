@@ -45,21 +45,24 @@ Everything that would normally be a JavaScript library is Rust:
 **The one documented exception** concerns *other people's pages*, not the IDE:
 the embedded browser pane is a separate native webview that displays the web
 application under test. To let the assistant click, type and read such a page,
-the backend evaluates small automation scripts **inside that page**. They are
-string constants in `src-tauri/src/browser.rs`, they never execute in the IDE's
-own webview, and they must stay minimal. That webview has no capability
-(`src-tauri/capabilities/default.json` names the `main` webview only) and
-refuses to load the IDE's own origin: keep both true.
+and to let the user pin notes to it, the backend evaluates small scripts
+**inside that page**. They are string constants in `src-tauri/src/browser.rs`,
+they never execute in the IDE's own webview, and they must stay minimal. What
+such a script reports is the page talking: it is cut to size, shown to the
+user, and reaches the assistant only when the user sends it. That webview has
+no capability (`src-tauri/capabilities/default.json` names the `main` webview
+only) and refuses to load the IDE's own origin: keep both true.
 
 ## Other hard rules
 
 - **Prefer Rust-native libraries.** Parsing, linting, formatting, searching,
   diffing, terminal emulation and Git reads are done in-process with Rust
   crates. An external program is acceptable only where no Rust library does
-  the job (`rust-analyzer`, debuggers, `git` for network operations). It must
-  be detected at run time, be optional wherever possible, fail with a
-  `MissingTool` error that says how to install it, and be listed under
-  "System dependencies" in `README.md`.
+  the job (`rust-analyzer`, `gopls`, debuggers, `git` for network operations,
+  the harness of an agent such as Claude Code). It must be detected at run
+  time, be optional wherever possible, fail with a `MissingTool` error that
+  says how to install it, and be listed under "System dependencies" in
+  `README.md`.
 - **Licence.** Quark is GPL-3.0-or-later. Every source file starts with
 
   ```rust
@@ -82,14 +85,19 @@ refuses to load the IDE's own origin: keep both true.
   asks again. What the assistant may do unasked is the approval policy's
   business and nobody else's: a tool is classified in `quark-ai/src/tools`
   (`Class`), tools of MCP servers always count as acting, and "Never ask"
-  (YOLO mode) is the only setting under which nothing asks.
+  (YOLO mode) is the only setting under which nothing asks. A subagent has
+  nobody to ask, so what would need consent is refused to it. An agent that
+  runs in its own harness (Claude Code, Codex) decides there when to ask: the
+  policy selects the agent's mode and answers what it still asks
+  (`wanted_mode` and `allowed_unasked` in `quark-ai/src/acp/turn.rs`), and
+  nothing else says yes on the user's behalf.
 
 ## Repository map
 
 | Path             | Package          | Role                                                                 |
 | ---------------- | ---------------- | -------------------------------------------------------------------- |
 | `quark-protocol` | `quark-protocol` | Plain data types shared by backend and UI; event names; text indices |
-| `quark-syntax`   | `quark-syntax`   | Incremental lexical highlighting and per-language editing config     |
+| `quark-syntax`   | `quark-syntax`   | Incremental highlighting (lexers; parsers for TOML, YAML and JSON) and per-language editing config |
 | `quark-editor`   | `quark-editor`   | Editing model: rope buffer, multi-cursor, undo, find, snippets        |
 | `quark-theme`    | `quark-theme`    | Material Design 3 colour tokens from an accent colour                |
 | `quark-proc`     | `quark-proc`     | Tool lookup and child-process environment                            |
@@ -97,10 +105,10 @@ refuses to load the IDE's own origin: keep both true.
 | `quark-term`     | `quark-term`     | Pseudo-terminals                                                     |
 | `quark-run`      | `quark-run`      | Build/run task detection, `.quark/tasks.toml`, test explorer         |
 | `quark-git`      | `quark-git`      | Source control                                                       |
-| `quark-analysis` | `quark-analysis` | Native Python (Ruff) and JavaScript/TypeScript (oxc) analysis        |
-| `quark-lang`     | `quark-lang`     | Document store, LSP client, facade over native analysis              |
-| `quark-debug`    | `quark-debug`    | Debug Adapter Protocol client; inspector bridge for Node and Bun     |
-| `quark-ai`       | `quark-ai`       | AI harness: providers, presets, sessions, tools, skills, MCP servers, ChatGPT sign-in |
+| `quark-analysis` | `quark-analysis` | Native Python (Ruff) and JavaScript/TypeScript (oxc) analysis; JSON, TOML and YAML checks |
+| `quark-lang`     | `quark-lang`     | Document store, LSP client (rust-analyzer, gopls, optional Python and TypeScript servers), facade over native analysis |
+| `quark-debug`    | `quark-debug`    | Debug Adapter Protocol client (gdb, LLDB, debugpy, Delve); inspector bridge for Node and Bun |
+| `quark-ai`       | `quark-ai`       | AI harness: providers, presets, sessions, tools, subagents, skills, MCP servers, project instructions (`AGENTS.md`), commit messages, ChatGPT sign-in; Agent Client Protocol client for agents with a harness of their own |
 | `src-tauri`      | `quark`          | The desktop shell: Tauri commands that forward to the crates above   |
 | `src-ui`         | `quark-ui`       | The interface (Leptos → WebAssembly): shell, panels, editor view      |
 | `src-ui/crates/kit` | `quark-ui-kit` | The interface's foundation: IPC, commands, state, components, demo backend |
@@ -110,6 +118,16 @@ refuses to load the IDE's own origin: keep both true.
 `wasm32-unknown-unknown` and are used by the UI directly; keep them free of
 I/O, threads, clocks and native-only dependencies. All logic for a feature
 lives in its crate — `src-tauri` only forwards, `src-ui` only presents.
+
+`quark-syntax` runs on the interface's only thread, on every keystroke, on
+whatever the user has typed so far. A parser used there
+(`quark-syntax/src/parsed.rs`) has to be pure Rust, must not panic on any
+input — a panic takes the interface down — and stays behind the limits on
+size and nesting set there, with the lexer of the format to fall back on.
+After changing a parser or its version, run the soak test, which feeds each
+one a quarter of a million damaged documents — in a debug build, where an
+arithmetic overflow panics as it would in a debug build of the interface:
+`cargo test -p quark-syntax -- --ignored`.
 
 ## Conventions
 
@@ -183,7 +201,29 @@ lives in its crate — `src-tauri` only forwards, `src-ui` only presents.
 - **What a message points at is found in the backend.** `@path` and `$skill`
   are resolved by `quark-ai` from the text that was sent
   (`quark-ai/src/mentions.rs`); the list the message box offers is only a
-  convenience, and a mention typed by hand must keep working.
+  convenience, and a mention typed by hand must keep working. `/goal` is
+  read there too.
+- **What follows a turn is decided in the backend** (`quark-ai/src/turns.rs`):
+  the messages that wait, steering, the rounds of a goal. The end of one
+  turn and the start of the next happen under one lock, so nothing slips in
+  between; the interface sends (`ai_send` also while the assistant works)
+  and shows what it is told (`AiEvent::Queue`, `AiEvent::Goal`,
+  `TurnFinished { next }`), and never runs a queue of its own.
+- **An agent in its own harness is shown like the built-in one.** Claude
+  Code, Codex and any other agent that speaks the Agent Client Protocol go
+  through `quark-ai/src/acp`, which turns what the agent reports into the
+  same `AiEvent`s the built-in loop emits; the interface has one way of
+  showing a conversation and does not ask which kind it is, except to offer
+  the agent's own models, modes and slash commands. What an adapter writes
+  about the account it is signed in to (in notifications and on its standard
+  error) stays in memory, for telling the user why an agent stopped: never
+  log it and never send it anywhere.
+- **Project instructions are the backend's to read.** `AGENTS.md` is read by
+  `quark-ai/src/instructions.rs`: the root file goes into every request, and
+  the closest file further down is handed over when a file tool goes below
+  it. An agent in its own harness reads the files itself where its harness
+  does (`KnownAgent::reads_agents_md`) and is handed them when a session
+  opens where it does not.
 - **Columns in the editor** are not just characters: tabs, wide characters
   and inlay hints all take cells. Anything that turns a document position
   into a place on screen, or back, goes through `Doc::column`,
@@ -216,9 +256,10 @@ WebAssembly, and for the Windows-only code of the crates that need no C
 toolchain to check), the tests — the interface's own run natively with the
 rest — a build of the interface and of the application on Linux, Windows and
 macOS, and the checks behind the first rule of this file (no JavaScript
-sources, no `package.json`, no `snippets/` in the built interface). `.github/workflows/release.yml` builds the installers when a
-`v*` tag is pushed; Android and iOS are attempted there and may fail without
-failing the release.
+sources, no `package.json`, no `snippets/` in the built interface).
+`.github/workflows/release.yml` builds the installers when a `v*` tag is
+pushed; Android and iOS are attempted there and may fail without failing the
+release.
 
 ## Commands
 

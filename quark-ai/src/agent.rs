@@ -7,29 +7,41 @@
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use futures::future::join_all;
-use quark_protocol::ai::{
-    AiEvent, AiMessage, AiMode, AiPart, AiRole, AiSendRequest, ProviderKind, StopReason,
-    TokenUsage, ToolDecision, ToolResult, ToolStatus,
+use quark_protocol::{
+    ai::{
+        ASK_TOOL, AiEvent, AiMessage, AiMode, AiPart, AiQuestion, AiRole, AiSendRequest, GoalState,
+        ProviderKind, StopReason, TokenUsage, ToolDecision, ToolResult, ToolStatus,
+    },
+    settings::credit_line,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    acp::{self, Begin},
+    checkpoints::Journal,
     error::{Failure, FailureKind, OptionalField},
-    net,
+    instructions, net,
     prompt::{self, DECLINED},
     providers::StoredProvider,
-    service::Inner,
+    service::{Inner, Waiting},
     skills,
     store::{new_id, now_ms},
     tools::{self, Class, ToolContext, ToolOutcome},
-    wire::{self, Completion, Endpoint, Finish, ModelRequest, StreamEvent, WireMessage},
+    turns,
+    wire::{self, Completion, Endpoint, Finish, ModelRequest, StreamEvent, WireCall, WireMessage},
 };
 
 /// Model rounds per turn before the loop is taken to be running away.
 const MAX_ROUNDS: usize = 50;
 /// Repeats of a request that failed before any output arrived.
 const MAX_RETRIES: u32 = 3;
+/// Times a conversation the server found too long is cut down and sent
+/// again, and what is left of it each time, in tenths.
+const MAX_SQUEEZES: u32 = 4;
+const SQUEEZE_TO: usize = 6;
+/// A conversation shorter than this is not cut down further.
+const SQUEEZE_FLOOR: usize = 6000;
 /// Deltas are gathered for this long before they are passed on.
 const COALESCE: Duration = Duration::from_millis(30);
 /// How long a tool gets to wind down after the user cancelled.
@@ -38,6 +50,14 @@ const TITLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a turn waits for MCP servers that are still starting before it
 /// goes ahead without their tools; they join in a later round.
 const MCP_WAIT: Duration = Duration::from_secs(8);
+/// Model rounds a subagent gets for its task.
+const SUB_ROUNDS: usize = 40;
+/// How many of a subagent's steps its card lists: the latest ones.
+const SUB_STEPS_SHOWN: usize = 12;
+/// What a subagent is told when it wants to do what needs the user's word.
+const SUB_NEEDS_CONSENT: &str = "This needs the user's consent, which a subagent cannot ask \
+                                 for. Do without it, or say in your report what you would have \
+                                 done.";
 
 /// A title from the user's first message: its first line, shortened.
 pub(crate) fn quick_title(text: &str) -> Option<String> {
@@ -97,8 +117,12 @@ impl Round {
 struct Turn<'a> {
     inner: &'a Arc<Inner>,
     request: &'a AiSendRequest,
+    /// The id of the user message the turn answers.
+    id: &'a str,
     provider: &'a StoredProvider,
     cancel: &'a CancellationToken,
+    /// The directories whose own `AGENTS.md` the model has been handed.
+    told: tools::Told,
 }
 
 impl Turn<'_> {
@@ -152,6 +176,7 @@ impl Turn<'_> {
             model: Some(self.request.model.clone()),
             usage,
             error,
+            automatic: false,
         };
         let replay = completion.and_then(|completion| completion.replay.clone());
         let saved = self
@@ -375,6 +400,17 @@ impl Turn<'_> {
     /// the result.
     async fn execute(&self, context: &ToolContext, call_id: &str, name: &str, args: &str) {
         let session_id = &self.request.session_id;
+        // Two tools are the turn's own business: one waits for the user,
+        // the other changes how the conversation goes on.
+        if name == ASK_TOOL {
+            return self.ask(call_id, args).await;
+        }
+        if name == tools::GOAL_TOOL {
+            return self.finish_goal(call_id, args);
+        }
+        if name == tools::SUBAGENT_TOOL {
+            return self.delegate(context, call_id, args).await;
+        }
         // The policy of the turn as it is now: the user may have changed it
         // since the message was sent.
         let policy = self
@@ -394,8 +430,10 @@ impl Turn<'_> {
         if needs_consent {
             let (answer, decision) = oneshot::channel();
             if let Some(turn) = self.inner.active.lock().get_mut(session_id) {
-                turn.pending
-                    .insert(call_id.to_owned(), (name.to_owned(), answer));
+                turn.pending.insert(
+                    call_id.to_owned(),
+                    Waiting::Consent(name.to_owned(), answer),
+                );
             }
             self.set_status(call_id, ToolStatus::AwaitingApproval);
             let decision = tokio::select! {
@@ -441,6 +479,332 @@ impl Turn<'_> {
         self.finish_call(call_id, status, outcome);
     }
 
+    /// Put the model's questions to the user and wait for the answers.
+    async fn ask(&self, call_id: &str, args: &str) {
+        let questions = match AiQuestion::parse_all(args) {
+            Ok(questions) => questions,
+            Err(problem) => {
+                return self.finish_call(
+                    call_id,
+                    ToolStatus::Failed,
+                    ToolOutcome::failure(problem),
+                );
+            }
+        };
+        let session_id = &self.request.session_id;
+        let (answer, answered) = oneshot::channel();
+        if let Some(turn) = self.inner.active.lock().get_mut(session_id) {
+            turn.pending
+                .insert(call_id.to_owned(), Waiting::Answers(answer));
+        }
+        self.set_status(call_id, ToolStatus::AwaitingAnswer);
+        let answers = tokio::select! {
+            answers = answered => answers.ok(),
+            () = self.cancel.cancelled() => None,
+        };
+        if let Some(turn) = self.inner.active.lock().get_mut(session_id) {
+            turn.pending.remove(call_id);
+        }
+        let Some(answers) = answers else {
+            return self.finish_call(call_id, ToolStatus::Failed, cancelled_outcome());
+        };
+        let mut told = String::new();
+        let mut passed_over = 0;
+        for (index, question) in questions.iter().enumerate() {
+            let answer = answers.get(index).cloned().unwrap_or_default();
+            if answer.is_empty() {
+                passed_over += 1;
+            }
+            told.push_str(&format!("{}\n→ {}\n\n", question.question, answer.line()));
+        }
+        if passed_over == questions.len() {
+            told = "The user did not answer. Go by your own judgement where that is safe, and \
+                    say what you assumed."
+                .to_owned();
+        }
+        self.finish_call(
+            call_id,
+            ToolStatus::Done,
+            ToolOutcome::done(true, told.trim_end(), None, Vec::new()),
+        );
+    }
+
+    /// The model says the goal is met, or cannot be.
+    fn finish_goal(&self, call_id: &str, args: &str) {
+        let parsed = serde_json::from_str::<serde_json::Value>(args).unwrap_or_default();
+        let Some(met) = parsed.get("met").and_then(serde_json::Value::as_bool) else {
+            return self.finish_call(
+                call_id,
+                ToolStatus::Failed,
+                ToolOutcome::failure(
+                    "Say whether the goal is met: \"met\": true, or false when it cannot be.",
+                ),
+            );
+        };
+        let evidence = parsed
+            .get("evidence")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        match turns::conclude_goal(self.inner, &self.request.session_id, met, evidence) {
+            Ok(told) => self.finish_call(
+                call_id,
+                ToolStatus::Done,
+                ToolOutcome::done(true, &told, None, Vec::new()),
+            ),
+            Err(problem) => {
+                self.finish_call(call_id, ToolStatus::Failed, ToolOutcome::failure(problem));
+            }
+        }
+    }
+
+    /// What the turn may do without asking, as it stands now: the user may
+    /// have changed it since the message was sent.
+    fn policy(&self) -> quark_protocol::ai::ApprovalPolicy {
+        self.inner
+            .active
+            .lock()
+            .get(&self.request.session_id)
+            .map_or(self.request.approval, |turn| turn.approval)
+    }
+
+    /// Hand a task to a subagent and record its report as the call's result.
+    async fn delegate(&self, context: &ToolContext, call_id: &str, args: &str) {
+        let parsed = serde_json::from_str::<serde_json::Value>(args).unwrap_or_default();
+        let task = parsed
+            .get("prompt")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if task.is_empty() {
+            return self.finish_call(
+                call_id,
+                ToolStatus::Failed,
+                ToolOutcome::failure(
+                    "Give the subagent its task: \"prompt\" says what to do, with everything it \
+                     needs to know.",
+                ),
+            );
+        }
+        self.set_status(call_id, ToolStatus::Running);
+        let outcome = self.subagent(context, call_id, task).await;
+        let status = if outcome.result.ok {
+            ToolStatus::Done
+        } else {
+            ToolStatus::Failed
+        };
+        self.finish_call(call_id, status, outcome);
+    }
+
+    /// A subagent at work: a conversation of its own with the same model,
+    /// begun with `task` and nothing else. It has the assistant's tools
+    /// except those that are the assistant's own to use, and may do unasked
+    /// what the assistant may; what would need the user's consent is
+    /// refused, since a subagent has nobody to ask. Its steps are shown on
+    /// the card of the call; its report is all that goes back to the model.
+    async fn subagent(&self, context: &ToolContext, call_id: &str, task: &str) -> ToolOutcome {
+        let model = self.provider.model(&self.request.model);
+        let session_id = &self.request.session_id;
+        let mut messages = vec![WireMessage::User {
+            text: task.to_owned(),
+        }];
+        let mut steps: Vec<String> = Vec::new();
+        let mut usage = TokenUsage::default();
+        let mut omit: BTreeSet<OptionalField> = BTreeSet::new();
+        let mut retries = 0;
+        let shown = |steps: &[String]| {
+            let skipped = steps.len().saturating_sub(SUB_STEPS_SHOWN);
+            let mut list = String::new();
+            if skipped > 0 {
+                list.push_str(&format!("… {skipped} earlier steps\n"));
+            }
+            list.push_str(&steps[skipped..].join("\n"));
+            list
+        };
+        let report = 'work: {
+            for _ in 0..SUB_ROUNDS {
+                if self.cancel.is_cancelled() {
+                    return cancelled_outcome();
+                }
+                let root = self.root();
+                let servers = self.inner.mcp.snapshot();
+                let known_skills = skills::discover(root.as_deref(), &self.inner.skills);
+                let project = root
+                    .as_deref()
+                    .map(|root| self.inner.project.of(root))
+                    .unwrap_or_default();
+                let system = prompt::system_prompt(&prompt::Situation {
+                    root: root.as_deref(),
+                    mode: AiMode::Agent,
+                    can_act: true,
+                    active_file: None,
+                    user_instructions: &self.inner.instructions.lock().clone(),
+                    co_author: None,
+                    goal: None,
+                    skills: &known_skills,
+                    servers: &servers,
+                    project: &project,
+                    near: None,
+                    subagent: true,
+                });
+                let specs = tools::subagent_specs(&servers, !known_skills.is_empty());
+                let mut sent = messages.clone();
+                if let Some(budget) = prompt::budget(&model, &system, &specs) {
+                    sent = prompt::fit(sent, budget);
+                }
+                let request = ModelRequest {
+                    model: model.clone(),
+                    system,
+                    messages: sent,
+                    tools: specs,
+                    effort: self.request.effort.clone(),
+                    session_id: format!("{session_id}-{call_id}"),
+                    omit: omit.clone(),
+                };
+                let endpoint = match self.inner.endpoint(self.provider, false).await {
+                    Ok(endpoint) => endpoint,
+                    Err(failure) => {
+                        break 'work Err(failure.user_message(
+                            &self.provider.name,
+                            &net::host_of(&self.provider.base_url),
+                            &model.id,
+                        ));
+                    }
+                };
+                let (sender, mut receiver) = mpsc::unbounded_channel();
+                let asked = wire::stream(&endpoint, &self.inner.http, &request, &sender);
+                let outcome = tokio::select! {
+                    () = self.cancel.cancelled() => return cancelled_outcome(),
+                    outcome = asked => outcome,
+                };
+                let completion = match outcome {
+                    Ok(completion) => completion,
+                    // Asked again in a form the server takes, or simply again.
+                    Err(failure) => match &failure.kind {
+                        FailureKind::UnsupportedField(field) if omit.insert(*field) => continue,
+                        _ if failure.is_transient() && retries < MAX_RETRIES => {
+                            retries += 1;
+                            tokio::select! {
+                                () = tokio::time::sleep(Duration::from_secs(1 << (retries - 1))) => continue,
+                                () = self.cancel.cancelled() => return cancelled_outcome(),
+                            }
+                        }
+                        _ => {
+                            break 'work Err(failure.user_message(
+                                &endpoint.provider_name,
+                                &endpoint.host(),
+                                &model.id,
+                            ));
+                        }
+                    },
+                };
+                if let Some(used) = completion.usage {
+                    usage.add(used);
+                }
+                let (mut text, mut reasoning) = (String::new(), String::new());
+                let mut calls: Vec<WireCall> = Vec::new();
+                while let Ok(event) = receiver.try_recv() {
+                    match event {
+                        StreamEvent::Text(piece) => text.push_str(&piece),
+                        StreamEvent::Reasoning(piece) => reasoning.push_str(&piece),
+                        StreamEvent::CallStarted { .. } => {}
+                        StreamEvent::Call {
+                            id,
+                            name,
+                            arguments,
+                            ..
+                        } => calls.push(WireCall {
+                            id: if id.is_empty() { new_id("call_") } else { id },
+                            name,
+                            arguments: if arguments.trim().is_empty() {
+                                "{}".to_owned()
+                            } else {
+                                arguments
+                            },
+                        }),
+                    }
+                }
+                if calls.is_empty() {
+                    break 'work Ok(text);
+                }
+                messages.push(WireMessage::Assistant {
+                    text,
+                    reasoning,
+                    calls: calls.clone(),
+                    replay: completion.replay.clone(),
+                    current_turn: true,
+                });
+                for call in calls {
+                    if self.cancel.is_cancelled() {
+                        return cancelled_outcome();
+                    }
+                    steps.push(tools::summarize(
+                        &call.name,
+                        &call.arguments,
+                        root.as_deref(),
+                    ));
+                    self.emit(AiEvent::ToolResult {
+                        call_id: call_id.to_owned(),
+                        status: ToolStatus::Running,
+                        result: ToolResult {
+                            ok: true,
+                            output: shown(&steps),
+                            diff: None,
+                            paths: Vec::new(),
+                        },
+                    });
+                    let needs_consent = tools::class_of(&call.name, &servers)
+                        .is_some_and(|class| class.needs_approval(self.policy()))
+                        && !self
+                            .inner
+                            .allowed
+                            .lock()
+                            .get(session_id)
+                            .is_some_and(|allowed| allowed.contains(&call.name));
+                    let output = if !tools::subagent_may(&call.name) {
+                        format!("`{}` is not a subagent's to use.", call.name)
+                    } else if needs_consent {
+                        SUB_NEEDS_CONSENT.to_owned()
+                    } else {
+                        tools::run(context, &call.name, &call.arguments)
+                            .await
+                            .model_output
+                    };
+                    messages.push(WireMessage::Tool {
+                        call_id: call.id,
+                        name: call.name,
+                        output,
+                    });
+                }
+            }
+            Err(format!(
+                "The subagent did not finish within {SUB_ROUNDS} rounds of tool calls."
+            ))
+        };
+        if usage != TokenUsage::default() {
+            let saved = self
+                .inner
+                .sessions
+                .update(session_id, |stored| stored.session.usage.add(usage));
+            if let Err(error) = saved {
+                log::warn!("the conversation could not be saved: {}", error.message);
+            }
+        }
+        let mut outcome = match report {
+            Ok(report) if report.trim().is_empty() => ToolOutcome::failure(
+                "The subagent ended without a report. Do the task yourself, or hand it over \
+                 again with clearer words.",
+            ),
+            Ok(report) => ToolOutcome::done(true, report.trim(), None, Vec::new()),
+            Err(problem) => ToolOutcome::failure(format!("The subagent failed: {problem}")),
+        };
+        // The card shows what was done as well as what came of it: the
+        // steps, an empty line, the report. The empty line is there also
+        // when nothing was done, so that a report of several paragraphs is
+        // not taken for steps.
+        outcome.result.output = format!("{}\n\n{}", shown(&steps), outcome.result.output);
+        outcome
+    }
+
     /// Run the calls of a round: neighbouring read-only calls together,
     /// everything else one after another, in the model's order.
     async fn run_tools(&self, calls: &[(String, String, String)]) {
@@ -450,9 +814,22 @@ impl Turn<'_> {
             cancel: self.cancel.clone(),
             mcp: Arc::clone(&self.inner.mcp),
             skills: self.inner.skills.clone(),
+            journal: Some(Journal {
+                inner: Arc::clone(self.inner),
+                session: self.request.session_id.clone(),
+                turn: self.id.to_owned(),
+            }),
+            told: Arc::clone(&self.told),
         };
         let servers = self.inner.mcp.snapshot();
-        let reads = |name: &str| tools::class_of(name, &servers) == Some(Class::Read);
+        // Looking can be done side by side. A question to the user and the
+        // end of a goal are calls of their own: nothing else happens while
+        // the user thinks, and nothing is called done alongside other work.
+        let reads = |name: &str| {
+            tools::class_of(name, &servers) == Some(Class::Read)
+                && name != ASK_TOOL
+                && name != tools::GOAL_TOOL
+        };
         let mut next = 0;
         while next < calls.len() {
             let end = if reads(&calls[next].1) {
@@ -483,6 +860,11 @@ impl Turn<'_> {
         let mut tools_off = false;
         let mut renew = false;
         let mut renewed = false;
+        // The size the server showed the conversation has to stay under,
+        // learnt from its refusing a longer one: the window of many a model
+        // is not known, and what is known counts tokens only roughly.
+        let mut squeeze: Option<usize> = None;
+        let mut squeezes = 0;
         if self.request.mode == AiMode::Agent && model.tools {
             tokio::select! {
                 () = self.inner.mcp.settle(MCP_WAIT) => {}
@@ -513,17 +895,55 @@ impl Turn<'_> {
                 } else {
                     Vec::new()
                 };
+                let co_author = self
+                    .inner
+                    .co_author
+                    .lock()
+                    .as_deref()
+                    .map(|template| credit_line(template, model.display()));
+                // The goal as it stands now: it may have been set, met or
+                // dropped since the turn began.
+                let goal = self
+                    .inner
+                    .sessions
+                    .get(&self.request.session_id)
+                    .ok()
+                    .and_then(|stored| stored.session.goal)
+                    .filter(|goal| goal.state == GoalState::Active)
+                    .map(|goal| goal.text);
+                // What the project tells its agents, read afresh: the model
+                // may just have changed it.
+                let root = self.root();
+                let project = root
+                    .as_deref()
+                    .map(|root| self.inner.project.of(root))
+                    .unwrap_or_default();
+                let near = root
+                    .as_deref()
+                    .zip(self.request.active_file.as_deref())
+                    .and_then(|(root, file)| {
+                        instructions::nearest(root, std::path::Path::new(file))
+                    });
+                if let Some((dir, _)) = &near {
+                    // Told here, it need not be told again by a tool.
+                    self.told.lock().insert(dir.clone());
+                }
                 let system = prompt::system_prompt(&prompt::Situation {
-                    root: self.root().as_deref(),
+                    root: root.as_deref(),
                     mode: self.request.mode,
                     can_act,
                     active_file: self.request.active_file.as_deref(),
                     user_instructions: &self.inner.instructions.lock().clone(),
+                    co_author: co_author.as_deref(),
+                    goal: goal.as_deref(),
                     skills: &known_skills,
                     servers: &servers,
+                    project: &project,
+                    near: near.as_ref(),
+                    subagent: false,
                 });
                 let specs = if can_act {
-                    tools::specs(&servers, !known_skills.is_empty())
+                    tools::specs(&servers, !known_skills.is_empty(), goal.is_some())
                 } else {
                     Vec::new()
                 };
@@ -532,9 +952,14 @@ impl Turn<'_> {
                     Err(error) => return (StopReason::Error, Some(error.message)),
                 };
                 let mut messages = prompt::history(&stored);
-                if let Some(budget) = prompt::budget(&model, &system, &specs) {
+                let budget = match (prompt::budget(&model, &system, &specs), squeeze) {
+                    (Some(known), Some(learnt)) => Some(known.min(learnt)),
+                    (known, learnt) => known.or(learnt),
+                };
+                if let Some(budget) = budget {
                     messages = prompt::fit(messages, budget);
                 }
+                let sent = prompt::size(&messages);
                 let request = ModelRequest {
                     model: model.clone(),
                     system,
@@ -589,6 +1014,15 @@ impl Turn<'_> {
                         {
                             renewed = true;
                             renew = true;
+                            continue;
+                        }
+                        // Too long for the model: old tool results and
+                        // then old exchanges make way, and it is sent again.
+                        FailureKind::ContextLength
+                            if squeezes < MAX_SQUEEZES && sent > SQUEEZE_FLOOR =>
+                        {
+                            squeezes += 1;
+                            squeeze = Some(sent * SQUEEZE_TO / 10);
                             continue;
                         }
                         _ if failure.is_transient() && retries < MAX_RETRIES => {
@@ -669,24 +1103,75 @@ fn cancelled_outcome() -> ToolOutcome {
     ToolOutcome::failure("The user cancelled before this finished.")
 }
 
-/// Run a turn to its end and say how it ended.
+/// Run a turn to its end and say how it ended. With an agent that runs in
+/// its own harness the turn is the agent's (`crate::acp`), begun as `begin`
+/// says; a model is asked by the loop in this file, which always goes by
+/// the conversation as it stands.
 pub(crate) async fn run_turn(
     inner: Arc<Inner>,
     request: AiSendRequest,
+    id: String,
     provider: StoredProvider,
     cancel: CancellationToken,
     first: bool,
+    begin: Begin,
 ) {
-    let turn = Turn {
-        inner: &inner,
-        request: &request,
-        provider: &provider,
-        cancel: &cancel,
+    let mut agents_title = None;
+    let (reason, error) = if provider.kind.is_agent() {
+        let (reason, error, title) =
+            acp::run(&inner, &request, &id, &provider, &cancel, begin).await;
+        agents_title = title;
+        (reason, error)
+    } else {
+        let turn = Turn {
+            inner: &inner,
+            request: &request,
+            id: &id,
+            provider: &provider,
+            cancel: &cancel,
+            told: tools::Told::default(),
+        };
+        turn.run().await
     };
-    let (reason, error) = turn.run().await;
-    inner.active.lock().remove(&request.session_id);
-    inner.emit_ai(&request.session_id, AiEvent::TurnFinished { reason, error });
-    if first && reason == StopReason::Complete && inner.generate_titles {
+    // The session is released, or handed straight to what follows: a
+    // message that waited, or more work on the goal.
+    let next = turns::finish(&inner, &request, reason);
+    inner.emit_ai(
+        &request.session_id,
+        AiEvent::TurnFinished {
+            reason,
+            error,
+            next: next.is_some(),
+        },
+    );
+    if let Some(next) = next
+        && let Err(error) = turns::launch(&inner, next).await
+    {
+        // The interface was told that more follows; it does not.
+        inner.emit_ai(
+            &request.session_id,
+            AiEvent::TurnFinished {
+                reason: StopReason::Error,
+                error: Some(error.message),
+                next: false,
+            },
+        );
+    }
+    if !first || reason != StopReason::Complete {
+        return;
+    }
+    if provider.kind.is_agent() {
+        // An agent names its sessions itself, when it does.
+        if let Some(title) = agents_title {
+            let title = shorten(title.trim(), 60);
+            let saved = inner.sessions.update(&request.session_id, |stored| {
+                stored.session.title = title.clone()
+            });
+            if saved.is_ok() {
+                inner.emit_ai(&request.session_id, AiEvent::TitleChanged { title });
+            }
+        }
+    } else if inner.generate_titles {
         name_session(&inner, &request, &provider).await;
     }
 }

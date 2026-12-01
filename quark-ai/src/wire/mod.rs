@@ -302,6 +302,11 @@ pub(crate) async fn stream(
         (ProviderKind::OpenAiCompatible, WireApi::ChatCompletions) => {
             chat::stream(endpoint, http, request, events).await
         }
+        // An agent is handed messages, not asked for completions
+        // (`crate::acp`); nothing leads here with one.
+        (ProviderKind::Agent, _) => Err(Failure::protocol(
+            "An agent runs in its own harness and cannot be asked for a completion.",
+        )),
     }
 }
 

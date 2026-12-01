@@ -8,10 +8,15 @@
 //! pages, and those pages get no access to Quark: the pane's webview has no
 //! capability, and it refuses to load the IDE's own origin.
 //!
-//! To let the assistant look at a page and operate it, the backend
-//! evaluates the small scripts below **inside that page**. They are the one
-//! exception to the rule that Quark contains no JavaScript; they never run
-//! in the IDE's own webview and are kept as small as the job allows.
+//! To let the assistant look at a page and operate it, and to let the user
+//! pin notes to what the page shows, the backend evaluates the small
+//! scripts below **inside that page**. They are the one exception to the
+//! rule that Quark contains no JavaScript; they never run in the IDE's own
+//! webview and are kept as small as the job allows.
+//!
+//! Whatever those scripts report comes from the page, and a page can say
+//! anything: a note pinned to it reaches the assistant only after the user
+//! has seen it in the browser panel and sent it.
 
 use std::{
     sync::atomic::{AtomicU64, Ordering},
@@ -21,7 +26,7 @@ use std::{
 use parking_lot::Mutex;
 use quark_protocol::{
     Error, Result,
-    browser::{BrowserBounds, BrowserState, ConsoleEntry},
+    browser::{Annotations, BrowserBounds, BrowserState, ConsoleEntry, PageAnnotation},
     events,
 };
 use serde_json::{Value, json};
@@ -34,6 +39,8 @@ const BLANK: &str = "about:blank";
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Console entries kept for the interface and the assistant.
 const MAX_CONSOLE: usize = 1000;
+/// Notes kept; more than anybody pins by hand.
+const MAX_NOTES: usize = 100;
 
 /// Installed in every page of the pane before its own scripts run: keeps
 /// what the page writes to its console, and its uncaught errors, for
@@ -115,6 +122,97 @@ const EVALUATE: &str = "async function(a){return await (0,eval)(a.script);}";
 const DRAIN_CONSOLE: &str =
     "function(a){var q=window.__quarkConsole||[];return q.splice(0,q.length);}";
 
+/// Lets the user pin notes to the page. While `a.on`, the element under
+/// the pointer is outlined and a click asks for a note instead of doing
+/// what clicks do; each note leaves a numbered mark on its element. The
+/// overlay lives in a shadow tree of its own, in the colours handed in
+/// (`a.color`, `a.ink`: the IDE's accent), and Escape leaves the mode.
+const ANNOTATE: &str = r#"function(a){
+var d=document,w=window,S=w.__quarkNotes;
+if(!S){
+S=w.__quarkNotes={on:false,next:1,fresh:[],marks:[],box:null};
+var host=d.createElement('div');
+host.style.cssText='all:initial;position:absolute;left:0;top:0;width:0;height:0;z-index:2147483647';
+var root=host.attachShadow({mode:'open'});
+root.innerHTML='<style>*{box-sizing:border-box;font:500 13px/1.4 system-ui,sans-serif}'+
+'.hover{position:absolute;pointer-events:none;display:none;border:2px solid var(--c);border-radius:4px;background:color-mix(in srgb,var(--c) 16%,transparent)}'+
+'.mark{position:absolute;min-width:22px;height:22px;padding:0 6px;border-radius:11px;display:flex;align-items:center;justify-content:center;transform:translate(-50%,-50%);background:var(--c);color:var(--i);font-weight:700;box-shadow:0 1px 5px rgba(0,0,0,.45);cursor:default}'+
+'.box{position:absolute;width:280px;padding:10px;border-radius:14px;border:2px solid var(--c);background:#fff;color:#111;box-shadow:0 8px 28px rgba(0,0,0,.35)}'+
+'textarea{display:block;width:100%;min-height:58px;resize:vertical;padding:6px 8px;border:1px solid #bbb;border-radius:8px;outline:none;background:#fff;color:#111}'+
+'textarea:focus{border-color:var(--c)}.row{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}'+
+'button{border:0;border-radius:999px;padding:6px 14px;cursor:pointer;background:transparent;color:#333}'+
+'button.ok{background:var(--c);color:var(--i);font-weight:700}</style><div class="hover"></div>';
+(d.body||d.documentElement).appendChild(host);
+var hoverBox=root.querySelector('.hover');
+function rect(el){var r=el.getBoundingClientRect();return {x:r.left+w.scrollX,y:r.top+w.scrollY,w:r.width,h:r.height};}
+function sel(el){
+if(el===d.documentElement)return 'html';
+if(el.id&&d.querySelectorAll('#'+CSS.escape(el.id)).length===1)return '#'+CSS.escape(el.id);
+var parts=[];
+while(el&&el.nodeType===1&&el!==d.documentElement&&parts.length<16){
+var t=el.localName;
+if(el===d.body){parts.unshift('body');break;}
+if(el.id){parts.unshift(t+'#'+CSS.escape(el.id));break;}
+var i=1,more=false,s=el;while((s=s.previousElementSibling)){if(s!==host&&s.localName===t)i++;}
+s=el;while((s=s.nextElementSibling)){if(s!==host&&s.localName===t){more=true;break;}}
+parts.unshift(i>1||more?t+':nth-of-type('+i+')':t);el=el.parentElement;}
+return parts.join(' > ');}
+function desc(el){
+var c=(typeof el.className==='string'?el.className:'').trim().split(/\s+/).filter(Boolean).slice(0,3);
+return el.localName+(el.id?'#'+el.id:'')+(c.length?'.'+c.join('.'):'');}
+function said(el){if(el===d.documentElement||el===d.body)return '';return (el.innerText||el.value||el.getAttribute('aria-label')||el.getAttribute('alt')||el.getAttribute('placeholder')||'').trim().replace(/\s+/g,' ').slice(0,120);}
+function hover(el){
+if(!el){hoverBox.style.display='none';return;}
+var r=rect(el);hoverBox.style.cssText='display:block;left:'+r.x+'px;top:'+r.y+'px;width:'+r.w+'px;height:'+r.h+'px';}
+function place(){S.marks.forEach(function(m){
+if(!m.el.isConnected){m.node.style.display='none';return;}
+var r=rect(m.el);m.node.style.display='';m.node.style.left=Math.max(r.x,13)+'px';m.node.style.top=Math.max(r.y,13)+'px';});}
+function close(){if(S.box){S.box.remove();S.box=null;}}
+function ask(el){
+close();hover(el);
+var r=rect(el),b=d.createElement('div');b.className='box';
+b.innerHTML='<textarea placeholder="What about this?"></textarea><div class="row"><button class="no">Cancel</button><button class="ok">Add note</button></div>';
+var left=Math.max(w.scrollX+8,Math.min(r.x,w.scrollX+d.documentElement.clientWidth-288));
+var top=r.y+r.h+8;if(top+140>w.scrollY+w.innerHeight)top=Math.max(w.scrollY+8,r.y-148);
+b.style.left=left+'px';b.style.top=top+'px';root.appendChild(b);S.box=b;
+var t=b.querySelector('textarea');t.focus();
+function add(){
+var note=t.value.trim();if(!note){t.focus();return;}
+var n=S.next++,m=d.createElement('div');m.className='mark';m.textContent=n;m.title=note;root.appendChild(m);
+S.marks.push({n:n,el:el,node:m});
+S.fresh.push({number:n,note:note.slice(0,2000),url:location.href,selector:sel(el),element:desc(el),text:said(el)});
+close();hover(null);place();}
+b.querySelector('.ok').onclick=add;
+b.querySelector('.no').onclick=function(){close();hover(null);};
+t.onkeydown=function(e){e.stopPropagation();
+if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();add();}else if(e.key==='Escape'){close();hover(null);}};}
+S.stop=function(){S.on=false;close();hover(null);d.documentElement.style.cursor='';};
+function ours(e){return e.target===host;}
+d.addEventListener('mousemove',function(e){if(S.on&&!S.box&&!ours(e))hover(e.target);},true);
+['pointerdown','mousedown','pointerup','mouseup','click','dblclick','contextmenu'].forEach(function(type){
+d.addEventListener(type,function(e){
+if(!S.on||ours(e))return;
+e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+if(type==='click'&&e.target&&e.target.nodeType===1)ask(e.target);},true);});
+d.addEventListener('keydown',function(e){
+if(S.on&&e.key==='Escape'&&!ours(e)){if(S.box){close();hover(null);}else{S.stop();}}},true);
+w.addEventListener('scroll',place,true);w.addEventListener('resize',place);
+S.forget=function(n){S.marks=S.marks.filter(function(m){if(!n||m.n===n){m.node.remove();return false;}return true;});};
+S.host=host;}
+S.host.style.setProperty('--c',a.color||'#6750a4');S.host.style.setProperty('--i',a.ink||'#ffffff');
+if(a.next>S.next)S.next=a.next;
+if(a.on){S.on=true;d.documentElement.style.cursor='crosshair';}else{S.stop();}
+return true;}"#;
+
+/// Hands over the notes pinned since the last time, and whether more are
+/// being taken.
+const COLLECT_NOTES: &str = "function(a){var S=window.__quarkNotes;if(!S)return {on:false,fresh:[]};\
+     return {on:S.on,fresh:S.fresh.splice(0,S.fresh.length)};}";
+
+/// Takes the mark of one note off the page; of all of them for number 0.
+const FORGET_NOTES: &str =
+    "function(a){var S=window.__quarkNotes;if(S)S.forget(a.number);return true;}";
+
 /// What is known about the pane between calls.
 #[derive(Default)]
 pub struct Browser {
@@ -134,6 +232,12 @@ struct Data {
     console: Vec<ConsoleEntry>,
     /// How much of `console` the assistant has been given already.
     console_seen: usize,
+    /// The notes the user pinned to pages, oldest first.
+    notes: Vec<PageAnnotation>,
+    /// The number the next note gets.
+    next_note: u32,
+    /// The page takes notes: a click pins one.
+    picking: bool,
 }
 
 fn failed(what: &str, error: impl std::fmt::Display) -> Error {
@@ -309,11 +413,11 @@ mod pane {
             target: tauri::Url,
             bounds: BrowserBounds,
         ) -> Result<Webview> {
+            // The window itself, not "the window of its webview": with a
+            // second webview in it that question has no answer.
             let window = app
-                .get_webview_window("main")
-                .ok_or_else(|| failed("be created", "the main window is gone"))?
-                .as_ref()
-                .window();
+                .get_window("main")
+                .ok_or_else(|| failed("be created", "the main window is gone"))?;
             let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(target))
                 .initialization_script(CONSOLE_HOOK)
                 .on_navigation(allowed)
@@ -329,6 +433,8 @@ mod pane {
                         data.loading = loading;
                         if loading {
                             data.title.clear();
+                            // A new page knows nothing of taking notes.
+                            data.picking = false;
                         }
                     });
                 })
@@ -595,6 +701,103 @@ mod pane {
             Ok(serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()))
         }
 
+        /// Let the user pin notes to the page, or stop: while `on`, a
+        /// click on the page asks for a note instead of doing what clicks
+        /// do. `color` and `ink` are the colours of the marks.
+        pub async fn annotate(
+            &self,
+            app: &AppHandle,
+            on: bool,
+            color: &str,
+            ink: &str,
+        ) -> Result<Annotations> {
+            if webview(app).is_none() {
+                return Err(if self.is_open(app) {
+                    no_page()
+                } else {
+                    not_open()
+                });
+            }
+            let next = self.data.lock().next_note.max(1);
+            self.call(
+                app,
+                ANNOTATE,
+                json!({ "on": on, "next": next, "color": color, "ink": ink }),
+            )
+            .await?;
+            self.data.lock().picking = on;
+            Ok(self.annotations(app).await)
+        }
+
+        /// The notes pinned so far, with those the page has taken since
+        /// the last time added.
+        pub async fn annotations(&self, app: &AppHandle) -> Annotations {
+            let found = match webview(app) {
+                Some(_) => self.call(app, COLLECT_NOTES, Value::Null).await.ok(),
+                None => None,
+            };
+            let mut data = self.data.lock();
+            match found {
+                Some(found) => {
+                    data.picking = found["on"].as_bool().unwrap_or(false);
+                    for note in found["fresh"].as_array().into_iter().flatten() {
+                        if data.notes.len() >= MAX_NOTES {
+                            break;
+                        }
+                        // Whatever a page hands over is cut to size.
+                        let text = |key: &str, limit: usize| -> String {
+                            note[key]
+                                .as_str()
+                                .unwrap_or("")
+                                .chars()
+                                .take(limit)
+                                .collect()
+                        };
+                        let written = text("note", 2000);
+                        if written.trim().is_empty() {
+                            continue;
+                        }
+                        let number = data.next_note.max(1);
+                        data.next_note = number + 1;
+                        data.notes.push(PageAnnotation {
+                            number: note["number"]
+                                .as_u64()
+                                .and_then(|given| u32::try_from(given).ok())
+                                .filter(|given| *given == number)
+                                .unwrap_or(number),
+                            note: written,
+                            url: text("url", 2000),
+                            selector: text("selector", 400),
+                            element: text("element", 200),
+                            text: text("text", 200),
+                        });
+                    }
+                }
+                // No page, or one that does not answer: nothing is taking
+                // notes.
+                None => data.picking = false,
+            }
+            Annotations {
+                picking: data.picking,
+                notes: data.notes.clone(),
+            }
+        }
+
+        /// Drop the note with `number`, or every note for 0, and take its
+        /// mark off the page if the page is still the one it was pinned to.
+        pub async fn forget_annotation(&self, app: &AppHandle, number: u32) -> Annotations {
+            self.data
+                .lock()
+                .notes
+                .retain(|note| number != 0 && note.number != number);
+            if webview(app).is_some() {
+                let _ = self
+                    .call(app, FORGET_NOTES, json!({ "number": number }))
+                    .await;
+            }
+            self.annotations(app).await
+        }
+
         /// Wait until the page has stopped loading, or `limit` has passed.
         pub async fn settle(&self, limit: Duration) {
             let deadline = Instant::now() + limit;
@@ -700,6 +903,24 @@ mod pane {
 
         pub async fn evaluate(&self, _app: &AppHandle, _script: &str) -> Result<String> {
             unavailable()
+        }
+
+        pub async fn annotate(
+            &self,
+            _app: &AppHandle,
+            _on: bool,
+            _color: &str,
+            _ink: &str,
+        ) -> Result<Annotations> {
+            unavailable()
+        }
+
+        pub async fn annotations(&self, _app: &AppHandle) -> Annotations {
+            Annotations::default()
+        }
+
+        pub async fn forget_annotation(&self, _app: &AppHandle, _number: u32) -> Annotations {
+            Annotations::default()
         }
 
         pub async fn settle(&self, _limit: Duration) {}

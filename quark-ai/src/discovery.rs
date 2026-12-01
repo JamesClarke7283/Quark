@@ -37,6 +37,8 @@ pub(crate) async fn list_models(
             ProviderKind::Ollama => ollama_models(endpoint, http, cache).await,
             ProviderKind::ChatGpt => chatgpt_models(endpoint, http).await,
             ProviderKind::OpenAiCompatible => openai_models(endpoint, http, provider).await,
+            // An agent lists its models when a session is opened with it.
+            ProviderKind::Agent => Ok(provider.effective_models()),
         }
     };
     match tokio::time::timeout(LIST_TIMEOUT, listing).await {

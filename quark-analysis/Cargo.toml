@@ -63,6 +63,9 @@ biome_rowan = "=0.7.3"
 
 # TOML formatting.
 taplo = { version = "=0.14.0", default-features = false }
+# YAML syntax errors: a parser of YAML 1.2 in plain Rust, the same one that
+# `quark-syntax` highlights YAML with.
+saphyr-parser = "0.4.1"
 
 # Matching the section headers of `.editorconfig` files.
 globset = "0.4.22"

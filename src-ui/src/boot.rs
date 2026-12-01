@@ -28,6 +28,7 @@ use crate::workspace;
 pub fn start(app: App) {
     subscribe(app);
     install_keys(app);
+    install_mouse_navigation(app);
     install_guards();
     install_code_buttons(app);
     keep_focus(app);
@@ -90,7 +91,19 @@ pub fn start(app: App) {
         app.starting.set(false);
         #[cfg(feature = "demo")]
         crate::demo::apply(app);
+        dismiss_loading_screen();
     });
+}
+
+/// Take away the loading screen that the page shows from its first moment
+/// (`index.html`): fade it out, then remove it.
+fn dismiss_loading_screen() {
+    let Some(screen) = document().get_element_by_id("boot") else {
+        return;
+    };
+    _ = screen.set_attribute("data-done", "");
+    // Once the fade (`styles/boot.css`) is over.
+    util::later(420, move || screen.remove());
 }
 
 /// The folder to open for a file given on the command line: the nearest
@@ -244,7 +257,14 @@ fn on_debug_event(app: App, envelope: DebugEventEnvelope) {
             {
                 let at =
                     quark_protocol::Range::point(quark_protocol::Pos::new(frame.line, frame.col));
-                app.open_file_with(path.clone(), Some(at), false, !util::focus_in_text_input());
+                // Stepping through a file is not a string of jumps to come
+                // back from; stopping in another file is one.
+                let focus = !util::focus_in_text_input();
+                if app.active_path_untracked().as_deref() == Some(path.as_str()) {
+                    app.show_file(path.clone(), Some(at), false, focus);
+                } else {
+                    app.open_file_with(path.clone(), Some(at), false, focus);
+                }
             }
             app.debug.update(|debug| {
                 debug.active = Some(session);
@@ -321,6 +341,15 @@ fn install_keys(app: App) {
             {
                 return;
             }
+            // And Alt with an arrow, which shells move by words with.
+            if in_terminal
+                && chord.alt
+                && !chord.ctrl
+                && !chord.meta
+                && chord.key.starts_with("Arrow")
+            {
+                return;
+            }
             // Typing in a field must never trigger a command.
             if chord.is_plain() && !chord.key.starts_with('F') && util::focus_in_text_input() {
                 return;
@@ -347,6 +376,25 @@ fn install_keys(app: App) {
         true,
     );
     // Lives as long as the window.
+    handler.forget();
+}
+
+/// The "back" and "forward" buttons a mouse may have on its side go back and
+/// forward through the places the user has been.
+fn install_mouse_navigation(app: App) {
+    let handler =
+        Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
+            let go: fn(&App) = match event.button() {
+                3 => App::go_back,
+                4 => App::go_forward,
+                _ => return,
+            };
+            event.prevent_default();
+            if app.dialog.with_untracked(Option::is_none) {
+                go(&app);
+            }
+        });
+    _ = window().add_event_listener_with_callback("mouseup", handler.as_ref().unchecked_ref());
     handler.forget();
 }
 

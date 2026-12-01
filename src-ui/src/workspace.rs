@@ -140,9 +140,9 @@ pub async fn open(app: App, path: String, quiet: bool) {
     let session = use_session_untracked();
 
     // Start from a clean slate.
-    app.tabs.set(Vec::new());
-    app.active_tab.set(None);
+    app.clear_tabs();
     app.cursor.set(None);
+    app.nav.update(|nav| nav.clear());
     app.diagnostics.set(Diagnostics::default());
     app.servers.set(Vec::new());
     app.breakpoints.set(Default::default());
@@ -205,31 +205,33 @@ fn restore(app: App, session: Option<Session>, root: &str, stored: WorkspaceSess
     app.breakpoints.set(stored.breakpoints);
     app.selected_run.set(stored.last_run);
     app.selected_build.set(stored.last_build);
-    let mut ids = Vec::new();
-    for tab in &stored.tabs {
-        let id = app.open_tab(
-            TabKind::File {
-                path: tab.path.clone(),
-            },
-            false,
-        );
-        app.tabs.update(|tabs| {
-            if let Some(open) = tabs.iter_mut().find(|open| open.id == id) {
-                open.pinned = tab.pinned;
-            }
-        });
-        ids.push((id, tab));
-    }
-    let active = stored
-        .active
-        .and_then(|index| ids.get(index))
-        .or(ids.last());
-    if let Some((id, tab)) = active {
-        app.active_tab.set(Some(*id));
+    let ids = app.restore_tabs(
+        stored.tabs.iter().map(|tab| {
+            (
+                TabKind::File {
+                    path: tab.path.clone(),
+                },
+                tab.pinned,
+                tab.group,
+            )
+        }),
+        stored.active,
+        stored.side,
+    );
+    app.split
+        .set(f64::from(stored.split.unwrap_or(0.5)).clamp(0.15, 0.85));
+    // The assistant puts the conversation back on show when it sees this.
+    app.conversation.set(stored.conversation);
+    let active = app.active_tab.get_untracked();
+    let shown = ids
+        .iter()
+        .zip(&stored.tabs)
+        .find(|(id, _)| Some(**id) == active);
+    if let Some((_, tab)) = shown {
         let nonce = app.next_id();
         app.reveal.set(Some(quark_ui_kit::state::Reveal {
             path: tab.path.clone(),
-            range: Range::point(tab.cursor),
+            range: Some(Range::point(tab.cursor)),
             // The keyboard goes to the editor, unless the user has begun
             // typing somewhere else while the folder was opening.
             focus: !util::focus_in_text_input(),
@@ -254,9 +256,9 @@ pub fn close(app: App) {
                     return;
                 }
                 app.workspace.set(None);
-                app.tabs.set(Vec::new());
-                app.active_tab.set(None);
+                app.clear_tabs();
                 app.cursor.set(None);
+                app.nav.update(|nav| nav.clear());
                 app.diagnostics.set(Diagnostics::default());
                 app.servers.set(Vec::new());
                 app.breakpoints.set(Default::default());
@@ -278,8 +280,10 @@ pub fn close(app: App) {
 
 fn snapshot(app: App, session: Session) -> WorkspaceSession {
     let active = app.active_tab.get();
+    let side = app.side_tab.get();
     let cursor = app.cursor.get();
     let mut active_index = None;
+    let mut side_index = None;
     let tabs: Vec<TabState> = app.tabs.with(|tabs| {
         tabs.iter()
             .filter_map(|tab| match &tab.kind {
@@ -290,6 +294,9 @@ fn snapshot(app: App, session: Session) -> WorkspaceSession {
             .map(|(index, (tab, path))| {
                 if Some(tab.id) == active {
                     active_index = Some(index);
+                }
+                if Some(tab.id) == side {
+                    side_index = Some(index);
                 }
                 let position = cursor
                     .as_ref()
@@ -302,6 +309,7 @@ fn snapshot(app: App, session: Session) -> WorkspaceSession {
                     scroll_top: 0.0,
                     preview: false,
                     pinned: tab.pinned,
+                    group: tab.group,
                 }
             })
             .collect()
@@ -309,11 +317,14 @@ fn snapshot(app: App, session: Session) -> WorkspaceSession {
     WorkspaceSession {
         tabs,
         active: active_index,
+        side: side_index,
+        split: side.is_some().then(|| app.split.get() as f32),
         expanded: session.expanded.get().into_iter().collect(),
         breakpoints: app.breakpoints.get(),
         last_run: app.selected_run.get(),
         last_build: app.selected_build.get(),
         browser_url: None,
+        conversation: app.conversation.get(),
     }
 }
 

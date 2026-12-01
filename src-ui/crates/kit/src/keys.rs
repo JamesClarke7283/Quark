@@ -23,11 +23,23 @@ pub struct Chord {
 impl Chord {
     /// Parse `Mod+Shift+P`, `Ctrl+Alt+Delete`, `F5`. Case-insensitive
     /// modifiers; `None` when there is no key or an unknown modifier.
+    ///
+    /// A chord can be limited to one kind of system by a prefix: `mac:Ctrl+-`
+    /// exists on Apple systems only, `pc:Alt+Left` everywhere else. That is
+    /// for defaults that would collide with what the other system uses the
+    /// keys for.
     pub fn parse(text: &str) -> Option<Chord> {
         Self::parse_for(text, is_mac())
     }
 
     fn parse_for(text: &str, mac: bool) -> Option<Chord> {
+        let text = text.trim();
+        let text = match (text.strip_prefix("mac:"), text.strip_prefix("pc:")) {
+            (Some(rest), _) if mac => rest,
+            (_, Some(rest)) if !mac => rest,
+            (None, None) => text,
+            _ => return None,
+        };
         let mut chord = Chord {
             ctrl: false,
             shift: false,
@@ -307,6 +319,19 @@ mod tests {
         assert!(Chord::parse_for("", false).is_none());
         assert!(Chord::parse_for("Hyper+X", false).is_none());
         assert!(Chord::parse_for("Ctrl+NotAKey", false).is_none());
+    }
+
+    #[test]
+    fn a_chord_can_belong_to_one_kind_of_system() {
+        assert_eq!(
+            Chord::parse_for("pc:Alt+Left", false),
+            Some(chord("Alt+Left"))
+        );
+        assert!(Chord::parse_for("pc:Alt+Left", true).is_none());
+        assert!(Chord::parse_for("mac:Ctrl+-", false).is_none());
+        let mac = Chord::parse_for("mac:Ctrl+-", true).unwrap();
+        assert!(mac.ctrl && !mac.meta);
+        assert_eq!(mac.key, "-");
     }
 
     #[test]

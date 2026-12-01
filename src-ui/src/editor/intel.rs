@@ -398,6 +398,9 @@ impl Intel {
             let had = handle.update(|doc| {
                 let had = !doc.inlays.is_empty();
                 doc.inlays.clear();
+                if had {
+                    doc.hints_changed(0..doc.editor.len_lines());
+                }
                 had
             });
             if had == Some(true) {
@@ -433,7 +436,15 @@ impl Intel {
                 return;
             }
             self.inlay_known.set_value((revision, from, to));
-            if handle.update(|doc| doc.inlays.replace(from, to, &hints)) == Some(true) {
+            let changed = handle.update(|doc| {
+                let changed = doc.inlays.replace(from, to, &hints);
+                if changed {
+                    // Hints take room: the lines may wrap differently.
+                    doc.hints_changed(from as usize..to as usize);
+                }
+                changed
+            });
+            if changed == Some(true) {
                 handle.touch();
             }
         });

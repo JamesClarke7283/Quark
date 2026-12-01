@@ -1551,6 +1551,262 @@ mod tests {
     assert_eq!(row.state, ServerState::Stopped);
 }
 
+/// The whole stack against the real gopls: what the compiler, `go vet` and
+/// staticcheck find, and the features that make up IntelliSense. Skipped
+/// when Go or gopls is not installed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gopls_end_to_end() {
+    quark_proc::init();
+    let answers = |program: &str| {
+        quark_proc::find(program).is_some_and(|path| {
+            std::process::Command::new(path)
+                .arg("version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+        })
+    };
+    if !answers("go") || !answers("gopls") {
+        eprintln!("skipping: Go or gopls is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("go.mod"), "module example.com/probe\n\ngo 1.21\n").unwrap();
+    // A variable nobody uses (the compiler's business), a comparison of a
+    // value with itself (staticcheck's) and a number asked of a string
+    // (vet's).
+    let broken = "\
+package main
+
+import (
+\t\"fmt\"
+)
+
+// greet says hello.
+func greet(name string) string {
+\tif name == name {
+\t\treturn \"hello \" + name
+\t}
+\treturn name
+}
+
+func main() {
+\tcount := 3
+\tfmt.Printf(\"%d\\n\", greet(\"you\"))
+}
+";
+    let source = broken.replace("count := 3", "_ = 3");
+    let main = root.join("main.go");
+    std::fs::write(&main, broken).unwrap();
+    let path = main.to_string_lossy().into_owned();
+
+    let events = Arc::new(Recorder::default());
+    let service = LangService::new(events.clone(), Handle::current());
+    service
+        .set_workspace(Some(root.clone()), LangSettings::default())
+        .await;
+    service
+        .did_open(DocOpen {
+            path: path.clone(),
+            language: Language::Go,
+            version: 1,
+            text: broken.into(),
+        })
+        .await
+        .unwrap();
+
+    let findings = |service: &LangService| -> Vec<quark_protocol::lang::Diagnostic> {
+        service
+            .diagnostics(Some(&path))
+            .iter()
+            .flat_map(|file| file.diagnostics.clone())
+            .collect()
+    };
+    // Wait until gopls has said everything in `wanted`.
+    let reported = async |service: &LangService, wanted: &[&str]| {
+        let waited = tokio::time::timeout(Duration::from_secs(240), async {
+            loop {
+                let said = findings(service);
+                if wanted
+                    .iter()
+                    .all(|part| said.iter().any(|d| d.message.contains(part)))
+                {
+                    return said;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await;
+        waited.unwrap_or_else(|_| {
+            panic!(
+                "gopls reports {wanted:?}; it said: {:#?}",
+                findings(service)
+            )
+        })
+    };
+
+    // A file that does not compile: the compiler's word comes first.
+    let said = reported(&service, &["declared and not used"]).await;
+    let unused = said
+        .iter()
+        .find(|d| d.message.contains("declared and not used"))
+        .unwrap();
+    assert_eq!(unused.range.start.line, 15);
+    assert_eq!(service.diagnostics(Some(&path))[0].producer, "gopls");
+    let rows = service.servers();
+    let row = rows.iter().find(|row| row.id == "gopls").unwrap();
+    assert!(
+        matches!(row.state, ServerState::Ready | ServerState::Busy),
+        "{row:?}"
+    );
+    assert_eq!(row.name, "gopls");
+
+    // Once it compiles, the linters have their say: `go vet`'s analyses
+    // and staticcheck's, both run by gopls.
+    service
+        .did_change(
+            &path,
+            2,
+            vec![DocChange {
+                range: range(15, 1, 15, 11),
+                text: "_ = 3".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(service.document_text(&path).unwrap(), source);
+    let said = reported(&service, &["Printf format %d", "identical expressions"]).await;
+    assert!(
+        !said
+            .iter()
+            .any(|d| d.message.contains("declared and not used")),
+        "{said:#?}"
+    );
+    let vet = said
+        .iter()
+        .find(|d| d.message.contains("Printf format %d"))
+        .unwrap();
+    assert_eq!(vet.range.start.line, 16);
+    let lint = said
+        .iter()
+        .find(|d| d.message.contains("identical expressions"))
+        .unwrap();
+    assert_eq!(lint.range.start.line, 8);
+
+    // Hover, definition, symbols, references.
+    let hover = service
+        .hover(&path, Pos::new(16, 21))
+        .await
+        .unwrap()
+        .expect("a hover");
+    assert!(
+        hover.contents.contains("func greet(name string) string"),
+        "{}",
+        hover.contents
+    );
+    assert!(
+        hover.contents.contains("greet says hello."),
+        "{}",
+        hover.contents
+    );
+    let definition = service.definition(&path, Pos::new(16, 21)).await.unwrap();
+    assert_eq!(definition.len(), 1);
+    assert_eq!(definition[0].path, path);
+    assert_eq!(definition[0].range.start, Pos::new(7, 5));
+    let symbols = service.document_symbols(&path).await.unwrap();
+    let names: Vec<&str> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
+    assert_eq!(names, ["greet", "main"]);
+    let references = service.references(&path, Pos::new(7, 6)).await.unwrap();
+    assert!(references.len() >= 2, "{references:?}");
+
+    // Completion of a package's members while typing.
+    service
+        .did_change(
+            &path,
+            3,
+            vec![DocChange {
+                range: range(15, 1, 15, 6),
+                text: "fmt.".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let list = service
+        .completions(&path, Pos::new(15, 5), Some(".".into()))
+        .await
+        .unwrap();
+    assert!(
+        list.items.iter().any(|item| item.label == "Println"),
+        "fmt.Println is offered: {:?}",
+        list.items
+            .iter()
+            .map(|item| &item.label)
+            .take(8)
+            .collect::<Vec<_>>()
+    );
+    service
+        .did_change(
+            &path,
+            4,
+            vec![DocChange {
+                range: range(15, 1, 15, 5),
+                text: "_ = 3".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(service.document_text(&path).unwrap(), source);
+
+    // The colours that go beyond what the words alone say.
+    let tokens = service.semantic_tokens(&path).await.unwrap();
+    assert!(
+        tokens
+            .iter()
+            .any(|token| token.line == 7 && token.col == 5 && token.kind == "function"),
+        "greet is known to be a function: {:?}",
+        tokens.iter().take(12).collect::<Vec<_>>()
+    );
+
+    // Rename across the file.
+    let target = service
+        .prepare_rename(&path, Pos::new(7, 6))
+        .await
+        .unwrap()
+        .expect("renamable");
+    assert_eq!(target.placeholder, "greet");
+    let edit = service
+        .rename(&path, Pos::new(7, 6), "salute")
+        .await
+        .unwrap();
+    assert_eq!(edit.files.len(), 1);
+    // The function, its call, and its name in the comment that documents it.
+    assert_eq!(edit.files[0].edits.len(), 3);
+
+    // Formatting is gofmt's: a line indented with spaces gets its tabs back.
+    service
+        .did_change(
+            &path,
+            5,
+            vec![DocChange {
+                range: range(9, 0, 9, 2),
+                text: "        ".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let edits = service.format(&path, 4, false).await.unwrap();
+    assert!(!edits.is_empty(), "gofmt has something to say");
+    assert_eq!(
+        apply_edits(&service.document_text(&path).unwrap(), &edits),
+        source
+    );
+
+    service.shutdown().await;
+    let rows = service.servers();
+    let row = rows.iter().find(|row| row.id == "gopls").unwrap();
+    assert_eq!(row.state, ServerState::Stopped);
+}
+
 #[tokio::test]
 async fn switching_workspace_closes_previous_documents() {
     let bench = Bench::new(&[], json!({})).await;

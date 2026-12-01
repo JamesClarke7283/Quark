@@ -12,13 +12,14 @@
 use leptos::{html, prelude::*};
 use quark_protocol::{
     ErrorKind,
-    browser::{BrowserBounds, BrowserState, ConsoleEntry},
+    ai::AiAttachment,
+    browser::{Annotations, BrowserBounds, BrowserState, ConsoleEntry},
     events,
 };
 use quark_ui_kit::{
     ipc,
     prelude::*,
-    util::{sleep, spawn, use_element_size},
+    util::{plural, sleep, spawn, use_element_size},
 };
 
 use crate::shell::PanelVisible;
@@ -32,6 +33,8 @@ pub struct BrowserStore {
     available: RwSignal<bool>,
     console_open: RwSignal<bool>,
     console: RwSignal<Vec<ConsoleEntry>>,
+    /// The notes pinned to pages, and whether the page is taking more.
+    notes: RwSignal<Annotations>,
 }
 
 impl BrowserStore {
@@ -42,6 +45,7 @@ impl BrowserStore {
             available: RwSignal::new(true),
             console_open: RwSignal::new(false),
             console: RwSignal::new(Vec::new()),
+            notes: RwSignal::new(Annotations::default()),
         };
         provide_context(store);
         ipc::on::<BrowserState>(events::BROWSER_STATE, move |new| {
@@ -159,6 +163,66 @@ pub fn BrowserPanel() -> impl IntoView {
         });
     });
 
+    // Notes pinned to the page. The page takes them itself (a click asks
+    // for one); what it has taken is fetched while it is at it.
+    let assistant = crate::assistant::use_assistant();
+    let notes = store.notes;
+    let picking = Memo::new(move |_| notes.with(|notes| notes.picking));
+    let take = move |now: Annotations| {
+        if notes.with_untracked(|old| *old != now) {
+            notes.set(now);
+        }
+    };
+    Effect::new(move |_| {
+        if !picking.get() || !visible.get() {
+            return;
+        }
+        spawn(async move {
+            while picking.try_get_untracked() == Some(true)
+                && visible.try_get_untracked() == Some(true)
+            {
+                sleep(400).await;
+                if let Ok(now) = api::browser_annotations().await {
+                    take(now);
+                }
+            }
+        });
+    });
+    let annotate = move |on: bool| {
+        // The marks wear the interface's accent.
+        let (color, ink) = quark_ui_kit::theme::accent_colors();
+        spawn(async move {
+            match api::browser_annotate(on, &color, &ink).await {
+                Ok(now) => take(now),
+                Err(error) => app.error("Could not take notes on this page", &error),
+            }
+        });
+    };
+    let forget = move |number: u32| {
+        spawn(async move {
+            if let Ok(now) = api::browser_forget_annotation(number).await {
+                take(now);
+            }
+        });
+    };
+    let send_notes = move || {
+        let pinned = notes.get_untracked();
+        if pinned.notes.is_empty() {
+            return;
+        }
+        let count = pinned.notes.len();
+        assistant.attach(
+            app,
+            AiAttachment::Text {
+                label: plural(count, "note on the page", "notes on the page"),
+                text: pinned.for_assistant(),
+            },
+        );
+        // Handed over: the page is clean for the next round of notes.
+        annotate(false);
+        forget(0);
+    };
+
     let go = Callback::new(move |typed: String| {
         let typed = typed.trim().to_owned();
         if typed.is_empty() {
@@ -205,6 +269,20 @@ pub fn BrowserPanel() -> impl IntoView {
     view! {
         <PanelHeader title=title>
             <IconButton
+                icon="add_comment"
+                label=Signal::derive(move || {
+                    if picking.get() {
+                        "Stop taking notes".to_owned()
+                    } else {
+                        "Pin notes to the page: click what a note is about".to_owned()
+                    }
+                })
+                small=true
+                disabled=no_page
+                pressed=Signal::derive(move || picking.get())
+                on_click=move |_| annotate(!picking.get_untracked())
+            />
+            <IconButton
                 icon="terminal"
                 label="Show the page's console"
                 small=true
@@ -236,6 +314,54 @@ pub fn BrowserPanel() -> impl IntoView {
         </div>
         <Show when=move || state.with(|state| state.loading)>
             <div class="progress-linear mx-2 mb-1 flex-none" data-indeterminate role="progressbar" aria-label="Loading the page"></div>
+        </Show>
+        // The notes pinned so far, and what to do with them.
+        <Show when=move || picking.get() || notes.with(|notes| !notes.notes.is_empty())>
+            <div class="mx-2 mb-2 flex flex-none flex-col gap-1.5 rounded-xl bg-surface-container-high p-2 text-sm" data-notes="">
+                <Show when=move || picking.get()>
+                    <p class="flex items-center gap-1.5 px-1 text-xs text-on-surface-variant">
+                        <span class="icon icon-fill text-[1rem] text-primary" aria-hidden="true">"add_comment"</span>
+                        "Click anything on the page to pin a note to it. Escape, or the button above, ends it."
+                    </p>
+                </Show>
+                <div class="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
+                    <For each=move || notes.with(|notes| notes.notes.clone()) key=|note| (note.number, note.note.clone()) let:note>
+                        {
+                            let number = note.number;
+                            let about = if note.text.is_empty() {
+                                note.element.clone()
+                            } else {
+                                format!("{} \u{201c}{}\u{201d}", note.element, note.text)
+                            };
+                            view! {
+                                <div class="flex items-start gap-2 rounded-lg px-1 py-0.5" data-note=number>
+                                    <span class="mt-0.5 grid h-5 min-w-5 flex-none place-items-center rounded-full bg-primary px-1 text-[0.6875rem] font-[720] text-on-primary">
+                                        {number}
+                                    </span>
+                                    <div class="min-w-0 flex-1">
+                                        <p class="selectable [overflow-wrap:anywhere]">{note.note.clone()}</p>
+                                        <p class="truncate font-mono text-[0.6875rem] text-on-surface-variant" data-tip=note.selector.clone()>{about}</p>
+                                    </div>
+                                    <IconButton icon="close" label="Remove this note" small=true on_click=move |_| forget(number) />
+                                </div>
+                            }
+                        }
+                    </For>
+                </div>
+                <Show when=move || notes.with(|notes| !notes.notes.is_empty())>
+                    <div class="flex items-center justify-end gap-1.5">
+                        <Button label="Remove all" kind=ButtonKind::Text small=true on_click=move |_| forget(0) />
+                        <Button
+                            label="Send to the assistant"
+                            kind=ButtonKind::Filled
+                            small=true
+                            icon="auto_awesome"
+                            tip="The notes go with your next message to the assistant, each with the element it is pinned to."
+                            on_click=move |_| send_notes()
+                        />
+                    </div>
+                </Show>
+            </div>
         </Show>
         <div node_ref=area class="relative mx-2 mb-2 min-h-0 flex-1 overflow-hidden rounded-lg bg-surface-container-high">
             <Show

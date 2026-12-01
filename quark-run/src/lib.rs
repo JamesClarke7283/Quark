@@ -4,13 +4,14 @@
 //! Run targets for Quark: build/run task detection, .quark/tasks.toml and the test explorer.
 //!
 //! [`detect`] answers "what can be built, run and tested here?" for Rust,
-//! Python and JavaScript/TypeScript projects and for the tasks the user
+//! Go, Python and JavaScript/TypeScript projects and for the tasks the user
 //! defined in `.quark/tasks.toml`. [`Tasks`] runs a task in a
 //! pseudo-terminal so its output streams into the Run log. The second half
 //! of the crate is the test explorer: [`discover_tests`] lists tests without
 //! running anything, and [`TestRunner`] runs them and reports each result.
 
 mod config;
+mod go;
 mod js;
 mod python;
 mod runner;
@@ -33,6 +34,7 @@ use quark_protocol::{
 };
 
 pub use config::{load_tasks_file, tasks_file_template};
+pub use go::go_runnable_sites;
 pub use runner::Tasks;
 pub use rust::scan::rust_runnable_sites;
 pub use testing::{TestRunner, discover_tests};
@@ -123,7 +125,7 @@ pub(crate) mod detect {
 
     use quark_protocol::task::RunTargets;
 
-    use crate::{Env, js, python, rust, spec, util};
+    use crate::{Env, go, js, python, rust, spec, util};
 
     /// The targets Quark finds without the user's tasks file (which is
     /// what a new tasks file is pre-filled with).
@@ -165,19 +167,32 @@ pub(crate) mod detect {
             targets.has_build_step = true;
         }
 
-        // The focused script.
+        // The focused script, or the Go program and package the focused
+        // file is part of.
         if let Some(file) = env.active().filter(|file| file.is_file()) {
             if util::extension(file) == "py" {
                 targets.run.push(python::run_file_task(env, file));
             } else if js::is_js_file(file) {
                 targets.run.push(js::run_file_task(env, file));
+            } else if go::is_go_file(file) {
+                let (run, test) = go::file_tasks(env, file);
+                targets.run.extend(run);
+                targets.test.extend(test);
             }
         }
 
-        // Python and JavaScript projects at the root and one level below.
+        // Go, Python and JavaScript projects at the root and one level
+        // below.
         let mut dirs = vec![root.to_path_buf()];
         dirs.extend(rust::tasks::project_subdirs(root));
         for dir in &dirs {
+            if go::is_module_dir(dir) {
+                let tasks = go::module_tasks(env, dir);
+                targets.build.extend(tasks.build);
+                project_run.extend(tasks.run);
+                project_test.extend(tasks.test);
+                targets.has_build_step = true;
+            }
             if python::is_project_dir(dir) {
                 let tasks = python::project_tasks(env, dir);
                 project_run.extend(tasks.run);
@@ -204,6 +219,7 @@ pub fn task_for_site(ctx: &RunContext, file: &Path, site: &RunnableSite) -> Opti
     match util::extension(file).as_str() {
         "rs" => rust::tasks::task_for_site(env, file, site),
         "py" | "pyw" => python::task_for_site(env, file, site),
+        "go" => go::task_for_site(env, file, site),
         _ if js::is_js_file(file) => js::task_for_site(env, file, site),
         _ => None,
     }

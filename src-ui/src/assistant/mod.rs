@@ -16,9 +16,10 @@ use std::collections::{HashMap, HashSet};
 use leptos::prelude::*;
 use quark_protocol::{
     ai::{
-        AiEvent, AiEventEnvelope, AiMessage, AiPart, AiRole, AiSession, AiSessionSummary,
-        ApprovalPolicy, McpOverview, McpState, ModelInfo, OAuthProgress, ProviderConfig,
-        StopReason, TokenUsage, ToolStatus,
+        AgentStatus, AiAnswer, AiAttachment, AiCheckpoint, AiChoice, AiCommand, AiEvent,
+        AiEventEnvelope, AiGoal, AiMessage, AiPart, AiQueued, AiRole, AiSendRequest, AiSession,
+        AiSessionSummary, ApprovalPolicy, McpOverview, McpState, ModelInfo, OAuthProgress,
+        ProviderConfig, StopReason, TokenUsage, ToolStatus,
     },
     events,
 };
@@ -41,6 +42,9 @@ pub struct Message {
     pub role: AiRole,
     pub parts: RwSignal<Vec<AiPart>>,
     pub error: RwSignal<Option<String>>,
+    /// Written by Quark in the user's place: what sends the assistant back
+    /// to work on a goal.
+    pub automatic: bool,
 }
 
 /// The assistant's state, kept while its panel is hidden.
@@ -53,8 +57,20 @@ pub struct Assistant {
     pub title: RwSignal<String>,
     pub messages: RwSignal<Vec<Message>>,
     pub usage: RwSignal<TokenUsage>,
+    /// What the assistant changed, turn by turn, for undoing it.
+    pub checkpoints: RwSignal<Vec<AiCheckpoint>>,
+    /// What the conversation works towards, when a goal was set.
+    pub goal: RwSignal<Option<AiGoal>>,
+    /// The messages that wait for the assistant to finish.
+    pub queued: RwSignal<Vec<AiQueued>>,
+    /// Quark was closed while the assistant worked on the conversation on
+    /// show, and the work has not been taken up since.
+    pub interrupted: RwSignal<bool>,
     pub busy: RwSignal<bool>,
     pub draft: RwSignal<String>,
+    /// What other parts of the interface have handed over to go with the
+    /// next message: notes pinned to a page, for one.
+    pub attached: RwSignal<Vec<AiAttachment>>,
     /// Whether the next message takes the file being edited along.
     pub with_file: RwSignal<bool>,
     pub oauth: RwSignal<Option<OAuthProgress>>,
@@ -63,6 +79,18 @@ pub struct Assistant {
     pub tool_open: RwSignal<HashMap<String, bool>>,
     /// Reasoning blocks the user expanded, keyed by `(message_id, part_index)`.
     pub reasoning_open: RwSignal<HashSet<(String, usize)>>,
+    /// What the user has chosen and written so far in answer to the
+    /// assistant's questions, by tool call: kept here so that it outlives
+    /// a redraw of the conversation.
+    pub answers: RwSignal<HashMap<String, Vec<AiAnswer>>>,
+    /// The answers an agent offers for a call that waits, by tool call:
+    /// its own words, shown in place of the usual three.
+    pub choices: RwSignal<HashMap<String, Vec<AiChoice>>>,
+    /// The agents Quark knows how to start, and what was found of each on
+    /// this machine.
+    pub agents: RwSignal<Vec<AgentStatus>>,
+    /// The commands the agent in use understands, called with a slash.
+    pub commands: RwSignal<Vec<AiCommand>>,
     /// The MCP servers and how each one is doing, as last reported.
     pub mcp: RwSignal<McpOverview>,
     /// Numbers the questions about the MCP servers: answers can arrive out
@@ -87,12 +115,21 @@ impl Assistant {
             title: RwSignal::new(String::new()),
             messages: RwSignal::new(Vec::new()),
             usage: RwSignal::new(TokenUsage::default()),
+            checkpoints: RwSignal::new(Vec::new()),
+            goal: RwSignal::new(None),
+            queued: RwSignal::new(Vec::new()),
+            interrupted: RwSignal::new(false),
             busy: RwSignal::new(false),
             draft: RwSignal::new(String::new()),
+            attached: RwSignal::new(Vec::new()),
             with_file: RwSignal::new(false),
             oauth: RwSignal::new(None),
             tool_open: RwSignal::new(HashMap::new()),
             reasoning_open: RwSignal::new(HashSet::new()),
+            answers: RwSignal::new(HashMap::new()),
+            choices: RwSignal::new(HashMap::new()),
+            agents: RwSignal::new(Vec::new()),
+            commands: RwSignal::new(Vec::new()),
             mcp: RwSignal::new(McpOverview::default()),
             mcp_asked: StoredValue::new(0),
             mcp_announced: StoredValue::new(None),
@@ -106,8 +143,11 @@ impl Assistant {
                 assistant.apply(app, envelope.event);
             }
         });
+        // The agents found on this machine are told with the providers:
+        // one that was just found has just become one.
         ipc::on::<serde_json::Value>(events::AI_PROVIDERS_CHANGED, move |_| {
-            assistant.load_providers()
+            assistant.load_providers();
+            assistant.load_agents();
         });
         // The backend says so whenever a server is added, starts or fails.
         ipc::on::<serde_json::Value>(events::AI_MCP_CHANGED, move |_| assistant.load_mcp());
@@ -170,6 +210,7 @@ impl Assistant {
             });
         });
         assistant.load_providers();
+        assistant.load_agents();
         // What the agent may do unasked follows the setting at once, also in
         // a turn that is already running: switching to YOLO mode while a
         // call waits for an answer lets it go ahead.
@@ -185,6 +226,25 @@ impl Assistant {
                 });
             }
             policy
+        });
+        // The conversation on show is remembered with the folder
+        // (`workspace::snapshot`), and put back when the folder comes back:
+        // the workspace says which it was, a moment after it has opened.
+        Effect::new(move |_| {
+            let shown = assistant.session_id.get();
+            if app.conversation.with_untracked(|known| *known != shown) {
+                app.conversation.set(shown);
+            }
+        });
+        Effect::new(move |_| {
+            let wanted = app.conversation.get();
+            if let Some(id) = wanted
+                && assistant
+                    .session_id
+                    .with_untracked(|shown| shown.as_deref() != Some(id.as_str()))
+            {
+                assistant.restore(app, id);
+            }
         });
         // Conversations belong to the folder they were held in.
         Effect::new(move |_| {
@@ -208,11 +268,50 @@ impl Assistant {
         assistant
     }
 
+    /// Hand the assistant something to take along with the next message,
+    /// and bring its panel forward with the keyboard in the message box.
+    /// An attachment with the same label replaces the one before.
+    pub fn attach(self, app: App, attachment: AiAttachment) {
+        let label = |attachment: &AiAttachment| match attachment {
+            AiAttachment::Text { label, .. } => Some(label.clone()),
+            _ => None,
+        };
+        let new = label(&attachment);
+        self.attached.update(|attached| {
+            if new.is_some() {
+                attached.retain(|known| label(known) != new);
+            }
+            attached.push(attachment);
+        });
+        app.reveal_panel(quark_protocol::settings::PanelId::Assistant);
+        quark_ui_kit::util::focus_later("[aria-label='Message']");
+    }
+
     pub fn load_providers(self) {
         spawn(async move {
             match api::ai_providers().await {
                 Ok(providers) => self.providers.set(providers),
                 Err(error) => log::warn!("Could not list the providers: {error}"),
+            }
+        });
+    }
+
+    /// Ask what was found of the agents Quark knows how to start.
+    pub fn load_agents(self) {
+        spawn(async move {
+            match api::ai_agents().await {
+                Ok(agents) => self.agents.set(agents),
+                Err(error) => log::warn!("Could not list the agents: {error}"),
+            }
+        });
+    }
+
+    /// Ask which commands the agent of `provider_id` understands. An agent
+    /// says so once a conversation with it has begun.
+    pub fn load_commands(self, provider_id: String) {
+        spawn(async move {
+            if let Ok(commands) = api::ai_agent_commands(&provider_id).await {
+                self.commands.set(commands);
             }
         });
     }
@@ -246,6 +345,7 @@ impl Assistant {
             role: message.role,
             parts: RwSignal::new(message.parts),
             error: RwSignal::new(message.error),
+            automatic: message.automatic,
         })
     }
 
@@ -261,17 +361,27 @@ impl Assistant {
                 self.session_id.set(Some(session.id));
                 self.title.set(session.title);
                 self.usage.set(session.usage);
+                self.checkpoints.set(session.checkpoints);
+                self.goal.set(session.goal);
+                self.queued.set(session.queued);
+                self.interrupted.set(session.interrupted);
                 self.messages.set(messages);
             }
             None => {
                 self.session_id.set(None);
                 self.title.set(String::new());
                 self.usage.set(TokenUsage::default());
+                self.checkpoints.set(Vec::new());
+                self.goal.set(None);
+                self.queued.set(Vec::new());
+                self.interrupted.set(false);
                 self.messages.set(Vec::new());
             }
         }
         self.tool_open.set(HashMap::new());
         self.reasoning_open.set(HashSet::new());
+        self.answers.set(HashMap::new());
+        self.choices.set(HashMap::new());
         self.busy.set(false);
     }
 
@@ -292,6 +402,101 @@ impl Assistant {
             match api::ai_session(&id).await {
                 Ok(session) => self.show(Some(session)),
                 Err(error) => app.error("Could not open the conversation", &error),
+            }
+        });
+    }
+
+    /// Put the conversation that was on show when the folder was last open
+    /// back, and take its work up again if closing Quark cut it off.
+    fn restore(self, app: App, id: String) {
+        spawn(async move {
+            let session = match api::ai_session(&id).await {
+                Ok(session) => session,
+                // Deleted since: a new chat it is.
+                Err(_) => return app.conversation.set(None),
+            };
+            // The user may have begun something else while it loaded.
+            if self.busy.get_untracked()
+                || app
+                    .conversation
+                    .with_untracked(|wanted| wanted.as_deref() != Some(id.as_str()))
+            {
+                return;
+            }
+            let cut_off = session.interrupted;
+            self.show(Some(session));
+            if cut_off && app.settings.with_untracked(|settings| settings.ai.resume) {
+                self.resume(app);
+            }
+        });
+    }
+
+    /// Take up the work of the conversation on show, which closing Quark
+    /// cut off: with the model that was at work as long as it is still
+    /// there, and with what the assistant may do unasked as it is set now.
+    pub fn resume(self, app: App) {
+        let Some(id) = self.session_id.get_untracked() else {
+            return;
+        };
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        spawn(async move {
+            let stored = api::ai_session(&id).await.ok();
+            let providers = api::ai_providers().await.unwrap_or_default();
+            let same = stored.as_ref().and_then(|session| {
+                providers
+                    .iter()
+                    .find(|provider| {
+                        provider.enabled && Some(&provider.id) == session.provider_id.as_ref()
+                    })
+                    .zip(session.model.clone())
+                    .map(|(provider, model)| (provider.id.clone(), model))
+            });
+            let chosen = same.or_else(|| {
+                untrack(|| self.selection(app)).map(|(provider, model)| (provider.id, model.id))
+            });
+            let Some((provider_id, model)) = chosen.filter(|(_, model)| !model.is_empty()) else {
+                self.busy.set(false);
+                return app.toast(Toast::info(
+                    "Add a provider first, in Settings under Providers: then the work can go on.",
+                ));
+            };
+            let (mode, approval) = (
+                stored.map(|session| session.mode).unwrap_or_default(),
+                app.settings.with_untracked(|settings| settings.ai.approval),
+            );
+            let request = AiSendRequest {
+                session_id: id.clone(),
+                text: String::new(),
+                attachments: Vec::new(),
+                provider_id,
+                model,
+                mode,
+                approval,
+                effort: None,
+                active_file: app.active_path_untracked(),
+            };
+            match api::ai_resume(&request).await {
+                Ok(()) => {
+                    self.interrupted.set(false);
+                    app.toast(
+                        Toast::info(
+                            "The assistant is taking up the work that closing Quark cut off.",
+                        )
+                        .action("Stop", move || {
+                            let id = id.clone();
+                            spawn(async move {
+                                _ = api::ai_cancel(&id).await;
+                            });
+                        }),
+                    );
+                }
+                Err(error) => {
+                    self.busy.set(false);
+                    app.error("Could not take up the interrupted work", &error);
+                }
             }
         });
     }
@@ -390,6 +595,7 @@ impl Assistant {
                 let message = self.message(message);
                 self.messages.update(|messages| messages.push(message));
                 self.busy.set(true);
+                self.interrupted.set(false);
             }
             AiEvent::MessageStarted { message_id, model } => {
                 let message = self.message(AiMessage {
@@ -400,6 +606,7 @@ impl Assistant {
                     model: Some(model),
                     usage: None,
                     error: None,
+                    automatic: false,
                 });
                 self.messages.update(|messages| messages.push(message));
                 self.busy.set(true);
@@ -519,8 +726,28 @@ impl Assistant {
                 self.title.set(title);
                 self.load_sessions();
             }
-            AiEvent::TurnFinished { reason, error } => {
-                self.busy.set(false);
+            AiEvent::Checkpoints { checkpoints } => self.checkpoints.set(checkpoints),
+            AiEvent::MessagesRemoved { message_ids } => {
+                self.messages.update(|messages| {
+                    messages.retain(|message| !message_ids.contains(&message.id))
+                });
+            }
+            AiEvent::Goal { goal } => self.goal.set(goal),
+            AiEvent::Queue { queued } => self.queued.set(queued),
+            AiEvent::Choices { call_id, choices } => {
+                self.choices.update(|known| {
+                    known.insert(call_id, choices);
+                });
+                app.reveal_panel(protocol::settings::PanelId::Assistant);
+            }
+            AiEvent::TurnFinished {
+                reason,
+                error,
+                next,
+            } => {
+                // With another turn at its heels the assistant is not idle:
+                // a message that waited, or more work on the goal.
+                self.busy.set(next);
                 if let Some(error) = error {
                     let last = self.messages.with_untracked(|messages| {
                         messages
@@ -539,6 +766,7 @@ impl Assistant {
                                 model: None,
                                 usage: None,
                                 error: Some(error),
+                                automatic: false,
                             });
                             self.messages.update(|messages| messages.push(message));
                         }

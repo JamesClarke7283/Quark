@@ -76,6 +76,14 @@ pub fn register(app: App) {
             .icon("tag")
             .keys("Ctrl+G")
             .when(When::EditorOpen),
+        // Alt+arrow moves by words on Apple systems, so the pair is bound
+        // there as Xcode and VS Code bind it.
+        Command::new("nav.back", "Go", "Go back", move || app.go_back())
+            .icon("arrow_back")
+            .keys("pc:Alt+Left|pc:Ctrl+Alt+-|mac:Ctrl+-"),
+        Command::new("nav.forward", "Go", "Go forward", move || app.go_forward())
+            .icon("arrow_forward")
+            .keys("pc:Alt+Right|pc:Ctrl+Shift+-|mac:Ctrl+Shift+-"),
         // ---- Folder ----------------------------------------------------------
         Command::new("workspace.openFolder", "File", "Open folder", move || workspace::pick_and_open(app))
             .icon("folder_open")
@@ -94,12 +102,8 @@ pub fn register(app: App) {
         .icon("close")
         .keys("Mod+W"),
         Command::new("tab.closeOthers", "Tab", "Close other tabs", move || {
-            let active = app.active_tab.get_untracked();
-            let others: Vec<TabId> = app.tabs.with_untracked(|tabs| {
-                tabs.iter().filter(|tab| Some(tab.id) != active && !tab.dirty && !tab.pinned).map(|tab| tab.id).collect()
-            });
-            for id in others {
-                app.close_tab(id);
+            if let Some(active) = app.active_tab.get_untracked() {
+                crate::workbench::tabs::close_others(app, active);
             }
         }),
         Command::new("tab.closeAll", "Tab", "Close all saved tabs", move || {
@@ -110,6 +114,27 @@ pub fn register(app: App) {
                 app.close_tab(id);
             }
         }),
+        Command::new("tab.reopenClosed", "Tab", "Reopen closed tab", move || {
+            if !app.reopen_closed_tab() {
+                app.info("No closed tab to open again.");
+            }
+        })
+        .icon("history")
+        .keys("Mod+Shift+T"),
+        Command::new("tab.moveAcross", "Tab", "Move tab to the other editor group", move || {
+            if let Some(active) = app.active_tab.get_untracked() {
+                crate::workbench::tabs::move_across(app, active);
+            }
+        })
+        .icon("splitscreen_right")
+        .keys("Mod+\\"),
+        Command::new("tab.focusOtherGroup", "Tab", "Go to the other editor group", move || {
+            if !app.focus_other_group() {
+                app.info("There is one editor group. Move a tab beside the others to have two.");
+            }
+        })
+        .icon("compare_arrows")
+        .keys("Mod+Alt+\\"),
         Command::new("tab.next", "Tab", "Next tab", move || app.cycle_tab(1)).keys("Ctrl+Tab|Ctrl+PageDown"),
         Command::new("tab.previous", "Tab", "Previous tab", move || app.cycle_tab(-1))
             .keys("Ctrl+Shift+Tab|Ctrl+PageUp"),

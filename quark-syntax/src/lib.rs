@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-//! Incremental, dependency-light syntax highlighting for the Quark editor.
+//! Incremental syntax highlighting for the Quark editor.
 //!
 //! Highlighting is lexical and line-oriented: a line's tokens depend only on
 //! its text and on the [`LineState`] at its start (inside a block comment, a
@@ -9,13 +9,21 @@
 //! to run on every keystroke on the UI thread, and lets the [`Highlighter`]
 //! re-lex only the lines an edit can have affected.
 //!
-//! The crate has no dependencies beyond `quark-protocol` and compiles to
-//! WebAssembly. It never panics, whatever the input.
+//! Three formats are highlighted by what a parser makes of them instead:
+//! TOML, YAML and JSON documents are small, and a parser tells a key from a
+//! value by where it stands rather than by what it looks like. The lexers
+//! for them remain, for the documents a parser is not given (the very large
+//! ones) and for the part of a document it gives up on.
+//!
+//! The crate is plain Rust without I/O and compiles to WebAssembly: beyond
+//! `quark-protocol` it depends on the parsers of those three formats and
+//! nothing else. It never panics, whatever the input.
 
 mod code;
 mod config;
 mod data;
 mod markup;
+mod parsed;
 mod rust;
 mod scan;
 mod state;
@@ -77,7 +85,15 @@ pub fn tokenize_line(language: Language, line: &str, state: &LineState) -> (Vec<
 
 /// Tokenize a whole text: one list of tokens per line. Lines are split on
 /// `\n`; a trailing `\r` is ignored.
+///
+/// TOML, YAML and JSON are parsed (see the crate's description); everything
+/// else, and what is too large to parse, is read by the lexers.
 pub fn highlight(language: Language, text: &str) -> Vec<Vec<Token>> {
+    parsed::tokens(language, text).unwrap_or_else(|| lexical(language, text))
+}
+
+/// [`highlight`] by the lexers alone.
+pub(crate) fn lexical(language: Language, text: &str) -> Vec<Vec<Token>> {
     let mut state = LineState::default();
     text.split('\n')
         .map(|line| {
@@ -100,8 +116,25 @@ pub struct Highlighter {
     /// Entries from here on were valid before the last edit and are again
     /// as soon as a re-lexed line ends in the state stored for the next one.
     tail: usize,
+    /// What the parser made of the document as it is since the last edit,
+    /// for the languages that are parsed.
+    parsed: Parsed,
     #[cfg(test)]
     lexed: usize,
+    #[cfg(test)]
+    parses: usize,
+}
+
+/// What is known of a document that is highlighted by parsing it.
+enum Parsed {
+    /// Nothing: it was edited, or never asked about.
+    Unknown,
+    /// The tokens of every line, and how long each line was when it was
+    /// parsed.
+    Lines(Vec<(u32, Vec<Token>)>),
+    /// It is left to the lexer (too large, too deeply nested, or beyond
+    /// what the parser can read).
+    Lexed,
 }
 
 const NO_TAIL: usize = usize::MAX;
@@ -113,8 +146,11 @@ impl Highlighter {
             entry: vec![LineState::default()],
             known: 1,
             tail: NO_TAIL,
+            parsed: Parsed::Unknown,
             #[cfg(test)]
             lexed: 0,
+            #[cfg(test)]
+            parses: 0,
         }
     }
 
@@ -136,6 +172,7 @@ impl Highlighter {
         self.entry.push(LineState::default());
         self.known = 1;
         self.tail = NO_TAIL;
+        self.parsed = Parsed::Unknown;
     }
 
     /// The document changed: lines `first_line .. first_line + old_len` were
@@ -146,6 +183,8 @@ impl Highlighter {
     /// re-lexing stops as soon as a line's exit state equals the state
     /// cached for the next line, so a typical keystroke re-lexes one line.
     pub fn edit(&mut self, first_line: usize, old_len: usize, new_len: usize) {
+        // A parsed document is parsed again when it is next asked about.
+        self.parsed = Parsed::Unknown;
         // The state at the start of the first edited line is unaffected;
         // the entries of the lines after each edited line are.
         let start = first_line.saturating_add(1);
@@ -235,9 +274,75 @@ impl Highlighter {
         true
     }
 
+    /// Parse the document, if its language is one that is parsed.
+    fn parse(&mut self, text_of: &dyn Fn(usize) -> Option<String>) {
+        let mut text = String::new();
+        let mut lengths: Vec<u32> = Vec::new();
+        let mut index = 0;
+        while let Some(line) = text_of(index) {
+            if index > 0 {
+                text.push('\n');
+            }
+            text.push_str(&line);
+            lengths.push(u32::try_from(line.len()).unwrap_or(u32::MAX));
+            index += 1;
+            if text.len() > parsed::MAX_BYTES {
+                self.parsed = Parsed::Lexed;
+                return;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.parses += 1;
+        }
+        self.parsed = match parsed::tokens(self.language, &text) {
+            Some(lines) if lines.len() == lengths.len() => {
+                Parsed::Lines(lengths.into_iter().zip(lines).collect())
+            }
+            _ => Parsed::Lexed,
+        };
+    }
+
+    /// The tokens the parser found on `line`; `None` when the lexer is to
+    /// be asked.
+    fn parsed_tokens(
+        &mut self,
+        line: usize,
+        text_of: &dyn Fn(usize) -> Option<String>,
+    ) -> Option<Vec<Token>> {
+        if !parsed::has_parser(self.language) {
+            return None;
+        }
+        // Twice at most: what was parsed may be of a text that has changed
+        // without a word (see `lex_line`), which the length of the line
+        // that is asked about gives away more often than not.
+        for _ in 0..2 {
+            if matches!(self.parsed, Parsed::Unknown) {
+                self.parse(text_of);
+            }
+            match &self.parsed {
+                Parsed::Lines(lines) => {
+                    let now = text_of(line).map(|text| text.len() as u64);
+                    match lines.get(line) {
+                        Some((length, tokens)) if now == Some(u64::from(*length)) => {
+                            return Some(tokens.clone());
+                        }
+                        None if now.is_none() => return Some(Vec::new()),
+                        _ => self.parsed = Parsed::Unknown,
+                    }
+                }
+                Parsed::Lexed | Parsed::Unknown => return None,
+            }
+        }
+        None
+    }
+
     /// Tokens of `line`. `text_of(i)` returns the text of line `i` (without
     /// its terminator), or `None` past the end of the document.
     pub fn tokens(&mut self, line: usize, text_of: &dyn Fn(usize) -> Option<String>) -> Vec<Token> {
+        if let Some(tokens) = self.parsed_tokens(line, text_of) {
+            return tokens;
+        }
         if !self.advance_to(line, text_of) {
             return Vec::new();
         }
@@ -349,8 +454,13 @@ mod tests {
     /// The kinds of the first occurrence of each given span, in order.
     #[track_caller]
     fn assert_kinds(language: Language, text: &str, expected: &[(&str, TokenKind)]) {
+        assert_kinds_of(highlight(language, text), text, expected);
+    }
+
+    /// [`assert_kinds`] of tokens that were made some other way.
+    #[track_caller]
+    fn assert_kinds_of(tokens: Vec<Vec<Token>>, text: &str, expected: &[(&str, TokenKind)]) {
         let lines: Vec<&str> = text.split('\n').collect();
-        let tokens = highlight(language, text);
         let mut search_from = (0usize, 0usize);
         for (span, kind) in expected {
             let mut found = None;
@@ -610,6 +720,218 @@ mod tests {
         );
     }
 
+    /// The formats that are parsed have lexers as well, for the documents
+    /// that are too large to parse and the parts a parser gives up on.
+    #[test]
+    fn the_lexers_of_the_parsed_formats_read_them_too() {
+        let json =
+            "{ \"name\": \"quark\", \"count\": -3.5e2, \"ok\": true, \"none\": null } // note";
+        assert_kinds_of(
+            lexical(Language::Json, json),
+            json,
+            &[
+                ("\"name\"", Property),
+                ("\"quark\"", Str),
+                ("\"count\"", Property),
+                ("-3.5e2", Number),
+                ("true", Constant),
+                ("null", Constant),
+                ("// note", Comment),
+            ],
+        );
+        let toml = "[package]\nname = \"quark\" # the name\nversion = 1.5\nflags = [true, false]\ntext = \"\"\"multi\nline\"\"\"\nnext = 1";
+        assert_kinds_of(
+            lexical(Language::Toml, toml),
+            toml,
+            &[
+                ("[package]", Heading),
+                ("name", Property),
+                ("\"quark\"", Str),
+                ("# the name", Comment),
+                ("version", Property),
+                ("1.5", Number),
+                ("true", Constant),
+                ("\"\"\"multi", Str),
+                ("line\"\"\"", Str),
+                ("next", Property),
+                ("1", Number),
+            ],
+        );
+        let yaml = "---\nname: quark # note\nitems:\n  - 1\n  - \"two\"\nscript: |\n  echo hi\n  echo there\nok: true";
+        assert_kinds_of(
+            lexical(Language::Yaml, yaml),
+            yaml,
+            &[
+                ("---", Meta),
+                ("name", Property),
+                ("quark", Str),
+                ("# note", Comment),
+                ("items", Property),
+                ("-", ListMarker),
+                ("1", Number),
+                ("\"two\"", Str),
+                ("script", Property),
+                ("|", Operator),
+                ("  echo hi", Str),
+                ("  echo there", Str),
+                ("ok", Property),
+                ("true", Constant),
+            ],
+        );
+        // A document beyond what is parsed is read by them.
+        let large = format!("{toml}\n{}", "pad = 1\n".repeat(parsed::MAX_BYTES / 8 + 1));
+        assert_eq!(
+            highlight(Language::Toml, &large),
+            lexical(Language::Toml, &large)
+        );
+    }
+
+    #[test]
+    fn a_parsed_document_is_parsed_once_for_every_edit() {
+        let mut lines: Vec<String> = "[package]\nname = \"quark\"\nversion = \"0.2.0\"\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }"
+            .split('\n')
+            .map(str::to_owned)
+            .collect();
+        let mut highlighter = Highlighter::new(Language::Toml);
+        let all = |highlighter: &mut Highlighter, lines: &Vec<String>| -> Vec<Vec<Token>> {
+            let text_of = |index: usize| lines.get(index).cloned();
+            (0..lines.len())
+                .map(|index| highlighter.tokens(index, &text_of))
+                .collect()
+        };
+        assert_eq!(
+            all(&mut highlighter, &lines),
+            highlight(Language::Toml, &lines.join("\n"))
+        );
+        assert_eq!(
+            all(&mut highlighter, &lines),
+            highlight(Language::Toml, &lines.join("\n"))
+        );
+        assert_eq!(
+            highlighter.parses, 1,
+            "the second pass is answered from the first"
+        );
+        assert_eq!(highlighter.lexed, 0, "the lexer is not asked");
+
+        // A key that is being typed: the document does not parse cleanly
+        // for a moment, and is highlighted all the same.
+        lines.insert(3, "edit".to_owned());
+        highlighter.edit(3, 0, 1);
+        let tokens = all(&mut highlighter, &lines);
+        assert_eq!(tokens, highlight(Language::Toml, &lines.join("\n")));
+        assert_eq!(tokens[3][0].kind, Property);
+        assert_eq!(tokens[5][0].kind, Heading);
+        assert_eq!(highlighter.parses, 2);
+
+        // A text that changed without a word about it is noticed by the
+        // line that is asked for.
+        lines[1] = "name = \"hadron\" # renamed".to_owned();
+        let text_of = |index: usize| lines.get(index).cloned();
+        assert_eq!(
+            highlighter.tokens(1, &text_of),
+            highlight(Language::Toml, &lines.join("\n"))[1]
+        );
+        assert_eq!(highlighter.parses, 3);
+        assert!(highlighter.tokens(lines.len() + 2, &text_of).is_empty());
+
+        // Too large to parse: the lexer's, line by line, as before.
+        let mut large = Highlighter::new(Language::Yaml);
+        let many: Vec<String> = (0..40_000)
+            .map(|index| format!("key_{index}: {index}"))
+            .collect();
+        let text_of = |index: usize| many.get(index).cloned();
+        assert_eq!(large.tokens(39_999, &text_of)[0].kind, Property);
+        assert_eq!(large.parses, 0);
+        assert!(large.lexed >= 40_000);
+
+        // Another language: nothing is parsed.
+        let mut rust = Highlighter::new(Language::Rust);
+        rust.tokens(0, &|index| (index == 0).then(|| "fn main() {}".to_owned()));
+        assert_eq!(rust.parses, 0);
+        rust.set_language(Language::Json);
+        assert_eq!(
+            rust.tokens(0, &|index| (index == 0).then(|| "{\"a\": 1}".to_owned()))[1].kind,
+            Property
+        );
+        assert_eq!(rust.parses, 1);
+    }
+
+    #[test]
+    fn the_highlighter_agrees_with_a_full_pass_for_parsed_formats() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let pieces: [&[&str]; 3] = [
+            &[
+                "[table]",
+                "key = \"value\"",
+                "n = [1, 2.5, true]",
+                "# note",
+                "d = 1979-05-27",
+                "bad = ",
+                "s = \"\"\"",
+                "\"\"\"",
+                "",
+            ],
+            &[
+                "key: value",
+                "  nested: [1, two, \"three\"]",
+                "- item",
+                "text: |",
+                "    more",
+                "# note",
+                "---",
+                "? odd",
+                "{",
+                "",
+            ],
+            &[
+                "{",
+                "  \"a\": [1, true, null],",
+                "  \"b\": \"c\",",
+                "}",
+                "// note",
+                "[",
+                "]",
+                "oops",
+                "",
+            ],
+        ];
+        for (language, pieces) in [Language::Toml, Language::Yaml, Language::Json]
+            .into_iter()
+            .zip(pieces)
+        {
+            let pick = |rng: &mut Rng| pieces[rng.below(pieces.len())].to_owned();
+            let mut lines: Vec<String> = (0..12).map(|_| pick(&mut rng)).collect();
+            let mut highlighter = Highlighter::new(language);
+            for _ in 0..300 {
+                let at = rng.below(lines.len());
+                match rng.below(3) {
+                    0 => {
+                        lines[at] = pick(&mut rng);
+                        highlighter.edit(at, 1, 1);
+                    }
+                    1 => {
+                        lines.insert(at, pick(&mut rng));
+                        highlighter.edit(at, 0, 1);
+                    }
+                    _ if lines.len() > 3 => {
+                        lines.remove(at);
+                        highlighter.edit(at, 1, 0);
+                    }
+                    _ => {}
+                }
+                let expected = highlight(language, &lines.join("\n"));
+                let text_of = |index: usize| lines.get(index).cloned();
+                for (index, tokens) in expected.iter().enumerate() {
+                    assert_eq!(
+                        &highlighter.tokens(index, &text_of),
+                        tokens,
+                        "{language:?} line {index} of {lines:#?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn data_formats() {
         assert_kinds(
@@ -656,8 +978,8 @@ mod tests {
                 ("\"two\"", Str),
                 ("script", Property),
                 ("|", Operator),
-                ("  echo hi", Str),
-                ("  echo there", Str),
+                ("echo hi", Str),
+                ("echo there", Str),
                 ("ok", Property),
                 ("true", Constant),
             ],
@@ -1035,5 +1357,190 @@ mod tests {
         assert_eq!(tokens.len(), 10_001);
         // Generous: this takes a few milliseconds in release builds.
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    /// A document of each parsed format, larger than what is parsed.
+    fn large_documents() -> [(Language, String); 3] {
+        let toml: String = (0..6_000)
+            .map(|index| {
+                format!("[package.\"p{index}\"]\nname = \"p{index}\" # c\nfeatures = [\"a\", 1.5, true]\n\n")
+            })
+            .collect();
+        let yaml: String = (0..6_000)
+            .map(|index| {
+                format!("job_{index}:\n  runs-on: ubuntu # c\n  steps:\n    - run: |\n        echo {index}\n")
+            })
+            .collect();
+        let json = format!(
+            "[\n{}\n]",
+            (0..6_000)
+                .map(|index| format!(
+                    "  {{\"id\": {index}, \"name\": \"n\\u00e9\", \"tags\": [true, null]}}"
+                ))
+                .collect::<Vec<_>>()
+                .join(",\n")
+        );
+        [
+            (Language::Toml, toml),
+            (Language::Yaml, yaml),
+            (Language::Json, json),
+        ]
+    }
+
+    #[test]
+    fn large_parsed_documents_are_fast() {
+        for (language, text) in large_documents() {
+            // As much of it as is still parsed, cut where an entry ends.
+            let entry = match language {
+                Language::Toml => "\n[package.",
+                Language::Yaml => "\njob_",
+                _ => ",\n",
+            };
+            let cut = text[..parsed::MAX_BYTES - 16].rfind(entry).unwrap_or(0);
+            let mut text = text[..cut].to_owned();
+            if language == Language::Json {
+                text.push_str("\n]");
+            }
+            assert!(text.len() > parsed::MAX_BYTES / 2, "{language:?} is large");
+            let started = std::time::Instant::now();
+            let lines = highlight(language, &text);
+            let took = started.elapsed();
+            assert_eq!(lines.len(), text.split('\n').count());
+            assert_eq!(
+                Some(&lines),
+                parsed::tokens(language, &text).as_ref(),
+                "{language:?} was parsed"
+            );
+            // Generous: a few milliseconds in release builds.
+            assert!(took.as_secs() < 5, "{language:?} took {took:?}");
+        }
+    }
+
+    /// Every way a keystroke can break a document, many times over: the
+    /// parsers are other people's, and the promise that nothing here panics
+    /// is ours. Slow, so it runs when asked to (`--ignored`), which it is
+    /// worth doing when a parser's version changes.
+    #[test]
+    #[ignore = "a soak test: minutes, not seconds"]
+    fn parsers_survive_a_long_soak() {
+        let mut rng = Rng(0xA076_1D64_78BD_642F);
+        let seeds: [(Language, &str); 3] = [
+            (
+                Language::Toml,
+                "# c\n[a.\"b\"]\nk = \"v\\u00e9\" # c\nd = 1979-05-27T07:32:00Z\nm = \"\"\"\n é \\\n\"\"\"\n[[t]]\nx = { a = [1, 2.0, true], 'q' = '''l''' }\ni = 0x1f\nf = -1e3\n",
+            ),
+            (
+                Language::Json,
+                "{\n  // c\n  \"a\": [1, -2.5e3, true, null, \"é\\n\\u00e9\"], /* b */\n  'b': { c: 0x1F, d: +.5, },\n  \"e\": {\"f\": [[], {}]}\n}\n",
+            ),
+            (
+                Language::Yaml,
+                "%TAG !e! tag:example.com,2000:\n%YAML 1.2\n--- # c\na: &x [1, \"é\\n\", 'it''s']\n? complex\n: !e!t value\nb: |+2\n    text é\n\nc: >-\n  folded\n  text\nd: *x\ne: {f: ~, g: !!str yes, ? h : i}\nl:\n  - - nested\n    - !<tag:x> v\n  - k: v\n    m: n\n...\n---\nplain\n  more\n",
+            ),
+        ];
+        let alphabet = [
+            "\"",
+            "'",
+            "[",
+            "]",
+            "{",
+            "}",
+            ":",
+            ": ",
+            "- ",
+            "? ",
+            ",",
+            "#",
+            " #",
+            "\n",
+            "\r\n",
+            "\\",
+            "|",
+            ">",
+            "&a",
+            "*a",
+            "!",
+            "!!",
+            "%",
+            "=",
+            ".",
+            "\t",
+            " ",
+            "  ",
+            "é",
+            "\u{feff}",
+            "\u{c}",
+            "\u{b}",
+            "---",
+            "...",
+            "\"\"\"",
+            "'''",
+            "0x",
+            "1e",
+            "-",
+            "+",
+            "~",
+            "<<",
+            "\u{2028}",
+            "\0",
+            "𝄞",
+            "                                                                ",
+        ];
+        for (language, seed) in seeds {
+            for round in 0..250_000 {
+                let mut text = seed.to_owned();
+                for _ in 0..1 + rng.below(6) {
+                    let mut at = rng.below(text.len() + 1);
+                    while !text.is_char_boundary(at) {
+                        at -= 1;
+                    }
+                    match rng.below(4) {
+                        0 => text.insert_str(at, alphabet[rng.below(alphabet.len())]),
+                        1 => {
+                            let mut end = (at + 1 + rng.below(12)).min(text.len());
+                            while !text.is_char_boundary(end) {
+                                end += 1;
+                            }
+                            text.replace_range(at..end, "");
+                        }
+                        2 => {
+                            // A piece of the document, somewhere else.
+                            let mut from = rng.below(text.len() + 1);
+                            while !text.is_char_boundary(from) {
+                                from -= 1;
+                            }
+                            let mut to = (from + rng.below(24)).min(text.len());
+                            while !text.is_char_boundary(to) {
+                                to += 1;
+                            }
+                            let piece = text[from..to].to_owned();
+                            text.insert_str(at, &piece);
+                        }
+                        _ => text.truncate(at),
+                    }
+                }
+                let lines = highlight(language, &text);
+                assert_eq!(
+                    lines.len(),
+                    text.split('\n').count(),
+                    "{language:?} round {round}"
+                );
+                for (line, tokens) in text.split('\n').zip(lines) {
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    let mut end = 0u32;
+                    for token in tokens {
+                        assert!(
+                            token.start >= end
+                                && token.start < token.end
+                                && token.end as usize <= line.len()
+                                && line.is_char_boundary(token.start as usize)
+                                && line.is_char_boundary(token.end as usize),
+                            "{language:?} round {round}: {token:?} in {line:?} of {text:?}"
+                        );
+                        end = token.end;
+                    }
+                }
+            }
+        }
     }
 }

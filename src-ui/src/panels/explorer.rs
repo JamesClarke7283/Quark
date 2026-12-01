@@ -2,16 +2,60 @@
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
 //! The file tree.
+//!
+//! Files and folders are moved by dragging them: onto a folder, onto a file
+//! (which stands for the folder it is in), or to the top level, for which
+//! the empty part of the tree and a strip at its foot stand. Like the tabs
+//! and the panels this uses pointer events rather than HTML drag and drop,
+//! which webviews implement inconsistently.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use leptos::prelude::*;
+use leptos::{ev, prelude::*};
 use quark_protocol::{Severity, fs::DirEntry, git::GitChange};
 use quark_ui_kit::{
     prelude::*,
     ui::dialog,
-    util::{is_within, join_path, parent_dir, relative_path},
+    util::{file_name, is_within, join_path, later, now_ms, parent_dir, relative_path},
 };
+
+/// Distance in pixels the pointer must travel before a press becomes a drag.
+const DRAG_THRESHOLD: f64 = 6.0;
+/// How long the pointer rests on a closed folder before it opens, in
+/// milliseconds.
+const SPRING_OPEN_MS: u32 = 700;
+
+/// An entry of the tree on its way to another folder.
+#[derive(Debug, Clone, PartialEq)]
+struct FileDrag {
+    from: String,
+    name: String,
+    /// Pointer position in viewport pixels.
+    x: f64,
+    y: f64,
+    /// The folder it would land in, when it can land where the pointer is.
+    into: Option<String>,
+}
+
+/// The folder an entry at `from` lands in when it is let go over `over` (a
+/// folder, or a file, which stands for the folder it is in) or, with
+/// `None`, over the part of the tree that stands for the top level.
+/// `None` when it cannot go there: it is there already, or the folder is
+/// the entry itself or lies inside it.
+fn landing(root: &str, from: &str, over: Option<(&str, bool)>) -> Option<String> {
+    let into = match over {
+        Some((path, true)) => path,
+        Some((path, false)) => parent_dir(path).unwrap_or(root),
+        None => root,
+    };
+    if !is_within(root, into) && into != root {
+        return None;
+    }
+    if parent_dir(from) == Some(into) || into == from || is_within(from, into) {
+        return None;
+    }
+    Some(into.to_owned())
+}
 
 use crate::workspace::{self, use_session};
 
@@ -206,14 +250,99 @@ impl Tree {
         );
     }
 
+    /// Whether a file at or below `path` is open with changes that are
+    /// not saved: such an entry stays where it is until they are.
+    fn has_unsaved(&self, path: &str) -> bool {
+        self.app.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .any(|tab| tab.dirty && tab.path().is_some_and(|open| is_within(path, open)))
+        })
+    }
+
+    /// An entry went from `from` to `to`: open tabs, expanded folders,
+    /// breakpoints and the places to go back to follow it.
+    fn follow(&self, from: &str, to: &str) {
+        let app = self.app;
+        app.nav.update(|nav| nav.renamed(from, to));
+        app.closed_tabs.update(|closed| closed.renamed(from, to));
+        app.tabs.update(|tabs| {
+            for tab in tabs.iter_mut() {
+                match &mut tab.kind {
+                    TabKind::File { path } | TabKind::Diff { path, .. }
+                        if is_within(from, path) =>
+                    {
+                        *path = format!("{to}{}", &path[from.len()..]);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        self.expanded.update(|expanded| {
+            let moved: Vec<String> = expanded
+                .iter()
+                .filter(|path| is_within(from, path))
+                .cloned()
+                .collect();
+            for old in moved {
+                expanded.remove(&old);
+                expanded.insert(format!("{to}{}", &old[from.len()..]));
+            }
+        });
+        app.breakpoints.update(|all| {
+            let moved: Vec<String> = all
+                .keys()
+                .filter(|path| is_within(from, path))
+                .cloned()
+                .collect();
+            for old in moved {
+                if let Some(points) = all.remove(&old) {
+                    all.insert(format!("{to}{}", &old[from.len()..]), points);
+                }
+            }
+        });
+    }
+
+    /// Move the entry at `from` into the folder `into`. Nothing is ever
+    /// replaced: a name that is taken there is said, and nothing moves.
+    fn move_into(&self, from: String, into: String) {
+        let tree = *self;
+        let app = self.app;
+        let name = file_name(&from).to_owned();
+        if self.has_unsaved(&from) {
+            return app.info(format!("Save your changes to {name} before moving it."));
+        }
+        let to = join_path(&into, &name);
+        let Some(old_dir) = parent_dir(&from).map(str::to_owned) else {
+            return;
+        };
+        let root = self.root().unwrap_or_default();
+        spawn(async move {
+            match api::fs_rename(&from, &to).await {
+                Ok(()) => {
+                    tree.follow(&from, &to);
+                    tree.load(old_dir);
+                    if into != root {
+                        tree.expand(&into);
+                    }
+                    tree.load(into.clone());
+                    tree.selected.set(Some(to));
+                    let place = relative_path(&root, &into);
+                    app.success(if place.is_empty() {
+                        format!("Moved {name} to the top level.")
+                    } else {
+                        format!("Moved {name} into {place}.")
+                    });
+                }
+                Err(error) => app.error(&format!("Could not move {name}"), &error),
+            }
+        });
+    }
+
     fn rename(&self, entry: &DirEntry) {
         let tree = *self;
         let app = self.app;
         let from = entry.path.clone();
-        if app.tabs.with_untracked(|tabs| {
-            tabs.iter()
-                .any(|tab| tab.dirty && tab.path().is_some_and(|path| is_within(&from, path)))
-        }) {
+        if self.has_unsaved(&from) {
             app.info(format!(
                 "Save your changes to {} before renaming it.",
                 entry.name
@@ -258,42 +387,7 @@ impl Tree {
                 spawn(async move {
                     match api::fs_rename(&from, &to).await {
                         Ok(()) => {
-                            // Open tabs, expanded folders and breakpoints follow the rename.
-                            app.tabs.update(|tabs| {
-                                for tab in tabs.iter_mut() {
-                                    match &mut tab.kind {
-                                        TabKind::File { path } | TabKind::Diff { path, .. }
-                                            if is_within(&from, path) =>
-                                        {
-                                            *path = format!("{to}{}", &path[from.len()..]);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            });
-                            tree.expanded.update(|expanded| {
-                                let moved: Vec<String> = expanded
-                                    .iter()
-                                    .filter(|path| is_within(&from, path))
-                                    .cloned()
-                                    .collect();
-                                for old in moved {
-                                    expanded.remove(&old);
-                                    expanded.insert(format!("{to}{}", &old[from.len()..]));
-                                }
-                            });
-                            app.breakpoints.update(|all| {
-                                let moved: Vec<String> = all
-                                    .keys()
-                                    .filter(|path| is_within(&from, path))
-                                    .cloned()
-                                    .collect();
-                                for old in moved {
-                                    if let Some(points) = all.remove(&old) {
-                                        all.insert(format!("{to}{}", &old[from.len()..]), points);
-                                    }
-                                }
-                            });
+                            tree.follow(&from, &to);
                             tree.load(dir);
                             tree.selected.set(Some(to));
                         }
@@ -323,6 +417,8 @@ impl Tree {
                         for id in closing {
                             app.close_tab(id);
                         }
+                        // What is gone cannot be opened again.
+                        app.closed_tabs.update(|closed| closed.forget(&path));
                         tree.expanded
                             .update(|expanded| expanded.retain(|open| !is_within(&path, open)));
                         app.breakpoints
@@ -382,6 +478,17 @@ impl Tree {
             let (for_rename, for_delete, for_duplicate) =
                 (entry.clone(), entry.clone(), entry.clone());
             let reveal = entry.path.clone();
+            if !entry.is_dir_like {
+                let beside = entry.path.clone();
+                items.extend([
+                    MenuItem::Separator,
+                    MenuItem::action("Open to the side", move || {
+                        app.open_file_beside(beside.clone())
+                    })
+                    .icon("splitscreen_right")
+                    .keys(Some("Alt+Click".into())),
+                ]);
+            }
             items.extend([
                 MenuItem::Separator,
                 MenuItem::action("Rename…", move || tree.rename(&for_rename))
@@ -628,6 +735,119 @@ pub fn Explorer() -> impl IntoView {
         rows.with(|rows| rows.iter().position(|row| row.entry.path == selected))
     });
 
+    // Moving an entry by dragging it. A press on a row may become a drag
+    // (`pressed`); once the pointer has travelled a little, `drag` says
+    // where the entry is and where it would land.
+    let pressed = StoredValue::new(None::<(String, f64, f64)>);
+    let drag = RwSignal::new(None::<FileDrag>);
+    let dropped_at = StoredValue::new(f64::NEG_INFINITY);
+    // What the pointer rests on, for opening a closed folder under it.
+    let resting = StoredValue::new((String::new(), 0u64));
+    // The folder an entry let go at this point of the window would land in.
+    let landing_at = move |from: &str, x: f64, y: f64| -> Option<String> {
+        let root = root.get_untracked()?;
+        let under = document().element_from_point(x as f32, y as f32)?;
+        // The strip at the foot and the empty part of the tree both stand
+        // for the top level.
+        if under.closest("[data-drop-top]").ok().flatten().is_some() {
+            return landing(&root, from, None);
+        }
+        if let Some(row) = under.closest("[data-entry]").ok().flatten() {
+            let path = row.get_attribute("data-entry")?;
+            let is_dir = row.has_attribute("data-dir");
+            return landing(&root, from, Some((&path, is_dir)));
+        }
+        under.closest("[data-file-tree]").ok().flatten()?;
+        landing(&root, from, None)
+    };
+    let end_drag = move || {
+        pressed.set_value(None);
+        if drag.with_untracked(Option::is_some) {
+            drag.set(None);
+            dropped_at.set_value(now_ms());
+        }
+    };
+    let moved = window_event_listener(ev::pointermove, move |event| {
+        let Some((from, start_x, start_y)) = pressed.get_value() else {
+            return;
+        };
+        let (x, y) = (f64::from(event.client_x()), f64::from(event.client_y()));
+        let dragging = drag.with_untracked(Option::is_some);
+        if !dragging && (x - start_x).hypot(y - start_y) < DRAG_THRESHOLD {
+            return;
+        }
+        event.prevent_default();
+        let into = landing_at(&from, x, y);
+        // A closed folder the pointer rests on opens, so that the entry
+        // can go further in.
+        let over_closed = document()
+            .element_from_point(x as f32, y as f32)
+            .and_then(|under| under.closest("[data-entry][data-dir]").ok().flatten())
+            .filter(|row| row.get_attribute("aria-expanded").as_deref() == Some("false"))
+            .and_then(|row| row.get_attribute("data-entry"))
+            .unwrap_or_default();
+        if resting.with_value(|(path, _)| *path != over_closed) {
+            let serial = resting.with_value(|(_, serial)| serial + 1);
+            resting.set_value((over_closed.clone(), serial));
+            if !over_closed.is_empty() {
+                later(SPRING_OPEN_MS, move || {
+                    let still = resting.try_with_value(|(path, current)| {
+                        *current == serial && *path == over_closed
+                    });
+                    if still == Some(true) && drag.try_with_untracked(Option::is_some) == Some(true)
+                    {
+                        tree.expand(&over_closed);
+                    }
+                });
+            }
+        }
+        drag.set(Some(FileDrag {
+            name: file_name(&from).to_owned(),
+            from,
+            x,
+            y,
+            into,
+        }));
+    });
+    let released = window_event_listener(ev::pointerup, move |_| {
+        let dropped = drag.get_untracked();
+        end_drag();
+        if let Some(FileDrag {
+            from,
+            into: Some(into),
+            ..
+        }) = dropped
+        {
+            tree.move_into(from, into);
+        }
+    });
+    let cancelled = window_event_listener(ev::keydown, move |event| {
+        if event.key() == "Escape" && drag.with_untracked(Option::is_some) {
+            end_drag();
+        }
+    });
+    let lost = window_event_listener(ev::blur, move |_| end_drag());
+    on_cleanup(move || {
+        moved.remove();
+        released.remove();
+        cancelled.remove();
+        lost.remove();
+    });
+    // Whether the entry on its way could go to the top level: the strip
+    // that stands for it shows only then.
+    let can_go_top = Memo::new(move |_| {
+        drag.with(|drag| {
+            drag.as_ref().is_some_and(|drag| {
+                root.get()
+                    .is_some_and(|root| landing(&root, &drag.from, None).is_some())
+            })
+        })
+    });
+    let lands_top = Memo::new(move |_| {
+        let into = drag.with(|drag| drag.as_ref().and_then(|drag| drag.into.clone()));
+        into.is_some() && into == root.get()
+    });
+
     let on_keydown = move |event: web_sys::KeyboardEvent| {
         let list = rows.get_untracked();
         let current = selected
@@ -675,6 +895,12 @@ pub fn Explorer() -> impl IntoView {
                 {
                     selected.set(Some(parent.to_owned()));
                 }
+                true
+            }
+            ("Enter", Some(index))
+                if (event.ctrl_key() || event.meta_key()) && !list[index].entry.is_dir_like =>
+            {
+                app.open_file_beside(list[index].entry.path.clone());
                 true
             }
             ("Enter" | " ", Some(index)) => {
@@ -728,11 +954,40 @@ pub fn Explorer() -> impl IntoView {
         };
         let (click_entry, double_entry, menu_entry) = (entry.clone(), entry.clone(), entry.clone());
         let select_path = path.clone();
+        let press_path = path.clone();
+        // The folder an entry on its way would land in lights up: this row
+        // when it is that folder, and the rows inside it.
+        let lit = {
+            let path = path.clone();
+            let is_dir = entry.is_dir_like;
+            move || {
+                drag.with(|drag| {
+                    drag.as_ref()
+                        .and_then(|drag| drag.into.as_deref())
+                        .is_some_and(|into| {
+                            (is_dir && into == path) || parent_dir(&path) == Some(into)
+                        })
+                })
+            }
+        };
+        let carried = {
+            let path = path.clone();
+            move || drag.with(|drag| drag.as_ref().is_some_and(|drag| drag.from == path))
+        };
         view! {
             <div
                 class="row mx-1.5"
                 class:opacity-55=entry.ignored
                 role="treeitem"
+                data-entry=path.clone()
+                data-dir=entry.is_dir_like.then_some("")
+                data-drop-into=move || (lit() && root.with(|root| root.as_deref() != drag.with(|drag| drag.as_ref().and_then(|drag| drag.into.clone())).as_deref())).then_some("")
+                data-carried=move || carried().then_some("")
+                on:pointerdown=move |event| {
+                    if event.button() == 0 {
+                        pressed.set_value(Some((press_path.clone(), f64::from(event.client_x()), f64::from(event.client_y()))));
+                    }
+                }
                 aria-selected={
                     let is_selected = is_selected.clone();
                     move || if is_selected() { "true" } else { "false" }
@@ -740,9 +995,18 @@ pub fn Explorer() -> impl IntoView {
                 aria-expanded=entry.is_dir_like.then_some(if row.expanded { "true" } else { "false" })
                 style:padding-left=format!("{}rem", 0.25 + f64::from(row.depth) * 0.875)
                 data-tip=(row.depth > 6).then(|| entry.name.clone())
-                on:click=move |_| {
+                on:click=move |event| {
+                    // The click that ends a drag is not a click on the row.
+                    if now_ms() - dropped_at.get_value() < 250.0 {
+                        return;
+                    }
                     selected.set(Some(select_path.clone()));
-                    tree.open(&click_entry, true);
+                    // With Alt, a file opens beside what is open.
+                    if event.alt_key() && !click_entry.is_dir_like {
+                        app.open_file_beside(click_entry.path.clone());
+                    } else {
+                        tree.open(&click_entry, true);
+                    }
                 }
                 on:dblclick=move |_| {
                     if !double_entry.is_dir_like {
@@ -868,6 +1132,8 @@ pub fn Explorer() -> impl IntoView {
                         role="tree"
                         tabindex="0"
                         aria-label="Files"
+                        data-file-tree=""
+                        data-dragging=move || drag.with(Option::is_some).then_some("")
                         on:keydown=on_keydown
                         on:contextmenu=move |event| context_menu(app, &event, tree.menu(None))
                     >
@@ -877,7 +1143,32 @@ pub fn Explorer() -> impl IntoView {
                             reveal=reveal_row
                             render=render
                         />
+                        // Where an entry goes to reach the top level: a tree
+                        // full of rows has no empty part to drop it on.
+                        <Show when=move || can_go_top.get()>
+                            <div class="file-drop-top" data-drop-top="" data-hover=move || lands_top.get().then_some("")>
+                                <span class="icon text-[1.125rem]" aria-hidden="true">"arrow_upward"</span>
+                                "Move to the top level"
+                            </div>
+                        </Show>
                     </div>
+                    // The entry on its way, and where it would go.
+                    {move || {
+                        drag.get()
+                            .map(|drag| {
+                                let place = drag.into.as_ref().map(|into| {
+                                    let root = root.get_untracked().unwrap_or_default();
+                                    if *into == root { "the top level".to_owned() } else { file_name(into).to_owned() }
+                                });
+                                view! {
+                                    <div class="drag-ghost" data-file-drag="" style=format!("left:{:.0}px;top:{:.0}px", drag.x, drag.y)>
+                                        <span class="icon" aria-hidden="true">{if place.is_some() { "drive_file_move" } else { "block" }}</span>
+                                        <span class="max-w-48 truncate">{drag.name.clone()}</span>
+                                        {place.map(|place| view! { <span class="max-w-40 truncate font-[450] opacity-80">{format!("to {place}")}</span> })}
+                                    </div>
+                                }
+                            })
+                    }}
                 }
                     .into_any()
             }
@@ -945,6 +1236,55 @@ mod tests {
         expanded.remove("/w/src");
         expanded.insert("/w/src/bin".to_owned());
         assert_eq!(flatten("/w", &dirs, &expanded).len(), 2);
+    }
+
+    #[test]
+    fn a_dragged_entry_lands_in_the_folder_it_is_let_go_over() {
+        let root = "/w";
+        // On a folder: into it. On a file: into the folder the file is in.
+        assert_eq!(
+            landing(root, "/w/main.rs", Some(("/w/src", true))).as_deref(),
+            Some("/w/src")
+        );
+        assert_eq!(
+            landing(root, "/w/main.rs", Some(("/w/src/bin/tool.rs", false))).as_deref(),
+            Some("/w/src/bin")
+        );
+        // Out of a folder to the top level: over a file that is there, or
+        // over the part of the tree that stands for it.
+        assert_eq!(
+            landing(root, "/w/src/main.rs", Some(("/w/Cargo.toml", false))).as_deref(),
+            Some("/w")
+        );
+        assert_eq!(landing(root, "/w/src/main.rs", None).as_deref(), Some("/w"));
+        assert_eq!(landing(root, "/w/src/bin", None).as_deref(), Some("/w"));
+        // Where it is already, it does not go.
+        assert_eq!(landing(root, "/w/main.rs", None), None);
+        assert_eq!(
+            landing(root, "/w/src/main.rs", Some(("/w/src", true))),
+            None
+        );
+        assert_eq!(
+            landing(root, "/w/src/main.rs", Some(("/w/src/lib.rs", false))),
+            None
+        );
+        // A folder goes neither into itself nor into what is inside it.
+        assert_eq!(landing(root, "/w/src", Some(("/w/src", true))), None);
+        assert_eq!(landing(root, "/w/src", Some(("/w/src/bin", true))), None);
+        assert_eq!(
+            landing(root, "/w/src", Some(("/w/src/bin/tool.rs", false))),
+            None
+        );
+        // A folder whose name merely begins the same is another folder.
+        assert_eq!(
+            landing(root, "/w/src", Some(("/w/src-old", true))).as_deref(),
+            Some("/w/src-old")
+        );
+        // Nothing lands outside the open folder.
+        assert_eq!(
+            landing(root, "/w/main.rs", Some(("/elsewhere", true))),
+            None
+        );
     }
 
     #[test]

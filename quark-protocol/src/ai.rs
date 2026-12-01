@@ -29,6 +29,11 @@ pub enum ProviderKind {
     /// OpenAI through "Sign in with ChatGPT" (the Codex OAuth flow): no API
     /// key, usage is billed to the user's ChatGPT plan.
     ChatGpt,
+    /// A coding agent that runs in its own harness (Claude Code, Codex …):
+    /// a program Quark starts and speaks to through the Agent Client
+    /// Protocol. The harness has its own tools, sign-in and settings; Quark
+    /// shows what it does and passes on what it asks.
+    Agent,
 }
 
 impl ProviderKind {
@@ -37,9 +42,29 @@ impl ProviderKind {
             ProviderKind::OpenAiCompatible => "OpenAI-compatible",
             ProviderKind::Ollama => "Ollama",
             ProviderKind::ChatGpt => "ChatGPT sign-in",
+            ProviderKind::Agent => "Agent (ACP)",
         }
     }
+
+    /// Whether the provider is a program with a harness of its own rather
+    /// than a server that is asked for completions.
+    pub fn is_agent(self) -> bool {
+        self == ProviderKind::Agent
+    }
 }
+
+/// The preset of the agent that runs Claude Code.
+pub const AGENT_CLAUDE: &str = "claude-code";
+/// The preset of the agent that runs Codex.
+pub const AGENT_CODEX: &str = "codex";
+/// The model an agent is asked for when the choice is left to it.
+pub const AGENT_DEFAULT_MODEL: &str = "default";
+/// What the names of an agent's tool calls begin with: `agent_read`,
+/// `agent_edit`, `agent_execute` … The harness has tools of its own, of which
+/// Quark knows the kind and a title.
+pub const AGENT_TOOL_PREFIX: &str = "agent_";
+/// The name under which an agent's plan (its list of steps) is shown.
+pub const AGENT_PLAN_TOOL: &str = "agent_plan";
 
 /// Which OpenAI endpoint family to use for generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -160,6 +185,10 @@ pub struct ProviderConfig {
     pub models: Vec<ModelInfo>,
     #[serde(default)]
     pub default_model: Option<String>,
+    /// For an agent: the command line that starts it. Empty means the usual
+    /// way for its preset (see [`AgentStatus::launch`]).
+    #[serde(default)]
+    pub command: String,
 }
 
 /// Create or update a provider.
@@ -191,6 +220,42 @@ pub struct ProviderInput {
     pub models: Vec<ModelInfo>,
     #[serde(default)]
     pub default_model: Option<String>,
+    /// For an agent: the command line that starts it; empty for the usual
+    /// way of its preset.
+    #[serde(default)]
+    pub command: String,
+}
+
+/// A coding agent Quark knows how to start (Claude Code, Codex), and what
+/// was found of it on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentStatus {
+    /// The id of its preset: [`AGENT_CLAUDE`], [`AGENT_CODEX`].
+    pub id: String,
+    pub name: String,
+    /// The harness's own program (`claude`, `codex`) where it was found.
+    #[serde(default)]
+    pub program: Option<String>,
+    /// What that program says its version is.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// The command line Quark starts the agent with, when it can.
+    #[serde(default)]
+    pub launch: Option<String>,
+    /// Why it cannot be started, and what to install.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// The provider that uses this agent, when there is one.
+    #[serde(default)]
+    pub provider_id: Option<String>,
+}
+
+impl AgentStatus {
+    /// Whether the harness, or the program that speaks for it, is on this
+    /// machine.
+    pub fn found(&self) -> bool {
+        self.program.is_some() || self.launch.is_some()
+    }
 }
 
 /// Result of probing a provider.
@@ -320,6 +385,8 @@ pub enum ToolStatus {
     /// Arguments are still streaming in.
     Pending,
     AwaitingApproval,
+    /// The call is a question to the user, who has not answered yet.
+    AwaitingAnswer,
     Running,
     Done,
     Failed,
@@ -333,6 +400,206 @@ impl ToolStatus {
             ToolStatus::Done | ToolStatus::Failed | ToolStatus::Denied
         )
     }
+}
+
+/// The tool with which the assistant puts questions to the user.
+pub const ASK_TOOL: &str = "ask_user";
+
+/// The most questions one call may put, and the most options one question
+/// may offer.
+pub const MAX_QUESTIONS: usize = 4;
+pub const MAX_OPTIONS: usize = 6;
+
+/// One of the answers a question offers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiQuestionOption {
+    /// The answer itself, in a few words.
+    pub label: String,
+    /// What choosing it means.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// A question the assistant puts to the user with [`ASK_TOOL`]. Whatever
+/// options it offers, the user can always write an answer of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiQuestion {
+    pub question: String,
+    /// A word or two naming what is being decided: "Database".
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub options: Vec<AiQuestionOption>,
+    /// More than one option may be chosen.
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+impl AiQuestion {
+    /// The questions in the arguments of an [`ASK_TOOL`] call, tidied: no
+    /// empty questions, labels or duplicates, and no more of anything than
+    /// can be shown. `Err` says what is wrong, in words for the model.
+    pub fn parse_all(args: &str) -> std::result::Result<Vec<AiQuestion>, String> {
+        #[derive(Deserialize)]
+        struct Asked {
+            #[serde(default)]
+            questions: Vec<AiQuestion>,
+        }
+        let asked: Asked = serde_json::from_str(args)
+            .map_err(|error| format!("The arguments are not what `{ASK_TOOL}` takes: {error}."))?;
+        let mut questions = Vec::new();
+        for mut question in asked.questions.into_iter().take(MAX_QUESTIONS) {
+            question.question = question.question.trim().to_owned();
+            question.header = question.header.trim().to_owned();
+            if question.question.is_empty() {
+                continue;
+            }
+            let mut options: Vec<AiQuestionOption> = Vec::new();
+            for mut option in question.options.drain(..) {
+                option.label = option.label.trim().to_owned();
+                option.description = option.description.trim().to_owned();
+                // The user can always write another answer: an option that
+                // stands for that would be there twice.
+                let other = matches!(
+                    option.label.to_lowercase().as_str(),
+                    "other" | "other…" | "other..." | "something else" | "none of the above"
+                );
+                if option.label.is_empty()
+                    || other
+                    || options.iter().any(|known| known.label == option.label)
+                {
+                    continue;
+                }
+                options.push(option);
+            }
+            options.truncate(MAX_OPTIONS);
+            question.options = options;
+            questions.push(question);
+        }
+        if questions.is_empty() {
+            return Err(format!(
+                "`{ASK_TOOL}` needs at least one question: \"questions\": [{{\"question\": …, \"options\": [{{\"label\": …}}]}}]."
+            ));
+        }
+        Ok(questions)
+    }
+}
+
+/// How far an answer to an agent's request reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceKind {
+    /// Yes, this once.
+    #[default]
+    AllowOnce,
+    /// Yes, and the agent need not ask for the like again.
+    AllowAlways,
+    /// No, this once.
+    RejectOnce,
+    /// No, and the agent need not ask for the like again.
+    RejectAlways,
+}
+
+impl ChoiceKind {
+    pub fn allows(self) -> bool {
+        matches!(self, ChoiceKind::AllowOnce | ChoiceKind::AllowAlways)
+    }
+}
+
+/// One of the answers an agent offers when it asks before acting. The
+/// words are the agent's own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiChoice {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub kind: ChoiceKind,
+}
+
+/// A command of an agent's harness, called with a slash at the start of a
+/// message: `/review`, `/compact` …
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiCommand {
+    /// The command without its slash.
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// What to write after it, when it takes something.
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+/// What the user answered to one question: the options they chose and what
+/// they wrote themselves. Both empty: the question was passed over.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiAnswer {
+    #[serde(default)]
+    pub chosen: Vec<String>,
+    #[serde(default)]
+    pub other: String,
+}
+
+impl AiAnswer {
+    /// Whether the question was passed over.
+    pub fn is_empty(&self) -> bool {
+        self.chosen.is_empty() && self.other.trim().is_empty()
+    }
+
+    /// The answer in one line, for the model and for the transcript.
+    pub fn line(&self) -> String {
+        let mut parts: Vec<String> = self.chosen.clone();
+        let other = self.other.trim();
+        if !other.is_empty() {
+            parts.push(other.to_owned());
+        }
+        if parts.is_empty() {
+            "(no answer)".to_owned()
+        } else {
+            parts.join("; ")
+        }
+    }
+}
+
+/// How the work on a goal stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalState {
+    /// The assistant is sent back to work until the goal is met.
+    #[default]
+    Active,
+    /// The assistant has said the goal is met, and with what.
+    Met,
+    /// The assistant has said the goal cannot be met, and why.
+    Blocked,
+    /// The work stopped short: the user stopped it, a request failed, or it
+    /// went on for too many rounds. The next message takes it up again.
+    Paused,
+}
+
+/// What a conversation works towards until it is done, set with `/goal`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiGoal {
+    /// What has to be true for the work to be done, in the user's words.
+    pub text: String,
+    #[serde(default)]
+    pub state: GoalState,
+    /// How many times the assistant was sent back to work on it.
+    #[serde(default)]
+    pub rounds: u32,
+    /// What the assistant gave as proof, why it gave up, or why the work
+    /// paused.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// A message that waits its turn: sent while the assistant was working.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiQueued {
+    pub id: String,
+    pub text: String,
+    /// How many things the message brings along.
+    #[serde(default)]
+    pub attachments: u32,
 }
 
 /// What a tool produced, shaped for display. The full output goes back to the
@@ -391,6 +658,24 @@ pub struct AiMessage {
     /// Set when generation failed or was cancelled part-way.
     #[serde(default)]
     pub error: Option<String>,
+    /// A message Quark wrote in the user's place: what sends the assistant
+    /// back to work on a goal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
+}
+
+/// The files the assistant's tools changed while answering one message, kept
+/// as they were before so that the changes can be undone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiCheckpoint {
+    /// The user message the turn began with.
+    pub turn: String,
+    /// The files that were changed, created, moved or deleted: absolute
+    /// paths, in the order they were first touched.
+    pub files: Vec<String>,
+    /// The changes have been undone, and can be brought back.
+    #[serde(default)]
+    pub undone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,6 +697,36 @@ pub struct AiSession {
     pub messages: Vec<AiMessage>,
     #[serde(default)]
     pub usage: TokenUsage,
+    /// What the assistant changed, turn by turn, oldest first. The turns
+    /// that are undone are always the latest ones.
+    #[serde(default)]
+    pub checkpoints: Vec<AiCheckpoint>,
+    /// What the conversation works towards, when a goal was set.
+    #[serde(default)]
+    pub goal: Option<AiGoal>,
+    /// The messages that wait for the assistant to finish. Told with the
+    /// session as it is now, never stored: in a session on disk the list is
+    /// empty, and an empty list is not written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<AiQueued>,
+    /// A turn was under way when Quark was closed, and nothing has taken it
+    /// up since. Told with the session as well, and not stored either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+}
+
+impl AiSession {
+    /// The turn whose changes "Undo" would take back: the latest one that
+    /// is not undone.
+    pub fn undoable(&self) -> Option<&AiCheckpoint> {
+        self.checkpoints.iter().rev().find(|point| !point.undone)
+    }
+
+    /// The turn whose changes "Redo" would bring back: the earliest one
+    /// that is undone.
+    pub fn redoable(&self) -> Option<&AiCheckpoint> {
+        self.checkpoints.iter().find(|point| point.undone)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,6 +759,13 @@ pub struct AiSendRequest {
     /// What the user is looking at, so the assistant can resolve "this file".
     #[serde(default)]
     pub active_file: Option<String>,
+}
+
+/// A request to write the message of the commit the user is about to make.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiCommitRequest {
+    pub provider_id: String,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -526,11 +848,41 @@ pub enum AiEvent {
     TitleChanged {
         title: String,
     },
-    /// The whole turn is over; the session is idle again.
+    /// Messages were taken out of the conversation: the answers that
+    /// failed, when the user asks to try again.
+    MessagesRemoved {
+        message_ids: Vec<String>,
+    },
+    /// What can be undone changed: a tool changed a file, or changes were
+    /// undone or brought back.
+    Checkpoints {
+        checkpoints: Vec<AiCheckpoint>,
+    },
+    /// The goal of the conversation was set, changed or dropped.
+    Goal {
+        #[serde(default)]
+        goal: Option<AiGoal>,
+    },
+    /// The messages that wait their turn, as they stand now.
+    Queue {
+        queued: Vec<AiQueued>,
+    },
+    /// An agent asks before it acts, and these are the answers it offers
+    /// for the call that waits. Without this event a waiting call takes the
+    /// three answers of [`ToolDecision`].
+    Choices {
+        call_id: String,
+        choices: Vec<AiChoice>,
+    },
+    /// The turn is over. With `next` another one follows at once (a
+    /// message that waited, or more work on a goal); without it the session
+    /// is idle again.
     TurnFinished {
         reason: StopReason,
         #[serde(default)]
         error: Option<String>,
+        #[serde(default)]
+        next: bool,
     },
 }
 
@@ -714,4 +1066,107 @@ pub struct McpOverview {
     /// one sentence each.
     #[serde(default)]
     pub problems: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn questions_are_tidied_before_they_are_asked() {
+        let asked = AiQuestion::parse_all(
+            r#"{"questions": [
+                {"question": " Which database? ", "header": " Database ", "options": [
+                    {"label": "SQLite", "description": " One file. "},
+                    {"label": "SQLite"},
+                    {"label": "  "},
+                    {"label": "Other"},
+                    {"label": "Postgres"}
+                ]},
+                {"question": "   ", "options": [{"label": "A"}]},
+                {"question": "Anything else?", "multi_select": true}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(asked.len(), 2, "a question without words is none");
+        assert_eq!(asked[0].question, "Which database?");
+        assert_eq!(asked[0].header, "Database");
+        let labels: Vec<&str> = asked[0]
+            .options
+            .iter()
+            .map(|option| option.label.as_str())
+            .collect();
+        // No empty label, nothing twice, and no option for what the field
+        // that is always there is for.
+        assert_eq!(labels, ["SQLite", "Postgres"]);
+        assert_eq!(asked[0].options[0].description, "One file.");
+        // A question may come without options: it is answered in words.
+        assert!(asked[1].options.is_empty() && asked[1].multi_select);
+
+        // No more than can be shown.
+        let many: Vec<serde_json::Value> = (0..9)
+            .map(|n| serde_json::json!({ "question": format!("Q{n}?"), "options": (0..9).map(|m| serde_json::json!({ "label": format!("o{m}") })).collect::<Vec<_>>() }))
+            .collect();
+        let asked =
+            AiQuestion::parse_all(&serde_json::json!({ "questions": many }).to_string()).unwrap();
+        assert_eq!(asked.len(), MAX_QUESTIONS);
+        assert_eq!(asked[0].options.len(), MAX_OPTIONS);
+
+        // What is wrong is said in words the model can act on.
+        assert!(
+            AiQuestion::parse_all("{}")
+                .unwrap_err()
+                .contains("at least one question")
+        );
+        assert!(
+            AiQuestion::parse_all("[1]")
+                .unwrap_err()
+                .contains("ask_user")
+        );
+    }
+
+    #[test]
+    fn an_answer_is_what_was_chosen_and_what_was_written() {
+        let answer = AiAnswer {
+            chosen: vec!["Search".into(), "Tags".into()],
+            other: "  and an export ".into(),
+        };
+        assert_eq!(answer.line(), "Search; Tags; and an export");
+        assert!(!answer.is_empty());
+        let passed_over = AiAnswer {
+            chosen: Vec::new(),
+            other: "  ".into(),
+        };
+        assert!(passed_over.is_empty());
+        assert_eq!(passed_over.line(), "(no answer)");
+    }
+
+    #[test]
+    fn sessions_stored_before_goals_and_queues_still_load() {
+        let old = r#"{"id":"s1","title":"T","created_ms":1,"updated_ms":2,"messages":[
+            {"id":"m1","role":"user","parts":[{"type":"text","text":"hi"}],"created_ms":1}]}"#;
+        let session: AiSession = serde_json::from_str(old).unwrap();
+        assert!(session.goal.is_none() && session.queued.is_empty() && !session.interrupted);
+        assert!(!session.messages[0].automatic);
+        // What is only told with a session leaves no trace in a file
+        // while there is nothing to tell…
+        let written = serde_json::to_string(&session).unwrap();
+        assert!(
+            !written.contains("interrupted") && !written.contains("queued"),
+            "{written}"
+        );
+        assert!(!written.contains("automatic"), "{written}");
+        // …and reaches the interface when there is.
+        let mut session = session;
+        session.interrupted = true;
+        session.queued.push(AiQueued {
+            id: "q1".into(),
+            text: "later".into(),
+            attachments: 0,
+        });
+        let told: AiSession =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        assert!(told.interrupted);
+        assert_eq!(told.queued.len(), 1);
+    }
 }

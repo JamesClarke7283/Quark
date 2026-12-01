@@ -32,6 +32,7 @@ fn spec(adapter: &str, program: &str) -> DebugSpec {
         stop_on_entry: false,
         pre_command: None,
         cargo_artifact: false,
+        tests: false,
     }
 }
 
@@ -92,7 +93,7 @@ async fn requests_that_make_no_sense_are_refused() {
     assert!(
         error
             .message
-            .contains("gdb, lldb-dap, codelldb, debugpy, node, bun"),
+            .contains("gdb, lldb-dap, codelldb, debugpy, delve, node, bun"),
         "{error:?}"
     );
     // Nothing was started, nothing was emitted.

@@ -222,6 +222,41 @@
     color: var(--color-on-surface);
     font-weight: 620;
   }
+  .ed-fold {
+    /* The mark that folds the block a line heads: shown while the pointer
+       is over the gutter, and always where a block is folded. */
+    position: absolute;
+    opacity: 0;
+    color: var(--color-on-surface-variant);
+    transition: opacity 120ms var(--ease-standard, ease);
+    cursor: pointer;
+  }
+  .ed-gutter[data-hover] .ed-fold,
+  .ed-fold[data-folded] {
+    opacity: 1;
+  }
+  .ed-fold[data-folded] {
+    color: var(--color-primary);
+  }
+  .ed-folded {
+    /* What stands for a folded block after the line that heads it. */
+    display: inline-block;
+    width: 3ch;
+    margin-left: 1ch;
+    border-radius: 0.375em;
+    background: color-mix(in oklab, var(--color-primary) 14%, transparent);
+    color: var(--color-primary);
+    text-align: center;
+    font-weight: 700;
+  }
+  .ed-scroll[data-wrap] {
+    /* Wrapped lines are never wider than the view. */
+    overflow-x: hidden;
+  }
+  .ed-blame {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .ed-cursor {
     position: absolute;
     width: 2px;
@@ -479,10 +514,37 @@
     background: transparent;
     box-shadow: inset 0 0 0 1px var(--color-primary);
   }
-  .term-sel {
-    position: absolute;
+  /* What is selected: the terminal keeps its own selection, in its buffer. */
+  .term-row .sel {
+    /* As tall as the row, so that selected rows join up. */
+    display: inline-block;
+    height: 1lh;
+    vertical-align: top;
     background: var(--color-selection);
-    pointer-events: none;
+  }
+  /* Where the view is in what has scrolled away. */
+  .term-bar {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 5;
+    width: 10px;
+    cursor: default;
+  }
+  .term-thumb {
+    position: absolute;
+    right: 2px;
+    width: 5px;
+    min-height: 24px;
+    border-radius: 3px;
+    background: color-mix(in oklab, var(--color-on-surface) 22%, transparent);
+    transition: background-color 120ms, width 120ms;
+  }
+  .term-bar:hover .term-thumb,
+  .term-bar[data-dragging] .term-thumb {
+    width: 7px;
+    background: color-mix(in oklab, var(--color-on-surface) 45%, transparent);
   }
   .fg-0 { color: var(--color-ansi-black); }
   .fg-1 { color: var(--color-ansi-red); }

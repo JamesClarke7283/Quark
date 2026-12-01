@@ -27,7 +27,9 @@ use quark_protocol::{
 use crate::{
     adapters::{self, AdapterKind, ProgramKind},
     cargo,
-    dap::session::{AdapterCommand, AdapterLink, DapConfig, DapSession, Step},
+    dap::session::{
+        AdapterCommand, AdapterLink, DapConfig, DapSession, SpawnedAdapter, Step, Tunables,
+    },
     inspector::{
         client::connect_websocket,
         session::{InspectorConfig, InspectorSession, RuntimeCommand, RuntimeProcess},
@@ -163,12 +165,16 @@ impl DebugService {
             // Looking for debuggers starts a process or two.
             self.runtime
                 .spawn_blocking(move || {
+                    let path = util::absolute_path(Path::new(program.trim()), base.as_deref());
                     let kind = if cargo_artifact {
                         ProgramKind::Native
+                    } else if adapters::is_go_package(&path) {
+                        // A package is a directory: it has no extension to
+                        // go by.
+                        ProgramKind::Go
                     } else {
                         adapters::program_kind(&program)
                     };
-                    let path = util::absolute_path(Path::new(program.trim()), base.as_deref());
                     let bun_project = matches!(kind, ProgramKind::Script { .. })
                         && adapters::is_bun_project(root.as_deref(), &path);
                     adapters::choose_adapter(kind, bun_project, &adapters::is_installed)
@@ -573,6 +579,8 @@ async fn drive(shared: &Arc<Shared>, entry: &Arc<SessionEntry>, kind: AdapterKin
 
     if kind.is_inspector() {
         launch_runtime(shared, entry, kind, &program, cwd).await;
+    } else if kind == AdapterKind::Delve {
+        launch_delve(shared, entry, &program, cwd).await;
     } else {
         launch_adapter(shared, entry, kind, &program, cwd).await;
     }
@@ -761,6 +769,8 @@ async fn launch_adapter(
                 writer: spawned.stdin,
                 child: Some(spawned.child),
                 stderr: Some(spawned.stderr),
+                input: None,
+                output: None,
                 pty,
             },
         );
@@ -802,6 +812,280 @@ async fn launch_adapter(
             }
         }
     }
+}
+
+/// The end of what a process that has been stopped wrote to `pipe`: the
+/// last words of a program that failed to start usually say why.
+async fn last_words<R: tokio::io::AsyncRead + Unpin>(pipe: R) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut bytes = Vec::new();
+    // What was written is there already; a grandchild holding the pipe
+    // open must not hold this up.
+    let _ = tokio::time::timeout(
+        Duration::from_millis(500),
+        pipe.take(64 * 1024).read_to_end(&mut bytes),
+    )
+    .await;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(12)..].join("\n")
+}
+
+/// How long Delve may take to start and connect to Quark.
+const DELVE_CONNECT: Duration = Duration::from_secs(20);
+
+/// How long Delve's `launch` may take: it builds the program first, and a
+/// large one with a cold build cache takes minutes.
+const DELVE_BUILD: Duration = Duration::from_secs(15 * 60);
+
+/// The first Delve that can reach its client through a Unix domain socket.
+#[cfg(unix)]
+const DELVE_UNIX_SOCKETS: (u32, u32, u32) = (1, 24, 0);
+
+/// The two directions of the connection Delve made.
+type DelveWire = (
+    Box<dyn tokio::io::AsyncRead + Send + Unpin>,
+    Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
+);
+
+/// Where Quark waits for Delve to connect.
+enum DelveDoor {
+    Tcp(tokio::net::TcpListener),
+    #[cfg(unix)]
+    Unix(tokio::net::UnixListener),
+}
+
+impl DelveDoor {
+    /// Open a door for a Delve of version `delve` and say how it is told to
+    /// find it.
+    ///
+    /// A socket in `private` (a directory only this user can enter) is
+    /// preferred: a port on the loopback interface can be connected to by
+    /// any program on the machine, and whoever connects first is taken for
+    /// the debugger. Where there are no such sockets, or Delve is too old
+    /// to use them, it is a port.
+    async fn open(
+        private: Option<&Path>,
+        delve: Option<(u32, u32, u32)>,
+    ) -> std::io::Result<(DelveDoor, String)> {
+        #[cfg(unix)]
+        if let Some(dir) = private
+            && delve.is_some_and(|version| version >= DELVE_UNIX_SOCKETS)
+        {
+            let path = dir.join("dlv.sock");
+            // A socket's path has a short limit (about a hundred bytes);
+            // a temporary directory with a long name falls back to a port.
+            if let (Ok(listener), Some(text)) =
+                (tokio::net::UnixListener::bind(&path), path.to_str())
+            {
+                return Ok((DelveDoor::Unix(listener), format!("unix:{text}")));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (private, delve);
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?.to_string();
+        Ok((DelveDoor::Tcp(listener), address))
+    }
+
+    /// Wait for Delve to connect.
+    async fn accept(&self) -> std::io::Result<DelveWire> {
+        match self {
+            DelveDoor::Tcp(listener) => {
+                let (stream, _) = listener.accept().await?;
+                // Requests are small and each one is waited for.
+                let _ = stream.set_nodelay(true);
+                let (reader, writer) = stream.into_split();
+                Ok((Box::new(reader), Box::new(writer)))
+            }
+            #[cfg(unix)]
+            DelveDoor::Unix(listener) => {
+                let (stream, _) = listener.accept().await?;
+                let (reader, writer) = stream.into_split();
+                Ok((Box::new(reader), Box::new(writer)))
+            }
+        }
+    }
+}
+
+/// Debug a Go program, or the tests of a Go package, with Delve.
+///
+/// Delve never speaks the protocol over its standard streams: Quark opens a
+/// door (see [`DelveDoor`]) and Delve is started with its address. That
+/// leaves Delve's standard input for the program, which inherits it.
+async fn launch_delve(
+    shared: &Arc<Shared>,
+    entry: &Arc<SessionEntry>,
+    program: &Path,
+    cwd: Option<PathBuf>,
+) {
+    let kind = AdapterKind::Delve;
+    let core = &entry.core;
+    let spec = &entry.spec;
+    let located = match blocking(move || adapters::locate(kind, None)).await {
+        Some(Ok(located)) => located,
+        Some(Err(message)) => {
+            core.error(message);
+            return;
+        }
+        None => {
+            core.error(format!("Looking for {} failed.", kind.name()));
+            return;
+        }
+    };
+    if !program.exists() {
+        core.error(format!(
+            "{} does not exist. Check the program in the debug configuration: for Go it is the directory of a package, one of its source files, or a built executable.",
+            program.display()
+        ));
+        return;
+    }
+    let mode = launch::delve_mode(spec, program);
+    if mode.builds()
+        && blocking(|| quark_proc::find("go"))
+            .await
+            .flatten()
+            .is_none()
+    {
+        core.error(
+            "Go is not installed, or not on PATH, and Delve needs it to build the program. Install Go from https://go.dev/dl.",
+        );
+        return;
+    }
+
+    // What Delve builds, and the socket it connects to, live in a directory
+    // of the session's own: out of the project, closed to other users, and
+    // gone with the session whatever becomes of Delve.
+    let scratch = tempfile::Builder::new().prefix("quark-dlv-").tempdir().ok();
+    let scratch_dir = scratch.as_ref().map(|dir| dir.path());
+    let output = scratch_dir.map(|dir| dir.join(if cfg!(windows) { "debug.exe" } else { "debug" }));
+    let (door, address) = match DelveDoor::open(scratch_dir, located.numbers).await {
+        Ok(opened) => opened,
+        Err(error) => {
+            core.error(format!(
+                "Quark could not open a connection for Delve to use: {error}"
+            ));
+            return;
+        }
+    };
+
+    let command = AdapterCommand {
+        program: located.program.clone(),
+        args: launch::delve_arguments(&address),
+        // Where `go build` runs, so that the module is found.
+        cwd: cwd.clone(),
+        env: Vec::new(),
+    };
+    let SpawnedAdapter {
+        mut child,
+        stdin,
+        stdout,
+        stderr,
+    } = match command.spawn() {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            core.error(error.message);
+            return;
+        }
+    };
+    let accepted = tokio::select! {
+        accepted = tokio::time::timeout(DELVE_CONNECT, door.accept()) => Some(accepted),
+        _ = core.wait_end() => None,
+    };
+    let (reader, writer) = match accepted {
+        Some(Ok(Ok(wire))) => wire,
+        // Stopped by the user before Delve was even up.
+        None => {
+            crate::process::stop_child(&mut child, Duration::from_secs(2)).await;
+            return;
+        }
+        Some(failed) => {
+            crate::process::stop_child(&mut child, Duration::from_secs(2)).await;
+            let said = last_words(stderr).await;
+            let mut message = match failed {
+                Ok(Err(error)) => format!(
+                    "{} did not connect to Quark: {error}",
+                    command.program.display()
+                ),
+                _ => format!(
+                    "{} did not connect to Quark within {}.",
+                    command.program.display(),
+                    crate::rpc::describe(DELVE_CONNECT)
+                ),
+            };
+            if !said.is_empty() {
+                message.push('\n');
+                message.push_str(&said);
+            }
+            core.error(message);
+            return;
+        }
+    };
+
+    let plan = LaunchPlan {
+        spec,
+        program,
+        cwd: cwd.as_deref(),
+        rust: false,
+        tty: None,
+    };
+    let session = DapSession::start(
+        core.clone(),
+        shared.store.clone(),
+        DapConfig {
+            kind,
+            launch_arguments: launch::delve_launch(&plan, mode, output.as_deref()),
+            run_in_terminal: false,
+            stop_on_entry: spec.stop_on_entry,
+            rust: false,
+            cwd: cwd.clone(),
+            workspace_root: entry.workspace_root.clone(),
+            tunables: Tunables {
+                launch: DELVE_BUILD,
+                ..Tunables::default()
+            },
+        },
+        AdapterLink {
+            reader,
+            writer,
+            child: Some(child),
+            stderr: Some(stderr),
+            input: Some(stdin),
+            output: Some(stdout),
+            pty: None,
+        },
+    );
+    let initialized = tokio::select! {
+        outcome = session.initialize() => Some(outcome),
+        _ = core.wait_end() => None,
+    };
+    match initialized {
+        Some(Ok(())) => {
+            *entry.backend.lock() = Some(Backend::Dap(session.clone()));
+            session.run().await;
+        }
+        None => session.abandon().await,
+        Some(Err(error)) => {
+            let said = session.stderr_tail();
+            session.abandon().await;
+            let mut message = format!(
+                "{} did not start as a debugger: {error}",
+                command.program.display()
+            );
+            if !said.is_empty() {
+                message.push('\n');
+                message.push_str(&said);
+            }
+            core.error(message);
+        }
+    }
+    // Only now: Delve is gone, and so may be what it built.
+    drop(scratch);
 }
 
 /// A port on the loopback interface that is free right now.

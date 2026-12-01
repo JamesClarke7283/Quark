@@ -331,6 +331,7 @@ fn build_debug(vars: &Vars<'_>, def: &DebugDef) -> std::result::Result<DebugSpec
         stop_on_entry: def.stop_on_entry,
         pre_command,
         cargo_artifact: false,
+        tests: def.tests,
     })
 }
 
@@ -562,6 +563,9 @@ fn template_debug(env: Env<'_>, run: Option<&TaskSpec>) -> String {
     if !debug.adapter.is_empty() {
         out.push_str(&format!("#adapter = {}\n", toml_string(&debug.adapter)));
     }
+    if debug.tests {
+        out.push_str("#tests = true\n");
+    }
     if let Some(pre_command) = pre_command {
         out.push_str(&format!("#pre_command = {}\n", toml_string(&pre_command)));
     }
@@ -631,8 +635,10 @@ pub(crate) fn template(env: Env<'_>) -> String {
     ));
     out.push_str(
         "\n# What the Debug button starts. `adapter` is one of `gdb`, `lldb-dap`,\n\
-         # `codelldb`, `debugpy`, `node` or `bun`; leave it out to let Quark choose.\n\
-         # `pre_command` runs to completion first, typically the build.\n",
+         # `codelldb`, `debugpy`, `delve`, `node` or `bun`; leave it out to let\n\
+         # Quark choose. `pre_command` runs to completion first, typically the\n\
+         # build. For Go, `program` is the directory of a package (Delve builds\n\
+         # it) and `tests = true` debugs the package's tests.\n",
     );
     out.push_str(&template_debug(env, detected.run.first()));
     out.push_str(

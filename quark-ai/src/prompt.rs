@@ -6,10 +6,13 @@
 
 use std::path::Path;
 
-use quark_protocol::ai::{AiAttachment, AiMessage, AiMode, AiPart, AiRole, ModelInfo, ToolStatus};
+use quark_protocol::ai::{
+    AGENT_TOOL_PREFIX, AiAttachment, AiMessage, AiMode, AiPart, AiRole, ModelInfo, ToolStatus,
+};
 
 use crate::{
     host::ToolHost,
+    instructions::Instructions,
     mcp::Snapshot,
     sessions::StoredSession,
     skills::{self, Skill},
@@ -18,8 +21,6 @@ use crate::{
     wire::{ToolSpec, WireCall, WireMessage},
 };
 
-/// The most of a project's instruction file that goes into the prompt.
-const MAX_INSTRUCTIONS: usize = 16 * 1024;
 /// The most of an attached file that goes into a message.
 const MAX_ATTACHED_CHARS: usize = 60_000;
 /// How much of an attached folder is listed: this many levels, this many
@@ -39,6 +40,9 @@ fn project_kinds(root: &Path) -> Vec<&'static str> {
     if has("Cargo.toml") {
         kinds.push("Rust (Cargo)");
     }
+    if has("go.mod") {
+        kinds.push("Go");
+    }
     if has("pyproject.toml") || has("requirements.txt") || has("setup.py") {
         kinds.push("Python");
     }
@@ -52,23 +56,6 @@ fn project_kinds(root: &Path) -> Vec<&'static str> {
     kinds
 }
 
-/// The project's own instructions for assistants: `AGENTS.md`, else
-/// `CLAUDE.md`.
-fn project_instructions(root: &Path) -> Option<(String, String)> {
-    ["AGENTS.md", "CLAUDE.md"].iter().find_map(|name| {
-        let text = std::fs::read_to_string(root.join(name)).ok()?;
-        let text = text.trim();
-        if text.is_empty() {
-            return None;
-        }
-        let mut clipped: String = text.chars().take(MAX_INSTRUCTIONS).collect();
-        if clipped.len() < text.len() {
-            clipped.push_str("\n… (the rest of the file was left out)");
-        }
-        Some(((*name).to_owned(), clipped))
-    })
-}
-
 /// What a turn's system prompt is written from.
 pub(crate) struct Situation<'a> {
     /// The open folder.
@@ -80,13 +67,25 @@ pub(crate) struct Situation<'a> {
     pub active_file: Option<&'a str>,
     /// The user's standing instructions from the settings.
     pub user_instructions: &'a str,
+    /// The line that ends the message of a commit the assistant makes,
+    /// when the user wants the model credited.
+    pub co_author: Option<&'a str>,
+    /// What the conversation works towards, while that is not done.
+    pub goal: Option<&'a str>,
     /// The skills there are.
     pub skills: &'a [Skill],
     /// What the running MCP servers offer.
     pub servers: &'a Snapshot,
+    /// What the project tells its agents: its `AGENTS.md` files.
+    pub project: &'a Instructions,
+    /// The instructions of the directory the user's file is in, when it has
+    /// an `AGENTS.md` of its own: the directory and what the file says.
+    pub near: Option<&'a (String, String)>,
+    /// The prompt is for a subagent, which the assistant handed one task.
+    pub subagent: bool,
 }
 
-/// The system prompt of a turn. Reads the workspace's instruction file.
+/// The system prompt of a turn.
 pub(crate) fn system_prompt(situation: &Situation<'_>) -> String {
     let Situation {
         root,
@@ -94,13 +93,24 @@ pub(crate) fn system_prompt(situation: &Situation<'_>) -> String {
         can_act,
         active_file,
         user_instructions,
+        co_author,
+        goal,
         skills: known_skills,
         servers,
+        project,
+        near,
+        subagent,
     } = *situation;
-    let mut prompt = String::from(
+    let mut prompt = String::from(if subagent {
+        "You are a subagent of the coding assistant built into Quark, a desktop IDE. The \
+         assistant handed you one task, in the message below; you have not seen its \
+         conversation with the user, and the user does not read what you write. Do the task, \
+         then answer with a report for the assistant: what you found or did, with paths and \
+         line numbers where they help, and what is left open. You cannot ask anyone anything.\n\n"
+    } else {
         "You are Quark's built-in coding assistant. Quark is a desktop IDE; you work inside the \
-         project the user has open, alongside them.\n\n",
-    );
+         project the user has open, alongside them.\n\n"
+    });
     match root {
         Some(root) => {
             prompt.push_str(&format!("Workspace root: {}\n", root.display()));
@@ -135,11 +145,37 @@ pub(crate) fn system_prompt(situation: &Situation<'_>) -> String {
              - Paths are relative to the workspace root. You cannot work outside the workspace.\n\
              - Some actions need the user's consent. If one is declined, do not try to reach the \
              same end another way; ask how to proceed.\n\
+             - The project's AGENTS.md files are its standing instructions for you: follow \
+             them, the one closest to a file for that file.\n\
              - Tools named mcp__<server>__<tool> come from Model Context Protocol servers the \
              user connected. When a task needs a service you have no tool for and an MCP server \
              for it exists, you may connect it yourself with mcp_add_server; mcp_servers shows \
              the servers there are and why one failed.\n",
         );
+        if subagent {
+            prompt.push_str(
+                "- An action that needs the user's consent is refused to you: nobody is there \
+                 to give it. Do what can be done without, and say in your report what you would \
+                 have done.\n",
+            );
+        } else {
+            prompt.push_str(
+                "- For work of three steps or more, write the subtasks down with update_tasks \
+                 before you start and keep that list current: the user follows the work by it.\n\
+                 - A subtask that stands on its own (a question to look into across many files, a \
+                 change that needs nothing from the others) can be handed to a subagent, and \
+                 several at once; what you need to decide yourself, do yourself.\n\
+                 - When a decision is the user's to make and nothing in the request or the code \
+                 settles it, put it to them with ask_user instead of guessing. They can always \
+                 write an answer of their own.\n",
+            );
+        }
+        if let Some(line) = co_author.map(str::trim).filter(|line| !line.is_empty()) {
+            prompt.push_str(&format!(
+                "- When you make a Git commit, end its message with this line, set off by an \
+                 empty line: `{line}`\n"
+            ));
+        }
     } else {
         prompt.push_str(
             "In this conversation you cannot read files, run commands or change anything: you \
@@ -163,13 +199,37 @@ pub(crate) fn system_prompt(situation: &Situation<'_>) -> String {
             }
         }
     }
-    if let Some((name, text)) = root.and_then(project_instructions) {
-        prompt.push_str(&format!("\n# Project instructions ({name})\n\n{text}\n"));
+    prompt.push_str(&project.section());
+    if let Some((dir, text)) = near {
+        prompt.push_str(&format!(
+            "\n## Instructions for `{dir}/`\n\nThe file the user is looking at is below \
+             `{dir}/`, which has an AGENTS.md of its own. For files there it takes precedence \
+             over the project's general instructions:\n\n{text}\n"
+        ));
     }
     let user_instructions = user_instructions.trim();
     if !user_instructions.is_empty() {
         prompt.push_str(&format!(
             "\n# The user's instructions\n\n{user_instructions}\n"
+        ));
+    }
+    if let Some(goal) = goal.map(str::trim).filter(|goal| !goal.is_empty())
+        && mode == AiMode::Agent
+        && can_act
+        && !subagent
+    {
+        prompt.push_str(&format!(
+            "\n# Goal\n\nThe user set a goal for this conversation:\n\n{goal}\n\nWork until it \
+             is met. Begin by breaking it into subtasks with update_tasks, and keep that list \
+             current as you go: it is how the user sees where the work stands. Hand subtasks \
+             that stand on their own to subagents where that gets the work done sooner. When a \
+             decision on the way is the user's to make (which of several real alternatives, \
+             something only they can know), ask them with ask_user, where they can pick an \
+             option or write an answer of their own; do not guess at it, and do not ask \
+             whether to go on. Do not hand the work back half done: when you end a turn without \
+             having called finish_goal, you are sent back to work. When the goal is met and \
+             you have checked that it is, call finish_goal with what shows it. If it cannot be \
+             met, call finish_goal with met set to false and say what stands in the way.\n"
         ));
     }
     prompt
@@ -335,10 +395,27 @@ pub(crate) fn history(stored: &StoredSession) -> Vec<WireMessage> {
                         _ => None,
                     })
                     .collect();
+                // What an agent did in its own harness is not a call this
+                // model made: it is told as part of what was said.
+                let done_elsewhere: Vec<String> = message
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        AiPart::ToolCall { name, summary, .. }
+                            if name.starts_with(AGENT_TOOL_PREFIX) =>
+                        {
+                            Some(format!("[{summary}]"))
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 let calls: Vec<(WireCall, String)> = message
                     .parts
                     .iter()
                     .filter_map(|part| match part {
+                        AiPart::ToolCall { name, .. } if name.starts_with(AGENT_TOOL_PREFIX) => {
+                            None
+                        }
                         AiPart::ToolCall {
                             call_id,
                             name,
@@ -369,7 +446,13 @@ pub(crate) fn history(stored: &StoredSession) -> Vec<WireMessage> {
                         _ => None,
                     })
                     .collect();
-                let text = text_of(message);
+                let mut text = text_of(message);
+                if !done_elsewhere.is_empty() {
+                    if !text.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str(&done_elsewhere.join("\n"));
+                }
                 if text.is_empty() && calls.is_empty() {
                     // A message that failed before it said anything.
                     continue;
@@ -423,6 +506,11 @@ fn chars_of(message: &WireMessage) -> usize {
         }
         WireMessage::Tool { output, name, .. } => output.len() + name.len() + 20,
     }
+}
+
+/// The characters a conversation takes, as [`budget`] counts them.
+pub(crate) fn size(messages: &[WireMessage]) -> usize {
+    messages.iter().map(chars_of).sum()
 }
 
 /// How many characters of conversation fit the model's context window next
@@ -610,16 +698,50 @@ mod tests {
         let active = dir.path().join("src/main.rs");
         let nothing = Snapshot::default();
         let active = active.to_string_lossy().into_owned();
+        let project = crate::instructions::Known::default().of(dir.path());
+        let none = Instructions::default();
         let mut situation = Situation {
             root: Some(dir.path()),
             mode: AiMode::Agent,
             can_act: true,
             active_file: Some(&active),
             user_instructions: "Answer in British English.",
+            co_author: None,
+            goal: None,
             skills: &[],
             servers: &nothing,
+            project: &project,
+            near: None,
+            subagent: false,
         };
         let agent = system_prompt(&situation);
+        assert!(!agent.contains("Git commit"), "no credit unless asked for");
+        // The model is told how to credit itself only when the user wants
+        // that, and only where it can commit at all.
+        situation.co_author = Some("Co-Authored-By: Model X");
+        let crediting = system_prompt(&situation);
+        assert!(
+            crediting.contains(
+                "When you make a Git commit, end its message with this line, set off by an \
+                 empty line: `Co-Authored-By: Model X`"
+            ),
+            "{crediting}"
+        );
+        situation.can_act = false;
+        assert!(!system_prompt(&situation).contains("Co-Authored-By"));
+        situation.can_act = true;
+        situation.co_author = None;
+        // A goal is the last thing said, and how to be done with it.
+        assert!(!agent.contains("# Goal"));
+        situation.goal = Some("the tests pass");
+        let driven = system_prompt(&situation);
+        assert!(
+            driven.contains(
+                "# Goal\n\nThe user set a goal for this conversation:\n\nthe tests pass\n"
+            ) && driven.contains("call finish_goal"),
+            "{driven}"
+        );
+        situation.goal = None;
         assert!(agent.contains("Rust (Cargo)"));
         assert!(agent.contains("The user is looking at: src/main.rs"));
         assert!(agent.contains("edit_file"));
@@ -659,9 +781,16 @@ mod tests {
             can_act: true,
             active_file: None,
             user_instructions: "",
+            co_author: Some("Co-Authored-By: Model X"),
+            goal: Some("the tests pass"),
             skills: &[],
             servers: &nothing,
+            project: &none,
+            near: None,
+            subagent: false,
         });
+        assert!(!ask.contains("Co-Authored-By"), "nothing to commit with");
+        assert!(!ask.contains("# Goal"), "nothing to work on a goal with");
         assert!(ask.contains("cannot read files"));
         assert!(ask.contains("No folder is open"));
         assert!(!ask.contains("# Project instructions"));

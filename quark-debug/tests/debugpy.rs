@@ -167,6 +167,7 @@ fn spec(script: &Path, args: &[&str]) -> DebugSpec {
         stop_on_entry: false,
         pre_command: None,
         cargo_artifact: false,
+        tests: false,
     }
 }
 

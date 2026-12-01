@@ -177,7 +177,7 @@ fn render_preview(preview: &Value, object: &Value) -> Option<String> {
         parts.join(", ")
     };
     match subtype {
-        Some("error") => Some(first_line(description).to_owned()),
+        Some("error") => Some(error_line(description, str_field(object, "className")).to_owned()),
         Some("date" | "regexp") => Some(description.to_owned()),
         Some("array" | "typedarray") => {
             let items: Vec<String> = properties
@@ -621,13 +621,53 @@ pub(crate) fn exception_text(thrown: &Value) -> Option<String> {
     }
     let text = match str_field(thrown, "type") {
         Some("string") => str_field(thrown, "value").unwrap_or("").to_owned(),
-        Some("object") if str_field(thrown, "subtype") == Some("error") => {
-            first_line(str_field(thrown, "description").unwrap_or("Error")).to_owned()
-        }
+        Some("object") if str_field(thrown, "subtype") == Some("error") => error_line(
+            str_field(thrown, "description").unwrap_or("Error"),
+            str_field(thrown, "className"),
+        )
+        .to_owned(),
         Some(_) => describe(thrown),
         None => return None,
     };
     (!text.is_empty()).then_some(text)
+}
+
+/// The line of an error's description that says what went wrong:
+/// `TypeError: boom`.
+///
+/// A description is the error's stack, which starts with that line — unless
+/// the runtime has put the place of a syntax error in front of it, as Node 20
+/// and 22 do for a file they cannot compile:
+///
+/// ```text
+/// /w/broken.js:1
+/// const = ;
+///       ^
+///
+/// SyntaxError: Unexpected token '='
+///     at wrapSafe (node:internal/modules/cjs/loader:1464:18)
+/// ```
+///
+/// `class` is the name of the error's class, where the runtime gave one:
+/// only a description that does not start with it is looked into, so that a
+/// message which happens to quote source text is left alone.
+fn error_line<'a>(description: &'a str, class: Option<&str>) -> &'a str {
+    let first = first_line(description);
+    let Some(class) = class.filter(|class| !class.is_empty()) else {
+        return first;
+    };
+    if first.starts_with(class) {
+        return first;
+    }
+    // The place, the text of the line and the mark under the offending part.
+    let marks = |line: &str| !line.is_empty() && line.chars().all(|c| c == '^');
+    let mut lines = description.lines().map(str::trim);
+    if !lines.by_ref().take(3).any(marks) {
+        return first;
+    }
+    lines
+        .find(|line| !line.is_empty() && !marks(line))
+        .unwrap_or(first)
 }
 
 /// The message of a failed evaluation, from the response of
@@ -1561,6 +1601,62 @@ mod tests {
             classify_pause(&json!({"reason": "assert"}), PauseContext::default()),
             PauseKind::Exception(Some("An assertion failed.".into()))
         );
+    }
+
+    #[test]
+    fn a_syntax_error_is_named_whatever_stands_in_front_of_it() {
+        // What Node 22 says of a file it cannot compile: the place comes
+        // first, the error after it.
+        let stack = "/w/js/broken.js:1\nconst = ;\n      ^\n\nSyntaxError: Unexpected token '='\n    at wrapSafe (node:internal/modules/cjs/loader:1464:18)\n    at Module._compile (node:internal/modules/cjs/loader:1495:20)";
+        let paused = json!({"reason": "exception", "hitBreakpoints": [], "data": {
+            "type": "object", "subtype": "error", "className": "SyntaxError",
+            "description": stack, "objectId": "1.1.5", "uncaught": true}});
+        assert_eq!(
+            classify_pause(&paused, PauseContext::default()),
+            PauseKind::Exception(Some("SyntaxError: Unexpected token '='".into()))
+        );
+        assert_eq!(
+            error_line(stack, Some("SyntaxError")),
+            "SyntaxError: Unexpected token '='"
+        );
+        // The line that fails may itself be nothing but marks.
+        assert_eq!(
+            error_line(
+                "/w/a.js:1\n^^\n^^\n\nSyntaxError: Unexpected token '^'\n    at x",
+                Some("SyntaxError")
+            ),
+            "SyntaxError: Unexpected token '^'"
+        );
+
+        // Everything else keeps its first line: a stack that starts with
+        // the error, as nearly all do …
+        assert_eq!(
+            error_line("TypeError: boom\n    at f (/w/a.js:1:1)", Some("TypeError")),
+            "TypeError: boom"
+        );
+        // … a message that quotes source text of its own …
+        assert_eq!(
+            error_line(
+                "Error: cannot parse\nlet = 1\n    ^\n\nexpected a name\n    at parse (/w/p.js:9:3)",
+                Some("Error")
+            ),
+            "Error: cannot parse"
+        );
+        // … an error whose name is not its class's, without a place in
+        // front of it …
+        assert_eq!(
+            error_line(
+                "Failure: gave up\nError: the cause\n    at g",
+                Some("Error")
+            ),
+            "Failure: gave up"
+        );
+        // … and a description of which nothing is known.
+        assert_eq!(
+            error_line("/w/a.js:1\nx\n^\n\nSyntaxError: no", None),
+            "/w/a.js:1"
+        );
+        assert_eq!(error_line("", Some("Error")), "");
     }
 
     #[test]

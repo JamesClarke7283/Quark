@@ -5,7 +5,7 @@
 
 use quark_protocol::{
     Result,
-    browser::{BrowserBounds, BrowserState, ConsoleEntry},
+    browser::{Annotations, BrowserBounds, BrowserState, ConsoleEntry},
 };
 use tauri::AppHandle;
 
@@ -65,4 +65,33 @@ pub fn browser_state(state: App<'_>) -> BrowserState {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn browser_console(app: AppHandle, state: App<'_>) -> Result<Vec<ConsoleEntry>> {
     Ok(state.browser.console(&app).await)
+}
+
+/// Let the user pin notes to the page in the pane, or stop. `color` and
+/// `ink` are the colours of the marks: the interface's accent.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn browser_annotate(
+    app: AppHandle,
+    state: App<'_>,
+    on: bool,
+    color: String,
+    ink: String,
+) -> Result<Annotations> {
+    state.browser.annotate(&app, on, &color, &ink).await
+}
+
+/// The notes pinned to pages so far, and whether more are being taken.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn browser_annotations(app: AppHandle, state: App<'_>) -> Result<Annotations> {
+    Ok(state.browser.annotations(&app).await)
+}
+
+/// Drop one note by its number, or all of them for 0.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn browser_forget_annotation(
+    app: AppHandle,
+    state: App<'_>,
+    number: u32,
+) -> Result<Annotations> {
+    Ok(state.browser.forget_annotation(&app, number).await)
 }

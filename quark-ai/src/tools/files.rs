@@ -361,6 +361,7 @@ pub(super) async fn search(ctx: &ToolContext, args: &Value) -> Result<ToolOutcom
 /// Write `content` to `file`, creating folders, and tell the IDE.
 async fn store(ctx: &ToolContext, file: &Resolved, content: String) -> Result<(), String> {
     let (real, shown) = (file.real.clone(), file.relative.clone());
+    ctx.keep(file).await;
     blocking(move || {
         if let Some(parent) = real.parent() {
             std::fs::create_dir_all(parent)
@@ -494,6 +495,7 @@ pub(super) async fn delete_file(ctx: &ToolContext, args: &Value) -> Result<ToolO
         return Err("The workspace folder itself cannot be deleted.".to_owned());
     }
     let (real, shown) = (file.real.clone(), file.relative.clone());
+    ctx.keep(&file).await;
     blocking(move || {
         let meta =
             std::fs::symlink_metadata(&real).map_err(|error| describe(&error, "delete", &shown))?;
@@ -526,6 +528,10 @@ pub(super) async fn move_file(ctx: &ToolContext, args: &Value) -> Result<ToolOut
     }
     let (source, target): (PathBuf, PathBuf) = (from.real.clone(), to.real.clone());
     let (shown_from, shown_to) = (from.relative.clone(), to.relative.clone());
+    if from.real.is_file() && !to.real.exists() {
+        ctx.keep(&from).await;
+        ctx.keep(&to).await;
+    }
     blocking(move || {
         if !source.exists() {
             return Err(format!("{shown_from} does not exist."));

@@ -4,13 +4,14 @@
 //! The harness end to end: providers, turns, approvals and sign-in against
 //! mock servers.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use quark_protocol::{
+    ErrorKind,
     ai::{
-        AiAttachment, AiEvent, AiMode, AiPart, AiSendRequest, ApprovalPolicy, AuthState, McpScope,
-        McpServerInput, McpState, ProviderInput, ProviderKind, SkillScope, StopReason,
-        ToolDecision, ToolStatus,
+        AiAttachment, AiCheckpoint, AiEvent, AiMode, AiPart, AiSendRequest, ApprovalPolicy,
+        AuthState, McpScope, McpServerInput, McpState, ProviderInput, ProviderKind, SkillScope,
+        StopReason, ToolDecision, ToolStatus,
     },
     events,
 };
@@ -159,6 +160,11 @@ fn shape(events: &[AiEvent]) -> Vec<&'static str> {
             AiEvent::ToolResult { .. } => "result",
             AiEvent::MessageFinished { .. } => "finished",
             AiEvent::TitleChanged { .. } => "title",
+            AiEvent::MessagesRemoved { .. } => "removed",
+            AiEvent::Checkpoints { .. } => "checkpoints",
+            AiEvent::Goal { .. } => "goal",
+            AiEvent::Queue { .. } => "queue",
+            AiEvent::Choices { .. } => "choices",
             AiEvent::TurnFinished { .. } => "turn-finished",
         };
         if matches!(name, "text" | "reasoning") && names.last() == Some(&name) {
@@ -181,7 +187,7 @@ fn text_of(events: &[AiEvent]) -> String {
 
 fn last(events: &[AiEvent]) -> (StopReason, Option<String>) {
     match events.last() {
-        Some(AiEvent::TurnFinished { reason, error }) => (*reason, error.clone()),
+        Some(AiEvent::TurnFinished { reason, error, .. }) => (*reason, error.clone()),
         other => panic!("the turn did not finish: {other:?}"),
     }
 }
@@ -454,7 +460,13 @@ async fn a_turn_brings_what_the_user_pointed_at_and_uses_an_mcp_server() {
             _ => None,
         })
         .collect();
-    let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+    // Spelt the platform's way, as every path is that Quark hands out.
+    let at = |name: &str| {
+        name.split('/')
+            .fold(root.to_path_buf(), |path, part| path.join(part))
+            .to_string_lossy()
+            .into_owned()
+    };
     assert_eq!(
         attached,
         [
@@ -674,13 +686,6 @@ async fn mutating_tools_wait_for_the_users_word() {
         .send(bench.request(&session, "Write files", ApprovalPolicy::Ask))
         .await
         .unwrap();
-    assert!(
-        bench
-            .service
-            .send(bench.request(&session, "Again", ApprovalPolicy::Ask))
-            .await
-            .is_err()
-    );
     let waiting = |call_id: &'static str| {
         let events = bench.events.clone();
         let session = session.clone();
@@ -1309,4 +1314,1529 @@ async fn signing_in_with_chatgpt_gives_the_provider_a_token() {
         .unwrap();
     assert_eq!(query_of(&anew)["client_id"], "dynamic_agent_client");
     bench.service.cancel_sign_in();
+}
+
+#[tokio::test]
+async fn what_the_assistant_changed_can_be_undone_and_brought_back() {
+    let bench = Bench::new().await;
+    let root = bench.workspace.path().to_path_buf();
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    std::fs::write(root.join("gone.txt"), "going\n").unwrap();
+    std::fs::write(root.join("old.txt"), "moving\n").unwrap();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+    let edit = |id: &str, from: &str, to: &str| {
+        call(
+            id,
+            "edit_file",
+            json!({ "path": "a.txt", "old_string": from, "new_string": to }),
+        )
+    };
+    // One turn that edits a file twice, creates one, deletes one and moves
+    // one.
+    bench.enqueue(&[edit("c1", "one", "two"), finish("tool_calls")]);
+    bench.enqueue(&[
+        call(
+            "c2",
+            "write_file",
+            json!({ "path": "new.txt", "content": "fresh\n" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[
+        call("c3", "delete_file", json!({ "path": "gone.txt" })),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[
+        call(
+            "c4",
+            "move_file",
+            json!({ "from": "old.txt", "to": "sub/moved.txt" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[edit("c5", "two", "three"), finish("tool_calls")]);
+    bench.enqueue(&[delta(json!({ "content": "Done." })), finish("stop")]);
+    let (session, events) = bench.turn("Change things", ApprovalPolicy::Auto).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    let changed = || {
+        (
+            read("a.txt"),
+            read("new.txt"),
+            read("gone.txt"),
+            read("old.txt"),
+            read("sub/moved.txt"),
+        )
+    };
+    let after = (
+        Some("three\n".to_owned()),
+        Some("fresh\n".to_owned()),
+        None,
+        None,
+        Some("moving\n".to_owned()),
+    );
+    let before = (
+        Some("one\n".to_owned()),
+        None,
+        Some("going\n".to_owned()),
+        Some("moving\n".to_owned()),
+        None,
+    );
+    assert_eq!(changed(), after);
+
+    // The turn is one checkpoint: each file once, in the order touched.
+    let names = |point: &AiCheckpoint| -> Vec<String> {
+        point
+            .files
+            .iter()
+            .map(|file| {
+                Path::new(file)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    };
+    let stored = bench.service.session(&session).unwrap();
+    assert_eq!(stored.checkpoints.len(), 1);
+    let point = &stored.checkpoints[0];
+    assert_eq!(point.turn, stored.messages[0].id);
+    assert!(!point.undone);
+    assert_eq!(
+        names(point),
+        ["a.txt", "new.txt", "gone.txt", "old.txt", "moved.txt"]
+    );
+    // The interface heard of every file as it was first touched.
+    let announced: Vec<usize> = events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::Checkpoints { checkpoints } => Some(checkpoints[0].files.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced, [1, 2, 3, 4, 5]);
+
+    // Undo: everything is as it was before the turn, not between its edits.
+    let told = bench.host.changed.lock().len();
+    let undone = bench.service.undo_changes(&session).await.unwrap();
+    assert!(undone.undone);
+    assert_eq!(changed(), before);
+    assert!(bench.host.changed.lock().len() > told, "editors are told");
+    let stored = bench.service.session(&session).unwrap();
+    assert!(stored.checkpoints[0].undone);
+    assert!(stored.undoable().is_none() && stored.redoable().is_some());
+    assert!(bench.service.undo_changes(&session).await.is_err());
+
+    // Redo: the changes are back, and can be undone again.
+    let redone = bench.service.redo_changes(&session).await.unwrap();
+    assert!(!redone.undone);
+    assert_eq!(changed(), after);
+    assert!(bench.service.redo_changes(&session).await.is_err());
+    // What the user typed since is not lost by undoing either: redo brings
+    // back what was there.
+    std::fs::write(root.join("a.txt"), "three and mine\n").unwrap();
+    bench.service.undo_changes(&session).await.unwrap();
+    assert_eq!(changed(), before);
+    bench.service.redo_changes(&session).await.unwrap();
+    assert_eq!(read("a.txt").as_deref(), Some("three and mine\n"));
+    bench.service.undo_changes(&session).await.unwrap();
+
+    // The conversation goes on: the model is told what was undone, and the
+    // undo is final.
+    bench.enqueue(&[edit("c6", "one", "uno"), finish("tool_calls")]);
+    bench.enqueue(&[delta(json!({ "content": "Changed." })), finish("stop")]);
+    // One more turn in the same conversation, to its end.
+    let next = |text: &'static str| {
+        let (bench, session) = (&bench, session.clone());
+        async move {
+            bench.events.clear();
+            bench
+                .service
+                .send(bench.request(&session, text, ApprovalPolicy::Auto))
+                .await
+                .unwrap();
+            bench.events.turn(&session).await
+        }
+    };
+    let events = next("Try again").await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    let requests = bench.server.requests_to("/v1/chat/completions");
+    let sent = requests[requests.len() - 2].json();
+    let messages = sent["messages"].as_array().unwrap();
+    let said = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        said.starts_with("Try again\n\n[Note from the IDE"),
+        "{said}"
+    );
+    assert!(
+        said.contains("undid the changes") && said.contains("a.txt, new.txt, gone.txt, old.txt"),
+        "{said}"
+    );
+    let stored = bench.service.session(&session).unwrap();
+    assert_eq!(stored.checkpoints.len(), 1, "only the new turn is left");
+    assert_eq!(names(&stored.checkpoints[0]), ["a.txt"]);
+    assert_eq!(stored.checkpoints[0].turn, stored.messages[7].id);
+    assert_eq!(read("a.txt").as_deref(), Some("uno\n"));
+    // The note stays in the conversation.
+    bench.enqueue(&[delta(json!({ "content": "Yes." })), finish("stop")]);
+    next("Sure?").await;
+    let sent = bench
+        .server
+        .requests_to("/v1/chat/completions")
+        .last()
+        .unwrap()
+        .json();
+    assert!(sent.to_string().contains("[Note from the IDE"));
+
+    // Two turns are undone newest first and brought back oldest first.
+    bench.enqueue(&[
+        call(
+            "c7",
+            "write_file",
+            json!({ "path": "b.txt", "content": "bee\n" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Ok." })), finish("stop")]);
+    next("One more file").await;
+    assert_eq!(read("b.txt").as_deref(), Some("bee\n"));
+    let first = bench.service.undo_changes(&session).await.unwrap();
+    assert_eq!(names(&first), ["b.txt"]);
+    assert_eq!((read("b.txt"), read("a.txt")), (None, Some("uno\n".into())));
+    let second = bench.service.undo_changes(&session).await.unwrap();
+    assert_eq!(names(&second), ["a.txt"]);
+    assert_eq!(read("a.txt").as_deref(), Some("one\n"));
+    let back = bench.service.redo_changes(&session).await.unwrap();
+    assert_eq!(names(&back), ["a.txt"]);
+    assert_eq!((read("b.txt"), read("a.txt")), (None, Some("uno\n".into())));
+
+    // Deleting the conversation forgets what was kept for it.
+    let kept = bench.state.path().join("data/checkpoints").join(&session);
+    assert!(kept.read_dir().unwrap().next().is_some());
+    bench.service.delete_session(&session).unwrap();
+    assert!(!kept.exists());
+    assert!(bench.service.undo_changes(&session).await.is_err());
+}
+
+#[tokio::test]
+async fn a_conversation_the_server_finds_too_long_is_cut_down_and_sent_again() {
+    let bench = Bench::new().await;
+    let big: String = (0..3000).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(bench.workspace.path().join("big.txt"), &big).unwrap();
+    bench.enqueue(&[
+        call("c1", "read_file", json!({ "path": "big.txt" })),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Read it." })), finish("stop")]);
+    let (session, events) = bench.turn("Read big.txt", ApprovalPolicy::Auto).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+
+    // The model's window is not known, so the whole conversation goes out;
+    // the server says it is too long, and it goes out again without what
+    // the old tool call returned.
+    let too_long = || {
+        Reply::json(
+            400,
+            json!({ "error": {
+                "message": "This model's maximum context length is 8192 tokens.",
+                "code": "context_length_exceeded"
+            } }),
+        )
+    };
+    let next = |text: &'static str| {
+        let (bench, session) = (&bench, session.clone());
+        async move {
+            bench.events.clear();
+            bench
+                .service
+                .send(bench.request(&session, text, ApprovalPolicy::Auto))
+                .await
+                .unwrap();
+            bench.events.turn(&session).await
+        }
+    };
+    bench.server.enqueue("/v1/chat/completions", too_long());
+    bench.enqueue(&[delta(json!({ "content": "Shorter now." })), finish("stop")]);
+    let events = next("And now?").await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert_eq!(text_of(&events), "Shorter now.");
+    let requests = bench.server.requests_to("/v1/chat/completions");
+    let (refused, accepted) = (
+        requests[requests.len() - 2].json().to_string(),
+        requests[requests.len() - 1].json().to_string(),
+    );
+    assert!(refused.contains("line 999") && refused.len() > 15_000);
+    assert!(!accepted.contains("line 999"), "the old result is left out");
+    assert!(accepted.len() < refused.len() / 2);
+    assert!(accepted.contains("Read big.txt") && accepted.contains("And now?"));
+
+    // A server that will not take the conversation however short it gets:
+    // the user is told, after a bounded number of attempts.
+    let before = bench.server.requests_to("/v1/chat/completions").len();
+    for _ in 0..8 {
+        bench.server.enqueue("/v1/chat/completions", too_long());
+    }
+    let events = next("Once more").await;
+    let (reason, error) = last(&events);
+    assert_eq!(reason, StopReason::Error);
+    assert!(
+        error
+            .as_deref()
+            .unwrap()
+            .contains("too long for this model"),
+        "{error:?}"
+    );
+    let attempts = bench.server.requests_to("/v1/chat/completions").len() - before;
+    assert!((1..=5).contains(&attempts), "{attempts} attempts");
+}
+
+#[tokio::test]
+async fn a_turn_that_failed_is_taken_up_where_it_stopped() {
+    let bench = Bench::new().await;
+    std::fs::write(bench.workspace.path().join("a.txt"), "alpha\n").unwrap();
+    // Nothing to take up in an empty conversation.
+    let empty = bench.service.create_session(None).unwrap().id;
+    assert!(
+        bench
+            .service
+            .retry(bench.request(&empty, "", ApprovalPolicy::Auto))
+            .await
+            .is_err()
+    );
+
+    // The model reads a file; the request after that is refused.
+    bench.enqueue(&[
+        call("c1", "read_file", json!({ "path": "a.txt" })),
+        finish("tool_calls"),
+    ]);
+    bench.server.enqueue(
+        "/v1/chat/completions",
+        Reply::json(401, json!({ "error": { "message": "Invalid API key." } })),
+    );
+    let (session, events) = bench.turn("What is in a.txt?", ApprovalPolicy::Auto).await;
+    let (reason, error) = last(&events);
+    assert_eq!(reason, StopReason::Error);
+    assert!(error.is_some());
+    let stored = bench.service.session(&session).unwrap();
+    assert_eq!(stored.messages.len(), 3, "the failed answer is recorded");
+    assert!(stored.messages[2].error.is_some());
+
+    // Trying again makes that request again: no new message from the user,
+    // and what the tool returned is still there.
+    bench.events.clear();
+    bench.enqueue(&[
+        delta(json!({ "content": "It says alpha." })),
+        finish("stop"),
+    ]);
+    bench
+        .service
+        .retry(bench.request(&session, "", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    // While it runs, it cannot be started again.
+    assert!(
+        bench
+            .service
+            .retry(bench.request(&session, "", ApprovalPolicy::Auto))
+            .await
+            .is_err()
+    );
+    let events = bench.events.turn(&session).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert_eq!(
+        shape(&events),
+        ["removed", "started", "text", "finished", "turn-finished"]
+    );
+    assert_eq!(text_of(&events), "It says alpha.");
+    let sent = bench
+        .server
+        .requests_to("/v1/chat/completions")
+        .last()
+        .unwrap()
+        .json();
+    let roles: Vec<&str> = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool"]);
+    assert!(
+        sent["messages"][3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("alpha")
+    );
+    let stored = bench.service.session(&session).unwrap();
+    assert_eq!(stored.messages.len(), 3);
+    assert!(
+        stored
+            .messages
+            .iter()
+            .all(|message| message.error.is_none())
+    );
+    // The removed answer was the one that failed.
+    let removed: Vec<&String> = events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::MessagesRemoved { message_ids } => Some(message_ids),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(removed.len(), 1);
+    assert!(
+        stored
+            .messages
+            .iter()
+            .all(|message| &message.id != removed[0])
+    );
+}
+
+fn pending_changes() -> quark_protocol::git::PendingChanges {
+    quark_protocol::git::PendingChanges {
+        staged: true,
+        files: vec!["M src/lib.rs".into()],
+        diff: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn one() -> u32 {\n-    1\n+    2\n }\n".into(),
+        truncated: false,
+        recent: vec!["fix: the first thing".into()],
+        branch: Some("main".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_commit_message_is_written_from_what_the_commit_would_record() {
+    let bench = Bench::new().await;
+    let ask = || quark_protocol::ai::AiCommitRequest {
+        provider_id: bench.provider.clone(),
+        model: "test-model".into(),
+    };
+
+    // Outside a repository, and with nothing changed, there is nothing to
+    // write about; the model is not asked.
+    let error = bench.service.commit_message(ask()).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    *bench.host.pending.lock() = Some(quark_protocol::git::PendingChanges::default());
+    let error = bench.service.commit_message(ask()).await.unwrap_err();
+    assert!(error.message.contains("nothing to commit"), "{error}");
+    assert!(bench.server.requests_to("/v1/chat/completions").is_empty());
+
+    // The model is shown the changes and answers, with some wrapping.
+    *bench.host.pending.lock() = Some(pending_changes());
+    bench.enqueue(&[
+        delta(json!({ "content": "```\nfix: return two from one\n\n" })),
+        delta(json!({ "content": "The function said 1.\n```" })),
+        finish("stop"),
+    ]);
+    let message = bench.service.commit_message(ask()).await.unwrap();
+    assert_eq!(message, "fix: return two from one\n\nThe function said 1.");
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    let body = sent[0].json();
+    let asked = body["messages"].to_string();
+    assert!(asked.contains("+    2"), "{asked}");
+    assert!(asked.contains("fix: the first thing"), "{asked}");
+    assert!(asked.contains("M src/lib.rs"), "{asked}");
+    assert!(body.get("tools").is_none(), "a message needs no tools");
+    // Nothing of it is a conversation.
+    assert!(bench.service.sessions(None).is_empty());
+
+    // The model is credited when the user wants that, by its name.
+    bench
+        .service
+        .set_co_author(Some("Co-Authored-By: {model} <model@example.com>".into()));
+    bench.enqueue(&[
+        delta(json!({ "content": "fix: return two\n\nCo-authored-by: Me <me@example.com>" })),
+        finish("stop"),
+    ]);
+    let message = bench.service.commit_message(ask()).await.unwrap();
+    assert_eq!(
+        message,
+        "fix: return two\n\nCo-Authored-By: test-model <model@example.com>"
+    );
+    bench.service.set_co_author(None);
+
+    // A provider that refuses says so in words the user can act on.
+    bench.server.enqueue(
+        "/v1/chat/completions",
+        Reply::json(401, json!({ "error": { "message": "Invalid API key." } })),
+    );
+    let error = bench.service.commit_message(ask()).await.unwrap_err();
+    assert!(error.message.contains("Mock"), "{error}");
+
+    // An answer with nothing in it is not a message.
+    bench.enqueue(&[delta(json!({ "content": "```\n```" })), finish("stop")]);
+    let error = bench.service.commit_message(ask()).await.unwrap_err();
+    assert!(error.message.contains("without a message"), "{error}");
+
+    // No provider, no message.
+    let error = bench
+        .service
+        .commit_message(quark_protocol::ai::AiCommitRequest {
+            provider_id: "nobody".into(),
+            model: "test-model".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("Choose a provider"), "{error}");
+}
+
+#[tokio::test]
+async fn writing_a_commit_message_can_be_stopped() {
+    let bench = Bench::new().await;
+    *bench.host.pending.lock() = Some(pending_changes());
+    bench.server.enqueue(
+        "/v1/chat/completions",
+        Reply::stream("text/event-stream").hang(),
+    );
+    let service = bench.service.clone();
+    let provider = bench.provider.clone();
+    let writing = tokio::spawn(async move {
+        service
+            .commit_message(quark_protocol::ai::AiCommitRequest {
+                provider_id: provider,
+                model: "test-model".into(),
+            })
+            .await
+    });
+    // Once the request is with the server, the user changes their mind.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while bench.server.requests_to("/v1/chat/completions").is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "never asked");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    bench.service.cancel_commit_message();
+    let error = tokio::time::timeout(Duration::from_secs(10), writing)
+        .await
+        .expect("stopping takes effect at once")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    // Stopping when nothing is being written is harmless.
+    bench.service.cancel_commit_message();
+}
+
+#[tokio::test]
+async fn the_agent_is_told_to_credit_the_model_in_its_commits() {
+    let bench = Bench::new().await;
+    bench
+        .service
+        .set_co_author(Some("Co-Authored-By: {model}".into()));
+    bench.enqueue(&[delta(json!({ "content": "Done." })), finish("stop")]);
+    bench.turn("Commit this.", ApprovalPolicy::Auto).await;
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    let system = sent[0].json()["messages"][0]["content"].to_string();
+    assert!(
+        system.contains("end its message with this line")
+            && system.contains("Co-Authored-By: test-model"),
+        "{system}"
+    );
+
+    // Switched off, nothing of the kind is said.
+    bench.service.set_co_author(None);
+    bench.enqueue(&[delta(json!({ "content": "Done." })), finish("stop")]);
+    bench.turn("Commit this.", ApprovalPolicy::Auto).await;
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    let system = sent[1].json()["messages"][0]["content"].to_string();
+    assert!(!system.contains("Co-Authored-By"), "{system}");
+}
+
+/// The text of the last message with `role` in a request to the model.
+fn last_of(request: &Value, role: &str) -> String {
+    request["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message["role"] == role)
+        })
+        .map(|message| message["content"].to_string())
+        .unwrap_or_default()
+}
+
+/// A turn that stops and waits: the model wants to write a file, and the
+/// user has to allow it.
+async fn held_turn(bench: &Bench, text: &str) -> String {
+    bench.enqueue(&[
+        call(
+            "hold",
+            "write_file",
+            json!({ "path": "held.txt", "content": "x\n" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    let session = bench.service.create_session(None).unwrap().id;
+    bench
+        .service
+        .send(bench.request(&session, text, ApprovalPolicy::Ask))
+        .await
+        .unwrap();
+    bench
+        .events
+        .wait_for_ai(&session, "the call to wait for approval", |events| {
+            events.iter().any(|event| {
+                matches!(event, AiEvent::ToolStatus { call_id, status: ToolStatus::AwaitingApproval } if call_id == "hold")
+            })
+        })
+        .await;
+    session
+}
+
+fn queue_of(events: &[AiEvent]) -> Vec<String> {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AiEvent::Queue { queued } => {
+                Some(queued.iter().map(|waiting| waiting.text.clone()).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_message_sent_while_the_assistant_works_waits_its_turn() {
+    let bench = Bench::new().await;
+    let session = held_turn(&bench, "Write the file").await;
+
+    // Two messages arrive while the turn is under way. Neither starts a
+    // second turn; both are told to the interface, in order.
+    for text in ["Then run the tests", "And tidy up"] {
+        bench
+            .service
+            .send(bench.request(&session, text, ApprovalPolicy::Auto))
+            .await
+            .unwrap();
+    }
+    let waiting = bench.service.session(&session).unwrap().queued;
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|queued| queued.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Then run the tests", "And tidy up"]
+    );
+    assert_eq!(queue_of(&bench.events.ai(&session)).len(), 2);
+    // The interface gets the session as JSON, with what waits in it.
+    let told = serde_json::to_value(bench.service.session(&session).unwrap()).unwrap();
+    assert_eq!(told["queued"].as_array().map(Vec::len), Some(2), "{told}");
+    // One of them is taken back.
+    bench.service.unqueue(&session, &waiting[1].id).unwrap();
+    assert!(bench.service.unqueue(&session, &waiting[1].id).is_err());
+    assert_eq!(queue_of(&bench.events.ai(&session)), ["Then run the tests"]);
+
+    // The turn ends well: the message that waited is sent at once, without
+    // the session coming to rest in between.
+    bench.enqueue(&[delta(json!({ "content": "Written." })), finish("stop")]);
+    bench.enqueue(&[delta(json!({ "content": "They pass." })), finish("stop")]);
+    bench
+        .service
+        .decide(&session, "hold", ToolDecision::AllowOnce)
+        .unwrap();
+    let events = bench.events.rest(&session).await;
+    let finished: Vec<bool> = events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::TurnFinished { next, .. } => Some(*next),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished, [true, false]);
+    assert!(queue_of(&events).is_empty());
+    let stored = bench.service.session(&session).unwrap();
+    let said: Vec<String> = stored
+        .messages
+        .iter()
+        .filter(|message| message.role == quark_protocol::ai::AiRole::User)
+        .filter_map(|message| match message.parts.first() {
+            Some(AiPart::Text { text }) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["Write the file", "Then run the tests"]);
+    assert!(stored.queued.is_empty() && !stored.interrupted);
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    assert_eq!(sent.len(), 3);
+    assert!(last_of(&sent[2].json(), "user").contains("Then run the tests"));
+    assert!(!last_of(&sent[2].json(), "user").contains("interrupted"));
+}
+
+#[tokio::test]
+async fn a_waiting_message_can_interrupt_the_assistant() {
+    let bench = Bench::new().await;
+    let session = held_turn(&bench, "Write the file").await;
+    bench
+        .service
+        .send(bench.request(&session, "Stop, use another name", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    bench
+        .service
+        .send(bench.request(&session, "Later", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    let waiting = bench.service.session(&session).unwrap().queued;
+    assert!(bench.service.steer(&session, "nonsense").await.is_err());
+
+    // Steering with the first: the turn is stopped, and the message follows
+    // at once, told to the model as an interruption.
+    bench.enqueue(&[delta(json!({ "content": "Renamed." })), finish("stop")]);
+    bench.enqueue(&[delta(json!({ "content": "Later it is." })), finish("stop")]);
+    bench.service.steer(&session, &waiting[0].id).await.unwrap();
+    let events = bench.events.rest(&session).await;
+    let ends: Vec<(StopReason, bool)> = events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::TurnFinished { reason, next, .. } => Some((*reason, *next)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            (StopReason::Cancelled, true),
+            // The message that was not steered with waited for a good end.
+            (StopReason::Complete, true),
+            (StopReason::Complete, false),
+        ]
+    );
+    assert!(!bench.workspace.path().join("held.txt").exists());
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    let steered = last_of(&sent[1].json(), "user");
+    assert!(steered.contains("Stop, use another name"), "{steered}");
+    assert!(
+        steered.contains("the user interrupted what you were doing"),
+        "{steered}"
+    );
+    assert!(!last_of(&sent[2].json(), "user").contains("interrupted"));
+
+    // A turn that fails leaves what waits waiting; the user sends it.
+    bench.events.clear();
+    let held = held_turn(&bench, "Again").await;
+    bench
+        .service
+        .send(bench.request(&held, "After that", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    bench.server.enqueue(
+        "/v1/chat/completions",
+        Reply::json(401, json!({ "error": { "message": "Invalid API key." } })),
+    );
+    bench
+        .service
+        .decide(&held, "hold", ToolDecision::Deny)
+        .unwrap();
+    let events = bench.events.rest(&held).await;
+    assert_eq!(last(&events).0, StopReason::Error);
+    let waiting = bench.service.session(&held).unwrap().queued;
+    assert_eq!(waiting.len(), 1);
+    bench.events.clear();
+    bench.enqueue(&[delta(json!({ "content": "Now." })), finish("stop")]);
+    bench.service.steer(&held, &waiting[0].id).await.unwrap();
+    let events = bench.events.rest(&held).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert!(bench.service.session(&held).unwrap().queued.is_empty());
+}
+
+#[tokio::test]
+async fn the_assistant_can_ask_the_user() {
+    let bench = Bench::new().await;
+    bench.enqueue(&[
+        call(
+            "q1",
+            "ask_user",
+            json!({ "questions": [
+                {
+                    "question": "Which database?",
+                    "header": "Database",
+                    "options": [
+                        { "label": "SQLite", "description": "One file, no server." },
+                        { "label": "Postgres" },
+                        { "label": "Other" },
+                    ],
+                },
+                {
+                    "question": "Which features?",
+                    "options": [{ "label": "Search" }, { "label": "Tags" }],
+                    "multi_select": true,
+                },
+            ] }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "SQLite it is." })), finish("stop")]);
+    let session = bench.service.create_session(None).unwrap().id;
+    // Even where nothing needs approval, a question waits for its answer.
+    bench
+        .service
+        .send(bench.request(&session, "Set up storage", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    bench
+        .events
+        .wait_for_ai(&session, "the question to wait for an answer", |events| {
+            events.iter().any(|event| {
+                matches!(event, AiEvent::ToolStatus { call_id, status: ToolStatus::AwaitingAnswer } if call_id == "q1")
+            })
+        })
+        .await;
+    // What is shown is what was asked, without an option for "other": the
+    // user can always write.
+    let stored = bench.service.session(&session).unwrap();
+    let asked = stored
+        .messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            AiPart::ToolCall {
+                name,
+                args,
+                summary,
+                ..
+            } if name == "ask_user" => Some((args.clone(), summary.clone())),
+            _ => None,
+        })
+        .unwrap();
+    let questions = quark_protocol::ai::AiQuestion::parse_all(&asked.0).unwrap();
+    assert_eq!(questions.len(), 2);
+    let labels: Vec<&str> = questions[0]
+        .options
+        .iter()
+        .map(|option| option.label.as_str())
+        .collect();
+    assert_eq!(labels, ["SQLite", "Postgres"]);
+    assert_eq!(asked.1, "Ask 2 questions");
+    // It is not a call to allow, and no policy answers it.
+    assert!(
+        bench
+            .service
+            .decide(&session, "q1", ToolDecision::AllowOnce)
+            .is_err()
+    );
+    bench.service.set_approval(&session, ApprovalPolicy::Auto);
+    assert!(bench.service.is_busy(&session));
+    assert!(
+        bench
+            .service
+            .answer(&session, "nonsense", Vec::new())
+            .is_err()
+    );
+
+    use quark_protocol::ai::AiAnswer;
+    bench
+        .service
+        .answer(
+            &session,
+            "q1",
+            vec![
+                AiAnswer {
+                    chosen: vec!["SQLite".into()],
+                    other: String::new(),
+                },
+                AiAnswer {
+                    chosen: vec!["Search".into()],
+                    other: "and an export".into(),
+                },
+            ],
+        )
+        .unwrap();
+    let events = bench.events.rest(&session).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    let told = last_of(&sent[1].json(), "tool");
+    assert!(
+        told.contains("Which database?") && told.contains("→ SQLite"),
+        "{told}"
+    );
+    assert!(told.contains("→ Search; and an export"), "{told}");
+
+    // Questions that are passed over say so; stopping ends the wait.
+    bench.events.clear();
+    bench.enqueue(&[
+        call("q2", "ask_user", json!({ "questions": [{ "question": "Sure?", "options": [{ "label": "Yes" }, { "label": "No" }] }] })),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Assuming yes." })), finish("stop")]);
+    bench
+        .service
+        .send(bench.request(&session, "Go on", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    bench
+        .events
+        .wait_for_ai(&session, "the second question", |events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    AiEvent::ToolStatus {
+                        status: ToolStatus::AwaitingAnswer,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+    bench
+        .service
+        .answer(&session, "q2", vec![AiAnswer::default()])
+        .unwrap();
+    bench.events.rest(&session).await;
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    assert!(last_of(&sent[3].json(), "tool").contains("did not answer"));
+}
+
+fn goal_of(events: &[AiEvent]) -> Vec<(quark_protocol::ai::GoalState, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::Goal { goal: Some(goal) } => Some((goal.state, goal.rounds)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_goal_keeps_the_assistant_at_work_until_it_says_it_is_met() {
+    use quark_protocol::ai::GoalState;
+    let bench = Bench::new().await;
+    let session = bench.service.create_session(None).unwrap().id;
+    // A goal has to say what, and needs an assistant that can act.
+    let error = bench
+        .service
+        .send(bench.request(&session, "/goal", ApprovalPolicy::Auto))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("/goal clear"), "{error}");
+    let mut asking = bench.request(&session, "/goal the tests pass", ApprovalPolicy::Auto);
+    asking.mode = AiMode::Ask;
+    assert!(bench.service.send(asking).await.is_err());
+    assert!(bench.service.session(&session).unwrap().goal.is_none());
+
+    // First the model stops short; it is sent back. Then it says the goal
+    // is met, and closes.
+    bench.enqueue(&[
+        delta(json!({ "content": "I looked around." })),
+        finish("stop"),
+    ]);
+    bench.enqueue(&[
+        call(
+            "g1",
+            "finish_goal",
+            json!({ "met": true, "evidence": "cargo test: 12 passed" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "All green." })), finish("stop")]);
+    bench
+        .service
+        .send(bench.request(&session, "/goal the tests pass", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    let events = bench.events.rest(&session).await;
+    assert_eq!(
+        goal_of(&events),
+        [
+            (GoalState::Active, 0),
+            (GoalState::Active, 1),
+            (GoalState::Met, 1),
+        ]
+    );
+    let ends: Vec<bool> = events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::TurnFinished { next, .. } => Some(*next),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, [true, false]);
+    let stored = bench.service.session(&session).unwrap();
+    let goal = stored.goal.clone().unwrap();
+    assert_eq!(
+        (goal.state, goal.note.as_str()),
+        (GoalState::Met, "cargo test: 12 passed")
+    );
+    // What sent it back is in the conversation, marked as Quark's own.
+    let automatic: Vec<&quark_protocol::ai::AiMessage> = stored
+        .messages
+        .iter()
+        .filter(|message| message.automatic)
+        .collect();
+    assert_eq!(automatic.len(), 1);
+    assert!(
+        matches!(&automatic[0].parts[0], AiPart::Text { text } if text.contains("The goal is not met yet: the tests pass"))
+    );
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    assert_eq!(sent.len(), 3);
+    let first = sent[0].json();
+    assert!(
+        first["messages"][0]["content"]
+            .to_string()
+            .contains("# Goal"),
+        "{first}"
+    );
+    assert!(first["tools"].to_string().contains("finish_goal"));
+    assert!(last_of(&sent[1].json(), "user").contains("The goal is not met yet"));
+    // Met: the next message is an ordinary one, without the goal's tool.
+    bench.enqueue(&[delta(json!({ "content": "Hello." })), finish("stop")]);
+    bench.events.clear();
+    bench
+        .service
+        .send(bench.request(&session, "Thanks", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    let events = bench.events.rest(&session).await;
+    assert!(goal_of(&events).is_empty());
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    assert!(!sent[3].json()["tools"].to_string().contains("finish_goal"));
+    assert!(
+        !sent[3].json()["messages"][0]["content"]
+            .to_string()
+            .contains("# Goal")
+    );
+}
+
+#[tokio::test]
+async fn a_goal_pauses_when_the_work_stops_and_ends_when_it_is_dropped() {
+    use quark_protocol::ai::GoalState;
+    let bench = Bench::new().await;
+    // The model is at work on the goal when the user stops it.
+    bench.enqueue(&[
+        call(
+            "hold",
+            "write_file",
+            json!({ "path": "a.txt", "content": "x\n" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    let session = bench.service.create_session(None).unwrap().id;
+    bench
+        .service
+        .send(bench.request(&session, "/goal a.txt exists", ApprovalPolicy::Ask))
+        .await
+        .unwrap();
+    bench
+        .events
+        .wait_for_ai(&session, "the call to wait", |events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    AiEvent::ToolStatus {
+                        status: ToolStatus::AwaitingApproval,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+    bench.service.cancel(&session);
+    let events = bench.events.rest(&session).await;
+    assert_eq!(last(&events).0, StopReason::Cancelled);
+    let goal = bench.service.session(&session).unwrap().goal.unwrap();
+    assert_eq!(goal.state, GoalState::Paused);
+    assert!(goal.note.contains("you stopped"), "{}", goal.note);
+
+    // A message takes the goal up again; the model gives up on it, which
+    // also ends the work.
+    bench.events.clear();
+    bench.enqueue(&[
+        call(
+            "g1",
+            "finish_goal",
+            json!({ "met": false, "evidence": "The folder is read-only." }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[
+        delta(json!({ "content": "I cannot write here." })),
+        finish("stop"),
+    ]);
+    bench
+        .service
+        .send(bench.request(&session, "Try once more", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    let events = bench.events.rest(&session).await;
+    assert_eq!(
+        goal_of(&events),
+        [(GoalState::Active, 0), (GoalState::Blocked, 0)]
+    );
+    assert_eq!(bench.server.requests_to("/v1/chat/completions").len(), 3);
+
+    // Dropping a goal is said and done, also while the assistant works,
+    // and what it works on then ends where it ends.
+    bench.events.clear();
+    let other = held_turn(&bench, "/goal held.txt exists").await;
+    bench
+        .service
+        .send(bench.request(&other, "/goal clear", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    assert!(bench.service.session(&other).unwrap().goal.is_none());
+    assert!(bench.service.session(&other).unwrap().queued.is_empty());
+    bench.enqueue(&[delta(json!({ "content": "Left it." })), finish("stop")]);
+    bench
+        .service
+        .decide(&other, "hold", ToolDecision::Deny)
+        .unwrap();
+    let events = bench.events.rest(&other).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AiEvent::Goal { goal: None }))
+    );
+}
+
+#[tokio::test]
+async fn work_cut_off_by_closing_is_taken_up_again() {
+    let bench = Bench::new().await;
+    let session = held_turn(&bench, "Write the file").await;
+    assert!(
+        !bench.service.session(&session).unwrap().interrupted,
+        "a turn that runs is not one that was cut off"
+    );
+
+    // Quark is closed with the turn under way, and started again.
+    let events = Arc::new(Events::default());
+    let reopened = Bench::service(&bench.state, &events, &bench.host, &bench.server, false);
+    let found = reopened.session(&session).unwrap();
+    assert!(found.interrupted);
+    // It is told to the interface too, which gets the session as JSON.
+    assert_eq!(serde_json::to_value(&found).unwrap()["interrupted"], true);
+    assert!(matches!(
+        found
+            .messages
+            .last()
+            .and_then(|message| message.parts.last()),
+        Some(AiPart::ToolCall {
+            status: ToolStatus::AwaitingApproval,
+            ..
+        })
+    ));
+
+    // Taking it up: the call that never finished is said to have been cut
+    // off — it only waited for consent, so it is known not to have run —
+    // and the model goes on from there.
+    bench.enqueue(&[delta(json!({ "content": "Picking up." })), finish("stop")]);
+    reopened
+        .resume(bench.request(&session, "", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    let after = events.rest(&session).await;
+    assert_eq!(last(&after), (StopReason::Complete, None));
+    assert!(after.iter().any(|event| matches!(
+        event,
+        AiEvent::ToolResult { call_id, status: ToolStatus::Failed, result }
+            if call_id == "hold" && result.output.contains("it did not run")
+    )));
+    let sent = bench.server.requests_to("/v1/chat/completions");
+    assert!(last_of(&sent[1].json(), "tool").contains("Quark was closed while this waited"));
+    let stored = reopened.session(&session).unwrap();
+    assert!(!stored.interrupted);
+    assert_eq!(
+        stored.messages.len(),
+        3,
+        "no message was added in the user's name"
+    );
+    // With nothing cut off there is nothing to take up.
+    assert!(
+        reopened
+            .resume(bench.request(&session, "", ApprovalPolicy::Auto))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_message_that_cannot_be_sent_stays_waiting() {
+    let bench = Bench::new().await;
+    let session = held_turn(&bench, "Write the file").await;
+    bench
+        .service
+        .send(bench.request(&session, "Then this", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    // The provider goes while the message waits. The turn under way has
+    // what it needs and ends well; the message is not sent into nothing,
+    // and it is not lost either.
+    bench
+        .service
+        .delete_provider(&bench.provider)
+        .await
+        .unwrap();
+    bench.enqueue(&[delta(json!({ "content": "Written." })), finish("stop")]);
+    bench
+        .service
+        .decide(&session, "hold", ToolDecision::AllowOnce)
+        .unwrap();
+    let events = bench.events.rest(&session).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert!(!bench.service.is_busy(&session));
+    let waiting = bench.service.session(&session).unwrap().queued;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].text, "Then this");
+    // Sending it by hand says what is wrong, and leaves it where it is.
+    let error = bench
+        .service
+        .steer(&session, &waiting[0].id)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("Choose a provider"), "{error}");
+    assert_eq!(bench.service.session(&session).unwrap().queued.len(), 1);
+}
+
+/// The tools a request offered the model, by name.
+fn tools_of(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_subagent_does_its_task_and_only_its_report_comes_back() {
+    let bench = Bench::new().await;
+    std::fs::write(
+        bench.workspace.path().join("notes.txt"),
+        "The answer is 42.\n",
+    )
+    .unwrap();
+    // The assistant hands the question over…
+    bench.enqueue(&[
+        call(
+            "call_sub",
+            "subagent",
+            json!({ "description": "Find the answer", "prompt": "Read notes.txt and report the answer it gives." }),
+        ),
+        finish("tool_calls"),
+        usage(100, 10),
+    ]);
+    // …the subagent reads, tries to write, and reports…
+    bench.enqueue(&[
+        call("sub_1", "read_file", json!({ "path": "notes.txt" })),
+        finish("tool_calls"),
+        usage(30, 5),
+    ]);
+    bench.enqueue(&[
+        call(
+            "sub_2",
+            "write_file",
+            json!({ "path": "copy.txt", "content": "42" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[
+        delta(json!({ "content": "notes.txt says the answer is 42." })),
+        finish("stop"),
+        usage(40, 8),
+    ]);
+    // …and the assistant answers from the report.
+    bench.enqueue(&[delta(json!({ "content": "It is 42." })), finish("stop")]);
+    let (session, events) = bench.turn("What is the answer?", ApprovalPolicy::Ask).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert_eq!(text_of(&events), "It is 42.");
+
+    let requests = bench
+        .server
+        .wait_for_requests("/v1/chat/completions", 5)
+        .await;
+    // The assistant is offered the tool; the subagent is offered neither
+    // that one nor the others that are the assistant's own.
+    let offered = tools_of(&requests[0].json());
+    assert!(
+        offered.contains(&"subagent".to_owned()) && offered.contains(&"update_tasks".to_owned())
+    );
+    let sub = requests[1].json();
+    let sub_tools = tools_of(&sub);
+    for own in ["subagent", "ask_user", "update_tasks", "finish_goal"] {
+        assert!(
+            !sub_tools.contains(&own.to_owned()),
+            "{own} is not a subagent's"
+        );
+    }
+    assert!(
+        sub_tools.contains(&"read_file".to_owned()) && sub_tools.contains(&"write_file".to_owned())
+    );
+    // It starts from its task alone, told what it is.
+    let messages = sub["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("You are a subagent")
+    );
+    assert_eq!(
+        messages[1]["content"],
+        "Read notes.txt and report the answer it gives."
+    );
+    // What it read stays with it; a change it may not make unasked is refused.
+    assert!(last_of(&requests[2].json(), "tool").contains("The answer is 42."));
+    assert!(last_of(&requests[3].json(), "tool").contains("needs the user's consent"));
+    assert!(!bench.workspace.path().join("copy.txt").exists());
+    // Only the report goes back into the conversation.
+    let back = requests[4].json();
+    assert_eq!(
+        last_of(&back, "tool"),
+        "\"notes.txt says the answer is 42.\""
+    );
+    assert!(
+        !back.to_string().contains("The answer is 42.\\n"),
+        "what it read is not the assistant's"
+    );
+
+    // The card follows the subagent at work and ends with what it did and found.
+    let card: Vec<(ToolStatus, String)> = events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::ToolResult {
+                call_id,
+                status,
+                result,
+            } if call_id == "call_sub" => Some((*status, result.output.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(card[0], (ToolStatus::Running, "Read notes.txt".to_owned()));
+    assert_eq!(
+        card[1],
+        (
+            ToolStatus::Running,
+            "Read notes.txt\nWrite copy.txt".to_owned()
+        )
+    );
+    assert_eq!(
+        card.last().unwrap(),
+        &(
+            ToolStatus::Done,
+            "Read notes.txt\nWrite copy.txt\n\nnotes.txt says the answer is 42.".to_owned()
+        )
+    );
+    let summary = events.iter().find_map(|event| match event {
+        AiEvent::ToolCall {
+            call_id, summary, ..
+        } if call_id == "call_sub" => Some(summary.clone()),
+        _ => None,
+    });
+    assert_eq!(summary.as_deref(), Some("Subagent: Find the answer"));
+    // What the subagent used counts towards the conversation.
+    let stored = bench.service.session(&session).unwrap();
+    assert_eq!(stored.usage.input, 100 + 30 + 40);
+}
+
+#[tokio::test]
+async fn a_subagent_may_do_unasked_what_the_assistant_may() {
+    let bench = Bench::new().await;
+    bench.enqueue(&[
+        call(
+            "call_sub",
+            "subagent",
+            json!({ "description": "Write it", "prompt": "Write hello into hello.txt." }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[
+        call(
+            "sub_1",
+            "write_file",
+            json!({ "path": "hello.txt", "content": "hello\n" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Written." })), finish("stop")]);
+    bench.enqueue(&[delta(json!({ "content": "Done." })), finish("stop")]);
+    let (session, events) = bench.turn("Have it written.", ApprovalPolicy::Auto).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert_eq!(
+        std::fs::read_to_string(bench.workspace.path().join("hello.txt")).unwrap(),
+        "hello\n"
+    );
+    // What it changed can be undone like anything else of the turn.
+    let stored = bench.service.session(&session).unwrap();
+    assert_eq!(stored.checkpoints.len(), 1);
+    bench.service.undo_changes(&session).await.unwrap();
+    assert!(!bench.workspace.path().join("hello.txt").exists());
+
+    // A subagent without a task is none, and one that says nothing has failed.
+    bench.events.clear();
+    bench.enqueue(&[
+        call(
+            "call_empty",
+            "subagent",
+            json!({ "description": "Nothing" }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Could not." })), finish("stop")]);
+    bench
+        .service
+        .send(bench.request(&session, "Again.", ApprovalPolicy::Auto))
+        .await
+        .unwrap();
+    let events = bench.events.rest(&session).await;
+    let failed = events.iter().find_map(|event| match event {
+        AiEvent::ToolResult {
+            call_id,
+            status,
+            result,
+        } if call_id == "call_empty" => Some((*status, result.output.clone())),
+        _ => None,
+    });
+    let (status, said) = failed.unwrap();
+    assert_eq!(status, ToolStatus::Failed);
+    assert!(said.starts_with("Give the subagent its task"), "{said}");
+}
+
+#[tokio::test]
+async fn subtasks_are_kept_as_a_checklist() {
+    let bench = Bench::new().await;
+    bench.enqueue(&[
+        call(
+            "call_tasks",
+            "update_tasks",
+            json!({ "tasks": [
+                { "title": "Read the parser", "status": "done" },
+                { "title": "Fix the token", "status": "in_progress" },
+                { "title": "Run the tests", "status": "pending" }
+            ] }),
+        ),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "On it." })), finish("stop")]);
+    let (_, events) = bench.turn("Fix the parser.", ApprovalPolicy::Ask).await;
+    let (summary, status) = events
+        .iter()
+        .find_map(|event| match event {
+            AiEvent::ToolCall {
+                call_id,
+                summary,
+                status,
+                ..
+            } if call_id == "call_tasks" => Some((summary.clone(), *status)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(summary, "Tasks: 1 of 3 done");
+    assert_eq!(status, ToolStatus::Pending);
+    // Keeping a list needs nobody's consent, whatever the policy.
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AiEvent::ToolStatus {
+            status: ToolStatus::AwaitingApproval,
+            ..
+        }
+    )));
+    let list = events
+        .iter()
+        .find_map(|event| match event {
+            AiEvent::ToolResult {
+                call_id, result, ..
+            } if call_id == "call_tasks" => Some(result.output.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        list,
+        "[x] Read the parser\n[~] Fix the token\n[ ] Run the tests"
+    );
+    let requests = bench
+        .server
+        .wait_for_requests("/v1/chat/completions", 2)
+        .await;
+    assert_eq!(
+        last_of(&requests[1].json(), "tool"),
+        "\"Recorded: 1 of 3 done.\""
+    );
+}
+
+#[tokio::test]
+async fn the_instructions_closest_to_a_file_are_handed_over_with_it() {
+    let bench = Bench::new().await;
+    let root = bench.workspace.path();
+    std::fs::write(root.join("AGENTS.md"), "Write British English.\n").unwrap();
+    std::fs::create_dir_all(root.join("web/src")).unwrap();
+    std::fs::write(root.join("web/AGENTS.md"), "Indent with tabs.\n").unwrap();
+    std::fs::write(root.join("web/src/app.ts"), "export {};\n").unwrap();
+    std::fs::write(root.join("notes.txt"), "notes\n").unwrap();
+    bench.enqueue(&[
+        call("call_1", "read_file", json!({ "path": "web/src/app.ts" })),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[
+        call("call_2", "read_file", json!({ "path": "web/src/app.ts" })),
+        finish("tool_calls"),
+    ]);
+    bench.enqueue(&[delta(json!({ "content": "Read." })), finish("stop")]);
+    let (session, events) = bench.turn("Look at the app.", ApprovalPolicy::Ask).await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    let requests = bench
+        .server
+        .wait_for_requests("/v1/chat/completions", 3)
+        .await;
+    // The root's file is part of every request, and the others are named.
+    let system = requests[0].json()["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        system.contains("# Project instructions (AGENTS.md)\n\nWrite British English."),
+        "{system}"
+    );
+    assert!(system.contains("- web/AGENTS.md\n"), "{system}");
+    assert!(
+        !system.contains("Indent with tabs."),
+        "not before it goes there"
+    );
+    // Going below `web/` brings that directory's own instructions, once.
+    let first = last_of(&requests[1].json(), "tool");
+    assert!(first.contains("export {};"), "{first}");
+    assert!(
+        first.contains("files under `web/` have instructions of their own"),
+        "{first}"
+    );
+    assert!(first.ends_with("Indent with tabs.\""), "{first}");
+    let second = last_of(&requests[2].json(), "tool");
+    assert!(!second.contains("Indent with tabs."), "{second}");
+    // The user sees what was read, not the note.
+    let shown = events
+        .iter()
+        .find_map(|event| match event {
+            AiEvent::ToolResult {
+                call_id, result, ..
+            } if call_id == "call_1" => Some(result.output.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!shown.contains("Indent with tabs."));
+
+    // With the user's own file below `web/`, its instructions are told up front.
+    bench.enqueue(&[delta(json!({ "content": "Yes." })), finish("stop")]);
+    bench.events.clear();
+    let mut request = bench.request(&session, "And now?", ApprovalPolicy::Ask);
+    request.active_file = Some(root.join("web/src/app.ts").to_string_lossy().into_owned());
+    bench.service.send(request).await.unwrap();
+    bench.events.rest(&session).await;
+    let requests = bench
+        .server
+        .wait_for_requests("/v1/chat/completions", 4)
+        .await;
+    let system = requests[3].json()["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(system.contains("## Instructions for `web/`"), "{system}");
+    assert!(system.contains("Indent with tabs."), "{system}");
 }

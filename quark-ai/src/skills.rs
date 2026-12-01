@@ -659,7 +659,7 @@ pub(crate) mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
         let dir = write_skill(
-            &space.path().join(".quark/skills"),
+            &space.path().join(".quark").join("skills"),
             "deploy",
             "---\nname: deploy\ndescription: Ship it.\n---\n\nRun `scripts/ship.sh`, then read reference.md.\n",
         );

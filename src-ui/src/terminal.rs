@@ -20,6 +20,8 @@ use quark_ui_kit::{
 };
 use unicode_width::UnicodeWidthStr;
 
+use crate::term_grid::{self, Grain, Place, Selection, Wheel};
+
 /// What a terminal is for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TermKind {
@@ -43,6 +45,35 @@ pub struct TermMeta {
 struct Screen {
     parser: vt100::Parser,
     rev: RwSignal<u64>,
+    /// What the user has selected: places in the buffer, so that it stays
+    /// put while the view scrolls and may reach beyond the view.
+    selection: Option<Selection>,
+}
+
+impl Screen {
+    /// The selected text, as it would be typed.
+    fn selected_text(&mut self) -> Option<String> {
+        let (start, end) = self.selection.as_ref()?.range()?;
+        Some(term_grid::text_between(
+            self.parser.screen_mut(),
+            start,
+            end,
+        ))
+        .filter(|text| !text.is_empty())
+    }
+
+    /// Scroll the view by `lines`, towards what is older when positive.
+    /// Returns whether it moved.
+    fn scroll(&mut self, lines: isize) -> bool {
+        let before = self.parser.screen().scrollback();
+        let wanted = (before as isize).saturating_add(lines).max(0) as usize;
+        self.parser.screen_mut().set_scrollback(wanted);
+        let moved = self.parser.screen().scrollback() != before;
+        if moved {
+            self.rev.update(|rev| *rev += 1);
+        }
+        moved
+    }
 }
 
 /// Every terminal of the window.
@@ -99,8 +130,14 @@ impl Terms {
                 return;
             };
             terms.with_screen(data.id, |screen| {
-                // New output brings the view back to the bottom.
-                screen.parser.screen_mut().set_scrollback(0);
+                // A view that was scrolled up stays on what it shows: the
+                // emulator moves it along with the lines that scroll away.
+                // Only a buffer that is full loses its oldest lines, and
+                // with them the places a selection is made of.
+                let state = screen.parser.screen();
+                if state.scrollback_len() >= state.scrollback_capacity() {
+                    screen.selection = None;
+                }
                 screen.parser.process(&bytes);
                 screen.rev.update(|rev| *rev += 1);
             });
@@ -250,6 +287,7 @@ impl Terms {
                 Screen {
                     parser: vt100::Parser::new(rows, cols, scrollback.clamp(100, 100_000)),
                     rev: owner.with(|| RwSignal::new(0)),
+                    selection: None,
                 }
             });
             if let Some(f) = f.take() {
@@ -355,11 +393,14 @@ struct Style {
     italic: bool,
     underline: bool,
     inverse: bool,
+    /// The cell is part of what the user selected.
+    selected: bool,
 }
 
 impl Style {
     fn of(cell: &vt100::Cell) -> Self {
         Self {
+            selected: false,
             fg: cell.fgcolor(),
             bg: cell.bgcolor(),
             bold: cell.bold(),
@@ -374,6 +415,7 @@ impl Style {
         self.fg == vt100::Color::Default
             && self.bg == vt100::Color::Default
             && !(self.bold || self.dim || self.italic || self.underline || self.inverse)
+            && !self.selected
     }
 
     /// Open a span for this style.
@@ -381,7 +423,11 @@ impl Style {
         let (mut fg, mut bg) = (self.fg, self.bg);
         let mut classes = String::new();
         let mut styles = String::new();
-        if self.inverse {
+        if self.selected {
+            // The selection's colour stands in for the cell's own background.
+            classes.push_str("sel ");
+        }
+        if self.inverse && !self.selected {
             if fg == vt100::Color::Default && bg == vt100::Color::Default {
                 classes.push_str("t-inv ");
             } else {
@@ -393,6 +439,9 @@ impl Style {
                     styles.push_str("color:var(--color-pane);");
                 }
             }
+        }
+        if self.selected {
+            bg = vt100::Color::Default;
         }
         for (color, class, property) in [(fg, "fg", "color"), (bg, "bg", "background")] {
             match color {
@@ -427,14 +476,18 @@ impl Style {
 }
 
 /// The visible screen as HTML: one block per row, runs of equal style as
-/// spans.
-fn screen_html(screen: &vt100::Screen) -> String {
+/// spans. What lies between the two places of `selected` is marked.
+fn screen_html(screen: &vt100::Screen, selected: Option<(Place, Place)>) -> String {
     let (rows, cols) = screen.size();
     let (rows, cols) = (rows.get(), cols.get());
+    let top = term_grid::top_line(screen);
     let mut out = String::with_capacity(usize::from(rows) * usize::from(cols) * 2);
     for row in 0..rows {
         out.push_str("<div class=\"term-row\">");
-        // Cells after the last one with content or colour are not drawn.
+        let marked = selected
+            .and_then(|range| term_grid::selected_columns(range, top + usize::from(row), cols));
+        // Cells after the last one with content or colour are not drawn,
+        // unless they are selected: a selection shows where it reaches.
         let last = (0..cols)
             .rev()
             .find(|col| {
@@ -442,7 +495,8 @@ fn screen_html(screen: &vt100::Screen) -> String {
                     .cell(row, *col)
                     .is_some_and(|cell| cell.has_contents() || !Style::of(cell).is_plain())
             })
-            .map_or(0, |col| col + 1);
+            .map_or(0, |col| col + 1)
+            .max(marked.map_or(0, |(_, to)| to));
         let mut current: Option<Style> = None;
         for col in 0..last {
             let Some(cell) = screen.cell(row, col) else {
@@ -451,7 +505,8 @@ fn screen_html(screen: &vt100::Screen) -> String {
             if cell.is_wide_continuation() {
                 continue;
             }
-            let style = Style::of(cell);
+            let mut style = Style::of(cell);
+            style.selected = marked.is_some_and(|(from, to)| (from..to).contains(&col));
             if current != Some(style) {
                 if current.is_some_and(|style| !style.is_plain()) {
                     out.push_str("</span>");
@@ -769,10 +824,12 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
         if text.is_empty() {
             return;
         }
-        // Typing while scrolled into history jumps back to the live prompt.
+        // Typing while scrolled into history jumps back to the live prompt,
+        // and lets go of what was selected.
         terms.with_screen(id, |screen| {
-            if screen.parser.screen().scrollback() > 0 {
+            if screen.parser.screen().scrollback() > 0 || screen.selection.is_some() {
                 screen.parser.screen_mut().set_scrollback(0);
+                screen.selection = None;
                 screen.rev.update(|rev| *rev += 1);
             }
         });
@@ -782,20 +839,140 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
             }
         });
     };
-    // The file reference under the pointer, if what is written there is one.
-    let reference_at = move |event: &web_sys::MouseEvent| -> Option<FileRef> {
+    // What goes to the program without being typed: the wheel, turned into
+    // keys or reports. The view and the selection stay as they are.
+    let write = move |text: String| {
+        spawn(async move {
+            if let Err(error) = api::term_write(id, &text).await {
+                log::debug!("term_write: {error}");
+            }
+        });
+    };
+    // Where in the grid a point of the window is: the row and the column,
+    // as fractions, and possibly outside the grid.
+    let pointed = move |x: f64, y: f64| -> Option<(f64, f64)> {
         let element = container.get_untracked()?;
         let rect = element.get_bounding_client_rect();
         let (cell_width, line) = cell.get_untracked();
-        let x = f64::from(event.client_x()) - rect.left() - 8.0;
-        let y = f64::from(event.client_y()) - rect.top();
-        if x < 0.0 || y < 0.0 || cell_width <= 0.0 || line <= 0.0 {
+        if cell_width <= 0.0 || line <= 0.0 {
             return None;
         }
-        let (row, col) = (
-            (y / line).floor() as usize,
-            (x / cell_width).floor() as usize,
-        );
+        Some((
+            (y - rect.top()) / line,
+            (x - rect.left() - 8.0) / cell_width,
+        ))
+    };
+    // The place of the buffer at a point of the window, kept to the view.
+    // A selection lies between characters, so halfway through a cell counts
+    // for the next one (`between`); a word or a line is the one pointed at.
+    let place_at = move |x: f64, y: f64, between: bool| -> Option<Place> {
+        let (row, col) = pointed(x, y)?;
+        Some(terms.with_screen(id, |screen| {
+            let state = screen.parser.screen();
+            let (rows, cols) = state.size();
+            let row = row.floor().clamp(0.0, f64::from(rows.get() - 1)) as usize;
+            let col = if between { col.round() } else { col.floor() };
+            Place {
+                line: term_grid::top_line(state) + row,
+                col: col.clamp(0.0, f64::from(cols.get())) as u16,
+            }
+        }))
+    };
+    // The selection in progress: whether the pointer is down, where it is,
+    // and the clicks that came in quick succession at one place.
+    let dragging = StoredValue::new(false);
+    let pointer_at = StoredValue::new((0.0_f64, 0.0_f64));
+    let clicks = StoredValue::new((0.0_f64, Place { line: 0, col: 0 }, 0u32));
+    // Counts the drags: what follows one stops when it ends.
+    let drag_serial = StoredValue::new(0u64);
+    let wheel = StoredValue::new(Wheel::default());
+    // The pointer moved to a point of the window with its button down.
+    let drag_to = move |x: f64, y: f64| {
+        let grain = terms.with_screen(id, |screen| {
+            screen.selection.map(|selection| selection.grain())
+        });
+        let Some(grain) = grain else { return };
+        let Some(place) = place_at(x, y, grain == Grain::Cells) else {
+            return;
+        };
+        terms.with_screen(id, |screen| {
+            let state = screen.parser.screen();
+            if let Some(selection) = screen.selection.as_mut() {
+                let before = selection.range();
+                selection.reach(state, place);
+                if selection.range() != before {
+                    screen.rev.update(|rev| *rev += 1);
+                }
+            }
+        });
+    };
+    // While the pointer is held beyond the top or the bottom of the view,
+    // the view follows it, and the selection with it.
+    let follow = move || {
+        if !dragging.get_value() {
+            return;
+        }
+        let (x, y) = pointer_at.get_value();
+        let Some(rect) = container
+            .get_untracked()
+            .map(|element| element.get_bounding_client_rect())
+        else {
+            return;
+        };
+        let line = cell.get_untracked().1.max(1.0);
+        // Faster the further out the pointer is.
+        let lines = if y < rect.top() {
+            ((rect.top() - y) / line).ceil().min(6.0) as isize
+        } else if y > rect.bottom() {
+            -(((y - rect.bottom()) / line).ceil().min(6.0) as isize)
+        } else {
+            return;
+        };
+        if terms.with_screen(id, |screen| screen.scroll(lines)) {
+            drag_to(x, y);
+        }
+    };
+    let end_drag = move || {
+        if !dragging.get_value() {
+            return;
+        }
+        dragging.set_value(false);
+        // A click that selected nothing leaves nothing selected.
+        terms.with_screen(id, |screen| {
+            if screen
+                .selection
+                .is_some_and(|selection| selection.range().is_none())
+            {
+                screen.selection = None;
+                screen.rev.update(|rev| *rev += 1);
+            }
+        });
+    };
+    // Looks every moment whether the view has to follow, for as long as
+    // the drag that started it lasts. The timer is nobody's: a view that
+    // goes away mid-drag ends it by no longer answering.
+    fn keep_following(
+        serial: u64,
+        current: StoredValue<u64>,
+        dragging: StoredValue<bool>,
+        follow: impl Fn() + Copy + 'static,
+    ) {
+        quark_ui_kit::util::later(60, move || {
+            let still =
+                current.try_get_value() == Some(serial) && dragging.try_get_value() == Some(true);
+            if still {
+                follow();
+                keep_following(serial, current, dragging, follow);
+            }
+        });
+    }
+    // The file reference under the pointer, if what is written there is one.
+    let reference_at = move |event: &web_sys::MouseEvent| -> Option<FileRef> {
+        let (row, col) = pointed(f64::from(event.client_x()), f64::from(event.client_y()))?;
+        if row < 0.0 || col < 0.0 {
+            return None;
+        }
+        let (row, col) = (row.floor() as usize, col.floor() as usize);
         let text = terms.with_screen(id, |screen| {
             let state = screen.parser.screen();
             let (_, cols) = state.size();
@@ -843,23 +1020,136 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
             text
         });
     };
-    let copy_selection = move || {
-        let selected = window()
-            .get_selection()
-            .ok()
-            .flatten()
-            .map(|selection| String::from(selection.to_string()))
-            .unwrap_or_default();
-        if !selected.is_empty() {
-            spawn(async move {
-                _ = api::clipboard_write(&selected).await;
-            });
+    // Put what is selected on the clipboard. Returns whether there was
+    // anything to put there.
+    let copy_selection = move || -> bool {
+        let Some(selected) = terms.with_screen(id, Screen::selected_text) else {
+            return false;
+        };
+        spawn(async move {
+            if let Err(error) = api::clipboard_write(&selected).await {
+                app.error("Could not copy", &error);
+            }
+        });
+        true
+    };
+    let has_selection = move || {
+        terms.with_screen(id, |screen| {
+            screen
+                .selection
+                .is_some_and(|selection| selection.range().is_some())
+        })
+    };
+    let clear_selection = move || {
+        terms.with_screen(id, |screen| {
+            if screen.selection.take().is_some() {
+                screen.rev.update(|rev| *rev += 1);
+            }
+        });
+    };
+    let select_all = move || {
+        terms.with_screen(id, |screen| {
+            screen.selection = Some(Selection::all(screen.parser.screen()));
+            screen.rev.update(|rev| *rev += 1);
+        });
+    };
+    // The keys that are the terminal's own whether or not a program reads
+    // the keyboard: copying, selecting everything, paging through what
+    // scrolled away. Returns whether the key was one of them.
+    let own_key = move |event: &web_sys::KeyboardEvent| -> bool {
+        let key = event.key().to_ascii_lowercase();
+        let (ctrl, shift, meta) = (event.ctrl_key(), event.shift_key(), event.meta_key());
+        let command = if quark_ui_kit::util::is_mac() {
+            meta
+        } else {
+            ctrl && shift
+        };
+        if shift && !ctrl && !event.alt_key() && !meta {
+            let pages = match key.as_str() {
+                "pageup" => 1isize,
+                "pagedown" => -1,
+                _ => 0,
+            };
+            if pages != 0 {
+                terms.with_screen(id, |screen| {
+                    let (rows, _) = screen.parser.screen().size();
+                    let step = (rows.get() as isize).saturating_sub(2).max(1);
+                    screen.scroll(pages * step);
+                });
+                return true;
+            }
+        }
+        match key.as_str() {
+            "c" if command => {
+                copy_selection();
+                true
+            }
+            // Ctrl+C copies while something is selected, and lets go of
+            // it; otherwise it is the program's to have.
+            "c" if ctrl && !shift && !event.alt_key() && has_selection() => {
+                copy_selection();
+                clear_selection();
+                true
+            }
+            "a" if command => {
+                select_all();
+                true
+            }
+            _ => false,
         }
     };
 
     let rows_html = move || {
         rev.get();
-        terms.with_screen(id, |screen| screen_html(screen.parser.screen()))
+        terms.with_screen(id, |screen| {
+            let selected = screen.selection.and_then(|selection| selection.range());
+            screen_html(screen.parser.screen(), selected)
+        })
+    };
+    // How far the view is through the buffer, for the scrollbar: where its
+    // thumb begins and how long it is, as fractions. `None` while nothing
+    // has scrolled away.
+    let bar = Memo::new(move |_| {
+        rev.get();
+        terms.with_screen(id, |screen| {
+            let state = screen.parser.screen();
+            let len = state.scrollback_len();
+            if len == 0 || state.alternate_screen() {
+                return None;
+            }
+            let total = term_grid::total_lines(state) as f64;
+            let rows = total - len as f64;
+            Some((term_grid::top_line(state) as f64 / total, rows / total))
+        })
+    });
+    let bar_drag = StoredValue::new(false);
+    // Put the middle of the view where the pointer is on the scrollbar.
+    let bar_to = move |event: &web_sys::PointerEvent| {
+        let Some(track) = event
+            .current_target()
+            .and_then(|target| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target).ok())
+        else {
+            return;
+        };
+        let rect = track.get_bounding_client_rect();
+        if rect.height() <= 0.0 {
+            return;
+        }
+        let at = ((f64::from(event.client_y()) - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        terms.with_screen(id, |screen| {
+            let state = screen.parser.screen();
+            let len = state.scrollback_len();
+            let total = term_grid::total_lines(state);
+            let rows = total - len;
+            let top = ((at * total as f64) - rows as f64 / 2.0)
+                .round()
+                .clamp(0.0, len as f64) as usize;
+            let before = state.scrollback();
+            screen.parser.screen_mut().set_scrollback(len - top);
+            if screen.parser.screen().scrollback() != before {
+                screen.rev.update(|rev| *rev += 1);
+            }
+        });
     };
     let cursor_style = move || {
         rev.get();
@@ -890,9 +1180,12 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
     view! {
         <div
             node_ref=container
-            class="term code selectable min-h-0 min-w-0 flex-1"
+            class="term code min-h-0 min-w-0 flex-1 outline-none"
             data-keys="terminal"
             data-focused=move || focused.get().then_some("")
+            // A terminal nobody types into still takes the keyboard, for
+            // copying what it shows.
+            tabindex=(!interactive).then_some("0")
             style=move || {
                 let (size, line) = font.get();
                 format!("font-size:{size}px;line-height:{line}px")
@@ -902,30 +1195,129 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                 // in the output opens that file.
                 let jump = if quark_ui_kit::util::is_mac() { event.meta_key() } else { event.ctrl_key() };
                 if jump && let Some(reference) = reference_at(&event) {
-                    return open_reference(reference);
+                    open_reference(reference);
                 }
-                // Clicking focuses the terminal unless text is being selected.
-                let selecting = window().get_selection().ok().flatten().is_some_and(|selection| !selection.is_collapsed());
-                if interactive && !selecting
-                    && let Some(element) = input.get_untracked() {
-                        _ = element.focus();
-                    }
             }
-            on:pointerup=move |_| {
+            on:pointerdown=move |event| {
+                if event.button() != 0 {
+                    return;
+                }
+                // The selection is the terminal's own: the page's would be
+                // gone with the next line of output.
+                event.prevent_default();
+                let focus_target: Option<web_sys::HtmlElement> = if interactive {
+                    input.get_untracked().map(Into::into)
+                } else {
+                    container.get_untracked().map(Into::into)
+                };
+                if let Some(element) = focus_target {
+                    _ = element.focus();
+                }
+                let jump = if quark_ui_kit::util::is_mac() { event.meta_key() } else { event.ctrl_key() };
+                if jump {
+                    // The click that follows opens what is under it.
+                    return;
+                }
+                let (x, y) = (f64::from(event.client_x()), f64::from(event.client_y()));
+                let Some(cell_place) = place_at(x, y, false) else { return };
+                // Clicks in quick succession on one cell: a word, then a line.
+                let now = js_sys::Date::now();
+                let (before, at, count) = clicks.get_value();
+                let count = if now - before < 450.0 && at == cell_place { count % 3 + 1 } else { 1 };
+                clicks.set_value((now, cell_place, count));
+                let grain = match count {
+                    2 => Grain::Words,
+                    3 => Grain::Lines,
+                    _ => Grain::Cells,
+                };
+                let place = if grain == Grain::Cells { place_at(x, y, true).unwrap_or(cell_place) } else { cell_place };
+                let extend = event.shift_key();
+                terms.with_screen(id, |screen| {
+                    let state = screen.parser.screen();
+                    match screen.selection.as_mut() {
+                        // With Shift, a click goes on from where the selection began.
+                        Some(selection) if extend => selection.reach(state, place),
+                        _ => screen.selection = Some(Selection::begin(state, place, grain)),
+                    }
+                    screen.rev.update(|rev| *rev += 1);
+                });
+                dragging.set_value(true);
+                pointer_at.set_value((x, y));
+                if let Some(element) = container.get_untracked() {
+                    _ = element.set_pointer_capture(event.pointer_id());
+                }
+                let serial = drag_serial.get_value() + 1;
+                drag_serial.set_value(serial);
+                keep_following(serial, drag_serial, dragging, follow);
+            }
+            on:pointermove=move |event| {
+                if dragging.get_value() {
+                    let (x, y) = (f64::from(event.client_x()), f64::from(event.client_y()));
+                    pointer_at.set_value((x, y));
+                    drag_to(x, y);
+                }
+            }
+            on:pointerup=move |event| {
+                if !dragging.get_value() {
+                    return;
+                }
+                if let Some(element) = container.get_untracked() {
+                    _ = element.release_pointer_capture(event.pointer_id());
+                }
+                end_drag();
                 if app.settings.with_untracked(|settings| settings.terminal.copy_on_select) {
                     copy_selection();
                 }
             }
+            on:pointercancel=move |_| end_drag()
+            on:keydown=move |event| {
+                // An interactive terminal's keys go through its input.
+                if !interactive && own_key(&event) {
+                    event.prevent_default();
+                    event.stop_propagation();
+                }
+            }
             on:wheel=move |event| {
-                let lines = (event.delta_y() / 40.0).round() as isize;
+                let (rows, alternate, mode, encoding, application_cursor) = terms.with_screen(id, |screen| {
+                    let state = screen.parser.screen();
+                    (
+                        usize::from(state.size().0.get()),
+                        state.alternate_screen(),
+                        state.mouse_protocol_mode(),
+                        state.mouse_protocol_encoding(),
+                        state.application_cursor(),
+                    )
+                });
+                let mut turned = wheel.get_value();
+                let lines = turned.lines(event.delta_y(), event.delta_mode(), rows);
+                wheel.set_value(turned);
                 if lines == 0 {
                     return;
                 }
-                terms.with_screen(id, |screen| {
-                    let current = screen.parser.screen().scrollback() as isize;
-                    screen.parser.screen_mut().set_scrollback((current - lines).max(0) as usize);
-                    screen.rev.update(|rev| *rev += 1);
-                });
+                event.prevent_default();
+                let steps = lines.unsigned_abs().min(12);
+                if interactive {
+                    // A program that asked for the mouse is told; one that
+                    // fills the screen (an editor, a pager) has nothing
+                    // that scrolled away and gets arrow keys instead.
+                    let under = pointed(f64::from(event.client_x()), f64::from(event.client_y()))
+                        .map(|(row, col)| (row.max(0.0) as u16, col.max(0.0) as u16));
+                    if let Some((row, col)) = under
+                        && let Some(report) = term_grid::wheel_report(mode, encoding, lines < 0, col, row)
+                    {
+                        return write(report.repeat(steps));
+                    }
+                    if alternate {
+                        let key = match (lines < 0, application_cursor) {
+                            (true, false) => "\x1b[A",
+                            (true, true) => "\x1bOA",
+                            (false, false) => "\x1b[B",
+                            (false, true) => "\x1bOB",
+                        };
+                        return write(key.repeat(steps));
+                    }
+                }
+                terms.with_screen(id, |screen| screen.scroll(-lines));
             }
             on:contextmenu=move |event| {
                 let mut items = Vec::new();
@@ -942,8 +1334,19 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                     );
                     items.push(MenuItem::Separator);
                 }
+                let mac = quark_ui_kit::util::is_mac();
                 items.push(
-                    MenuItem::action("Copy", copy_selection).icon("content_copy").keys(Some("Ctrl+Shift+C".into())),
+                    MenuItem::action("Copy", move || {
+                        copy_selection();
+                    })
+                    .icon("content_copy")
+                    .keys(Some(if mac { "\u{2318}C".into() } else { "Ctrl+Shift+C".into() }))
+                    .disabled(!has_selection()),
+                );
+                items.push(
+                    MenuItem::action("Select all", select_all)
+                        .icon("select_all")
+                        .keys(Some(if mac { "\u{2318}A".into() } else { "Ctrl+Shift+A".into() })),
                 );
                 if interactive {
                     items.push(
@@ -968,6 +1371,47 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                 {"0".repeat(100)}
             </span>
             <div class="px-2" inner_html=rows_html></div>
+            // Where the view is in what has scrolled away, and a handle on it.
+            <Show when=move || bar.with(Option::is_some)>
+                <div
+                    class="term-bar"
+                    data-dragging=move || bar_drag.get_value().then_some("")
+                    on:pointerdown=move |event| {
+                        if event.button() != 0 {
+                            return;
+                        }
+                        event.prevent_default();
+                        event.stop_propagation();
+                        bar_drag.set_value(true);
+                        if let Some(track) = event
+                            .current_target()
+                            .and_then(|target| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target).ok())
+                        {
+                            _ = track.set_pointer_capture(event.pointer_id());
+                        }
+                        bar_to(&event);
+                    }
+                    on:pointermove=move |event| {
+                        if bar_drag.get_value() {
+                            bar_to(&event);
+                        }
+                    }
+                    on:pointerup=move |event| {
+                        event.stop_propagation();
+                        bar_drag.set_value(false);
+                    }
+                    on:pointercancel=move |_| bar_drag.set_value(false)
+                    on:click=move |event| event.stop_propagation()
+                >
+                    <div
+                        class="term-thumb"
+                        style=move || {
+                            let (top, length) = bar.get().unwrap_or((0.0, 1.0));
+                            format!("top:{:.3}%;height:{:.3}%", top * 100.0, length * 100.0)
+                        }
+                    ></div>
+                </div>
+            </Show>
             <div
                 class="term-cursor"
                 data-blink=move || cursor_blink.get().then_some("")
@@ -1011,39 +1455,21 @@ pub fn TerminalView(id: TermId, #[prop(optional)] interactive: bool) -> impl Int
                                 if event.is_composing() {
                                     return;
                                 }
-                                // Shift+PageUp / Shift+PageDown scroll the terminal history.
-                                if event.shift_key() && !event.ctrl_key() && !event.alt_key() && !event.meta_key() {
-                                    let dir = match event.key().as_str() {
-                                        "PageUp" => Some(1isize),
-                                        "PageDown" => Some(-1isize),
-                                        _ => None,
-                                    };
-                                    if let Some(dir) = dir {
-                                        event.prevent_default();
-                                        event.stop_propagation();
-                                        terms.with_screen(id, |screen| {
-                                            let (rows, _) = screen.parser.screen().size();
-                                            let step = (rows.get() as isize).saturating_sub(2).max(1);
-                                            let current = screen.parser.screen().scrollback() as isize;
-                                            screen
-                                                .parser
-                                                .screen_mut()
-                                                .set_scrollback((current + dir * step).max(0) as usize);
-                                            screen.rev.update(|rev| *rev += 1);
-                                        });
-                                        return;
-                                    }
+                                // Copying, selecting everything and paging through
+                                // what scrolled away are the terminal's own.
+                                if own_key(&event) {
+                                    event.prevent_default();
+                                    event.stop_propagation();
+                                    return;
                                 }
-                                // Copy and paste keep their terminal shortcuts.
-                                if event.ctrl_key() && event.shift_key() {
-                                    match event.key().to_ascii_lowercase().as_str() {
-                                        "c" => {
-                                            event.prevent_default();
-                                            return copy_selection();
-                                        }
-                                        "v" => return,
-                                        _ => {}
-                                    }
+                                // Pasting is the input's: its paste event brings the text.
+                                let pastes = if quark_ui_kit::util::is_mac() {
+                                    event.meta_key()
+                                } else {
+                                    event.ctrl_key() && event.shift_key()
+                                };
+                                if pastes && event.key().eq_ignore_ascii_case("v") {
+                                    return;
                                 }
                                 let application_cursor =
                                     terms.with_screen(id, |screen| screen.parser.screen().application_cursor());
@@ -1376,7 +1802,44 @@ mod tests {
         let (rows, cols) = size(3, 20);
         let mut parser = vt100::Parser::new(rows, cols, 100);
         parser.process(input);
-        screen_html(parser.screen())
+        screen_html(parser.screen(), None)
+    }
+
+    #[test]
+    fn what_is_selected_is_marked_where_it_reaches() {
+        let (rows, cols) = size(3, 20);
+        let mut parser = vt100::Parser::new(rows, cols, 100);
+        parser.process(b"\x1b[31mred\x1b[0m plain\r\n\r\nlast");
+        let place = |line, col| Place { line, col };
+        // From the middle of the coloured word to the middle of the last line.
+        let out = screen_html(parser.screen(), Some((place(0, 1), place(2, 2))));
+        let rows: Vec<&str> = out.split("</div>").collect();
+        assert_eq!(
+            rows[0],
+            "<div class=\"term-row\"><span class=\"fg-1\">r</span><span class=\"sel fg-1\">ed</span>\
+             <span class=\"sel\"> plain           </span>",
+            "the selection reaches to the end of the line"
+        );
+        // An empty line in the middle shows that it is part of it.
+        assert_eq!(
+            rows[1],
+            format!(
+                "<div class=\"term-row\"><span class=\"sel\">{}</span>",
+                " ".repeat(20)
+            )
+        );
+        assert_eq!(
+            rows[2],
+            "<div class=\"term-row\"><span class=\"sel\">la</span>st"
+        );
+        // A cell with a background of its own shows the selection's instead.
+        let mut parser = vt100::Parser::new(size(1, 10).0, size(1, 10).1, 0);
+        parser.process(b"\x1b[44mab\x1b[0m");
+        let out = screen_html(parser.screen(), Some((place(0, 0), place(0, 1))));
+        assert!(
+            out.contains("<span class=\"sel\">a</span><span class=\"bg-4\">b</span>"),
+            "{out}"
+        );
     }
 
     #[test]

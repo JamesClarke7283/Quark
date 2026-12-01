@@ -112,6 +112,29 @@ pub fn TopBar() -> impl IntoView {
         }
     };
 
+    let can_go_back = Memo::new(move |_| app.nav.with(|nav| nav.can_go_back()));
+    let can_go_forward = Memo::new(move |_| app.nav.with(|nav| nav.can_go_forward()));
+    let nav_button = move |command: &'static str,
+                           label: &'static str,
+                           icon: &'static str,
+                           enabled: Memo<bool>| {
+        view! {
+            <button
+                type="button"
+                class="icon-btn ripple"
+                aria-label=label
+                disabled=move || !enabled.get()
+                data-tip=label
+                data-tip-keys=move || app.key_label(command)
+                on:click=move |_| {
+                    app.exec(command);
+                }
+            >
+                <span class="icon" aria-hidden="true">{icon}</span>
+            </button>
+        }
+    };
+
     view! {
         <header class="flex h-11 flex-none items-center gap-1 px-1.5">
             <button
@@ -150,6 +173,10 @@ pub fn TopBar() -> impl IntoView {
                     })
             }}
             <div class="min-w-2 flex-1"></div>
+            <div class="flex flex-none items-center">
+                {nav_button("nav.back", "Go back", "arrow_back", can_go_back)}
+                {nav_button("nav.forward", "Go forward", "arrow_forward", can_go_forward)}
+            </div>
             <button
                 type="button"
                 class="state flex h-8 w-[min(30rem,38vw)] min-w-40 flex-none items-center gap-2 rounded-full bg-pane pl-3 pr-2 text-sm text-on-surface-variant"

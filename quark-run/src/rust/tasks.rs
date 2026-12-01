@@ -293,6 +293,7 @@ pub(crate) fn run_task(env: Env<'_>, owner: Owner<'_>, label: String) -> TaskSpe
         cwd: Some(util::path_str(&package.dir)),
         pre_command: Some(("cargo".to_owned(), build)),
         cargo_artifact: true,
+        tests: false,
         ..DebugSpec::default()
     }));
     task
@@ -594,6 +595,7 @@ pub(crate) fn task_for_site(env: Env<'_>, file: &Path, site: &RunnableSite) -> O
             cwd: Some(util::path_str(&package.dir)),
             pre_command: Some(("cargo".to_owned(), build)),
             cargo_artifact: true,
+            tests: false,
             ..DebugSpec::default()
         }));
     }

@@ -606,6 +606,17 @@ impl Events {
         .await
     }
 
+    /// Wait until the session is at rest: a turn has finished and none
+    /// follows it. Returns the events up to there.
+    pub(crate) async fn rest(&self, session_id: &str) -> Vec<AiEvent> {
+        self.wait_for_ai(session_id, "the session to come to rest", |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, AiEvent::TurnFinished { next: false, .. }))
+        })
+        .await
+    }
+
     /// Wait until `ready` holds for the session's assistant events.
     pub(crate) async fn wait_for_ai(
         &self,
@@ -644,6 +655,8 @@ pub(crate) struct FakeHost {
     pub opened_notify: Notify,
     /// Path filters `diagnostics` was asked for.
     pub diagnostics: Mutex<Vec<Option<PathBuf>>>,
+    /// What a commit would record; an error when `None`.
+    pub pending: Mutex<Option<quark_protocol::git::PendingChanges>>,
 }
 
 impl FakeHost {
@@ -710,6 +723,13 @@ impl ToolHost for FakeHost {
         self.opened.lock().push(url.to_owned());
         self.opened_notify.notify_waiters();
         Ok(())
+    }
+
+    async fn pending_changes(&self, _limit: usize) -> Result<quark_protocol::git::PendingChanges> {
+        self.pending
+            .lock()
+            .clone()
+            .ok_or_else(|| quark_protocol::Error::invalid("This folder is not a Git repository."))
     }
 }
 

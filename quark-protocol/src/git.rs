@@ -212,6 +212,33 @@ pub struct CommitOptions {
     pub sign_off: bool,
 }
 
+/// What a commit made now would record, put as text: for whoever (or
+/// whatever) is to write its message.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PendingChanges {
+    /// True when these are the staged changes; false when nothing is staged
+    /// and they are every change to a tracked file, which is what "Commit
+    /// all" takes.
+    pub staged: bool,
+    /// One line per file: a letter for the kind of change, then the path
+    /// relative to the repository root (`R old -> new` for a rename).
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// The changes as a unified diff.
+    #[serde(default)]
+    pub diff: String,
+    /// Part of the diff was left out to keep it within the size asked for.
+    #[serde(default)]
+    pub truncated: bool,
+    /// The subjects of the latest commits, newest first: how messages are
+    /// written in this repository.
+    #[serde(default)]
+    pub recent: Vec<String>,
+    /// The branch the commit would go on.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
 /// One line of `git blame`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlameLine {

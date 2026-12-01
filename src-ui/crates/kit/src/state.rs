@@ -27,6 +27,8 @@ use quark_protocol::{
 use crate::{
     api,
     keys::Chord,
+    nav::{NavHistory, NavPoint},
+    tabs::{ClosedTabs, TabSet},
     ui::{dialog::DialogState, menu::MenuState, toast::Toast},
     util::{file_name, spawn},
 };
@@ -64,6 +66,9 @@ pub struct Tab {
     pub pinned: bool,
     /// Has unsaved changes.
     pub dirty: bool,
+    /// Which editor group holds the tab: 0 is the first, 1 the one beside
+    /// it (see [`crate::tabs`]).
+    pub group: u8,
 }
 
 impl Tab {
@@ -100,7 +105,8 @@ impl Tab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reveal {
     pub path: String,
-    pub range: Range,
+    /// What to select and scroll to; `None` leaves the cursor where it is.
+    pub range: Option<Range>,
     /// Take keyboard focus as well.
     pub focus: bool,
     /// Distinguishes repeated requests for the same place.
@@ -569,9 +575,21 @@ pub struct App {
     pub layout: RwSignal<Layout>,
 
     pub tabs: RwSignal<Vec<Tab>>,
+    /// The tab the user works in.
     pub active_tab: RwSignal<Option<TabId>>,
+    /// The tab the other editor group shows, while there are two groups.
+    pub side_tab: RwSignal<Option<TabId>>,
+    /// The share of the editor area the first group takes beside the second.
+    pub split: RwSignal<f64>,
+    /// The files of tabs closed lately, for opening them again.
+    pub closed_tabs: RwSignal<ClosedTabs>,
     pub reveal: RwSignal<Option<Reveal>>,
     pub cursor: RwSignal<Option<CursorInfo>>,
+    /// Where the user has been, for going back and forward.
+    pub nav: RwSignal<NavHistory>,
+    /// The assistant's conversation on show, by id: remembered with the
+    /// folder, and put back when the folder is opened again.
+    pub conversation: RwSignal<Option<String>>,
 
     pub git: RwSignal<GitStatus>,
     pub diagnostics: RwSignal<Diagnostics>,
@@ -633,8 +651,13 @@ impl App {
             layout: RwSignal::new(Layout::default()),
             tabs: RwSignal::new(Vec::new()),
             active_tab: RwSignal::new(None),
+            side_tab: RwSignal::new(None),
+            split: RwSignal::new(0.5),
+            closed_tabs: RwSignal::new(ClosedTabs::default()),
             reveal: RwSignal::new(None),
             cursor: RwSignal::new(None),
+            nav: RwSignal::new(NavHistory::default()),
+            conversation: RwSignal::new(None),
             git: RwSignal::new(GitStatus::default()),
             diagnostics: RwSignal::new(Diagnostics::default()),
             servers: RwSignal::new(Vec::new()),
@@ -662,7 +685,6 @@ impl App {
         app
     }
 
-    /// A number unique within this run of the application.
     /// Run `create` under the application's own reactive owner, so that the
     /// signals it makes are not disposed with the component, menu or dialog
     /// that happened to ask for them.
@@ -670,6 +692,7 @@ impl App {
         self.root.get_value().with(create)
     }
 
+    /// A number unique within this run of the application.
     pub fn next_id(&self) -> u32 {
         let id = self.next_id.get_value();
         self.next_id.set_value(id.wrapping_add(1).max(1));
@@ -822,49 +845,74 @@ impl App {
         })
     }
 
-    /// Open (or switch to) a tab. A `preview` tab reuses the existing
-    /// preview tab; opening the same thing again keeps it permanently.
-    pub fn open_tab(&self, kind: TabKind, preview: bool) -> TabId {
-        let existing = self
-            .tabs
-            .with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
-        if let Some(id) = existing {
-            if !preview {
-                self.tabs.update(|tabs| {
-                    if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
-                        tab.preview = false;
-                    }
-                });
-            }
-            self.active_tab.set(Some(id));
-            return id;
-        }
-        let id = self.next_id();
+    /// The tabs and their groups as one, the way [`TabSet`] works on them.
+    pub fn tab_set(&self) -> TabSet {
+        TabSet::from_parts(
+            self.tabs.get_untracked(),
+            self.active_tab.get_untracked(),
+            self.side_tab.get_untracked(),
+        )
+    }
+
+    /// Change the tabs and their groups, and tell whoever watches what has
+    /// become different.
+    fn edit_tabs<T>(&self, change: impl FnOnce(&mut TabSet) -> T) -> T {
+        let tabs = self.tabs.get_untracked();
         let active = self.active_tab.get_untracked();
-        self.tabs.update(|tabs| {
-            let tab = Tab {
-                id,
-                kind,
-                preview,
-                pinned: false,
-                dirty: false,
-            };
-            let reusable = tabs
-                .iter()
-                .position(|tab| tab.preview && !tab.dirty && !tab.pinned);
-            match reusable {
-                Some(index) if preview => tabs[index] = tab,
-                _ => {
-                    // New tabs open next to the active one.
-                    let at = active
-                        .and_then(|active| tabs.iter().position(|tab| tab.id == active))
-                        .map_or(tabs.len(), |index| index + 1);
-                    tabs.insert(at, tab);
-                }
-            }
-        });
-        self.active_tab.set(Some(id));
-        id
+        let side = self.side_tab.get_untracked();
+        let mut set = TabSet::from_parts(tabs.clone(), active, side);
+        let out = change(&mut set);
+        let (now_active, now_side) = (set.active(), set.side());
+        if set.tabs != tabs {
+            self.tabs.set(set.tabs);
+        }
+        if now_side != side {
+            self.side_tab.set(now_side);
+        }
+        if now_active != active {
+            self.active_tab.set(now_active);
+        }
+        out
+    }
+
+    /// The editor group the user works in: 0, or 1 for the one beside it.
+    pub fn focused_group(&self) -> u8 {
+        let active = self.active_tab.get();
+        self.tabs.with(|tabs| {
+            active
+                .and_then(|id| tabs.iter().find(|tab| tab.id == id))
+                .map_or(0, |tab| tab.group)
+        })
+    }
+
+    /// The tab an editor group shows.
+    pub fn group_tab(&self, group: u8) -> Option<TabId> {
+        let side = self.side_tab.get();
+        if self.focused_group() == group {
+            self.active_tab.get()
+        } else {
+            side
+        }
+    }
+
+    /// Whether two editor groups are showing.
+    pub fn is_split(&self) -> bool {
+        self.side_tab.with(Option::is_some)
+    }
+
+    /// Open (or switch to) a tab, in the group the user works in. What is
+    /// open in the other group is shown there. A `preview` tab reuses the
+    /// group's preview tab; opening the same thing again keeps it.
+    pub fn open_tab(&self, kind: TabKind, preview: bool) -> TabId {
+        let id = self.next_id();
+        self.edit_tabs(|tabs| tabs.open(id, kind, preview))
+    }
+
+    /// Open (or bring over) a tab in the other editor group, making it if
+    /// there is only one.
+    pub fn open_tab_beside(&self, kind: TabKind) -> TabId {
+        let id = self.next_id();
+        self.edit_tabs(|tabs| tabs.open_beside(id, kind))
     }
 
     /// Open a file, optionally selecting a range in it.
@@ -880,43 +928,125 @@ impl App {
         focus: bool,
     ) {
         let path = path.into();
+        // Going to a place in a file, or to another file, is a jump: the
+        // place it starts from is one to come back to.
+        if range.is_some() || self.active_path_untracked().as_deref() != Some(path.as_str()) {
+            self.nav_leave();
+        }
+        self.show_file(path, range, preview, focus);
+    }
+
+    /// [`App::open_file_with`] without a mark in the history of places: for
+    /// showing where something is as it moves (a program being stepped
+    /// through) and for going back and forward themselves.
+    pub fn show_file(
+        &self,
+        path: impl Into<String>,
+        range: Option<Range>,
+        preview: bool,
+        focus: bool,
+    ) {
+        let path = path.into();
         self.open_tab(TabKind::File { path: path.clone() }, preview);
         if range.is_some() || focus {
-            let nonce = self.next_id();
-            self.reveal.set(Some(Reveal {
-                path,
-                range: range.unwrap_or_default(),
-                focus,
-                nonce,
-            }));
+            self.ask_reveal(path, range, focus);
+        }
+    }
+
+    /// Open a file beside what the user works in: in the other editor
+    /// group, which appears if there is only one.
+    pub fn open_file_beside(&self, path: impl Into<String>) {
+        let path = path.into();
+        self.nav_leave();
+        self.open_tab_beside(TabKind::File { path: path.clone() });
+        self.ask_reveal(path, None, true);
+    }
+
+    /// Ask the editor showing `path` to select `range` and scroll to it,
+    /// and to take the keyboard when `focus` says so.
+    fn ask_reveal(&self, path: String, range: Option<Range>, focus: bool) {
+        let nonce = self.next_id();
+        self.reveal.set(Some(Reveal {
+            path,
+            range,
+            focus,
+            nonce,
+        }));
+    }
+
+    /// Give the keyboard to the tab the user works in, when it has an
+    /// editor to give it to.
+    fn focus_editor(&self) {
+        if let Some(path) = self.active_path_untracked() {
+            self.ask_reveal(path, None, true);
         }
     }
 
     /// Close a tab without asking (the caller has dealt with unsaved changes).
     pub fn close_tab(&self, id: TabId) {
-        let mut next_active = self.active_tab.get_untracked();
-        self.tabs.update(|tabs| {
-            let Some(index) = tabs.iter().position(|tab| tab.id == id) else {
-                return;
-            };
-            tabs.remove(index);
-            if next_active == Some(id) {
-                next_active = tabs
-                    .get(index)
-                    .or_else(|| tabs.get(index.wrapping_sub(1)))
-                    .map(|tab| tab.id);
-            }
+        let closed = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .find(|tab| tab.id == id)
+                .and_then(|tab| match &tab.kind {
+                    TabKind::File { path } => Some(path.clone()),
+                    _ => None,
+                })
         });
-        self.active_tab.set(next_active);
+        if let Some(path) = closed {
+            // Where the cursor was, when this is the file the user is in.
+            let pos = self.cursor.with_untracked(|cursor| {
+                cursor
+                    .as_ref()
+                    .filter(|cursor| cursor.path == path)
+                    .map(|cursor| quark_protocol::Pos::new(cursor.line, cursor.col))
+            });
+            self.closed_tabs
+                .update(|closed| closed.closed(NavPoint::new(path, pos.unwrap_or_default())));
+        }
+        self.edit_tabs(|tabs| tabs.close(id));
     }
 
-    pub fn set_dirty(&self, id: TabId, dirty: bool) {
+    /// Open the file whose tab was closed last, where the cursor was in it.
+    /// False when there is none.
+    pub fn reopen_closed_tab(&self) -> bool {
+        let open: Vec<String> = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .filter_map(|tab| match &tab.kind {
+                    TabKind::File { path } => Some(path.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        let place = self
+            .closed_tabs
+            .try_update(|closed| closed.reopen(|path| open.iter().any(|known| known == path)))
+            .flatten();
+        match place {
+            Some(place) => {
+                let range =
+                    (place.pos != quark_protocol::Pos::default()).then(|| Range::point(place.pos));
+                self.open_file(place.path, range);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Give the keyboard to the editor of the tab the user works in, when
+    /// it shows a file.
+    pub fn focus_active_editor(&self) {
+        self.focus_editor();
+    }
+
+    /// Mark every tab that shows `path` as having unsaved changes, or not.
+    pub fn set_dirty(&self, path: &str, dirty: bool) {
+        let is = |tab: &Tab| matches!(&tab.kind, TabKind::File { path: open } if open == path);
         let changed = self
             .tabs
-            .with_untracked(|tabs| tabs.iter().any(|tab| tab.id == id && tab.dirty != dirty));
+            .with_untracked(|tabs| tabs.iter().any(|tab| is(tab) && tab.dirty != dirty));
         if changed {
             self.tabs.update(|tabs| {
-                if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+                for tab in tabs.iter_mut().filter(|tab| is(tab)) {
                     tab.dirty = dirty;
                     if dirty {
                         tab.preview = false;
@@ -926,21 +1056,188 @@ impl App {
         }
     }
 
-    /// Switch to the next (`step = 1`) or previous (`-1`) tab.
+    /// Switch to the next (`step = 1`) or previous (`-1`) tab of the group
+    /// the user works in.
     pub fn cycle_tab(&self, step: isize) {
-        let active = self.active_tab.get_untracked();
-        let next = self.tabs.with_untracked(|tabs| {
-            if tabs.is_empty() {
-                return None;
-            }
-            let index = active
-                .and_then(|id| tabs.iter().position(|tab| tab.id == id))
-                .unwrap_or(0) as isize;
-            let count = tabs.len() as isize;
-            Some(tabs[(index + step).rem_euclid(count) as usize].id)
+        if let Some(next) = self.tab_set().step(step) {
+            self.activate_tab(next);
+        }
+    }
+
+    /// Switch to a tab the user chose.
+    pub fn activate_tab(&self, id: TabId) {
+        if self.active_tab.get_untracked() != Some(id) {
+            self.nav_leave();
+            self.focus_tab(id);
+        }
+    }
+
+    /// Show a tab and work in it, without a mark in the history of places.
+    pub fn focus_tab(&self, id: TabId) {
+        self.edit_tabs(|tabs| tabs.focus_tab(id));
+    }
+
+    /// The user has turned to an editor group (pressed something in it):
+    /// what it shows is what they work in now.
+    pub fn focus_group(&self, group: u8) {
+        let tabs = self.tab_set();
+        if tabs.focus() != group && tabs.shown(group).is_some() {
+            self.nav_leave();
+            self.edit_tabs(|tabs| tabs.focus_group(group));
+        }
+    }
+
+    /// The user has turned to the editor of `path` (it has the keyboard):
+    /// its tab is the one they work in now.
+    pub fn focus_file(&self, path: &str) {
+        if self.active_path_untracked().as_deref() == Some(path) {
+            return;
+        }
+        let tab = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .find(|tab| matches!(&tab.kind, TabKind::File { path: open } if open == path))
+                .map(|tab| tab.id)
         });
-        if next.is_some() {
-            self.active_tab.set(next);
+        if let Some(tab) = tab {
+            self.nav_leave();
+            self.focus_tab(tab);
+        }
+    }
+
+    /// Move to the other editor group and give its editor the keyboard.
+    /// False when there is only one group.
+    pub fn focus_other_group(&self) -> bool {
+        let Some(side) = self.side_tab.get_untracked() else {
+            return false;
+        };
+        self.nav_leave();
+        self.focus_tab(side);
+        self.focus_editor();
+        true
+    }
+
+    /// Put a tab into an editor group, in front of the tab `before` or at
+    /// the end, and work in it there.
+    pub fn move_tab(&self, id: TabId, group: u8, before: Option<TabId>) {
+        self.edit_tabs(|tabs| tabs.move_to(id, group, before));
+        self.focus_editor();
+    }
+
+    /// Move a tab to the other editor group, which appears if there is only
+    /// one. False when that would change nothing: the only tab there is has
+    /// nothing to be beside.
+    pub fn move_tab_across(&self, id: TabId) -> bool {
+        let moved = self.edit_tabs(|tabs| {
+            let Some(group) = tabs.group_of(id) else {
+                return false;
+            };
+            if !tabs.can_move_across(id) {
+                return false;
+            }
+            tabs.move_to(id, 1 - group, None);
+            true
+        });
+        if moved {
+            self.focus_editor();
+        }
+        moved
+    }
+
+    /// The tab an editor group shows, for callbacks, which must not
+    /// subscribe.
+    pub fn group_tab_untracked(&self, group: u8) -> Option<TabId> {
+        self.tab_set().shown(group)
+    }
+
+    /// Put back the tabs of an earlier session, each with whether it was
+    /// pinned and the group it was in; `active` and `side` are the places
+    /// in that list of the tab the user worked in and of the one the other
+    /// group showed. Returns the tab of each entry.
+    pub fn restore_tabs(
+        &self,
+        stored: impl IntoIterator<Item = (TabKind, bool, u8)>,
+        active: Option<usize>,
+        side: Option<usize>,
+    ) -> Vec<TabId> {
+        let mut tabs: Vec<Tab> = Vec::new();
+        let mut ids = Vec::new();
+        for (kind, pinned, group) in stored {
+            // The same thing twice is one tab.
+            let id = match tabs.iter().find(|tab| tab.kind == kind) {
+                Some(open) => open.id,
+                None => {
+                    let id = self.next_id();
+                    tabs.push(Tab {
+                        id,
+                        kind,
+                        preview: false,
+                        pinned,
+                        dirty: false,
+                        group: group.min(1),
+                    });
+                    id
+                }
+            };
+            ids.push(id);
+        }
+        let pick = |index: Option<usize>| index.and_then(|index| ids.get(index).copied());
+        let set = TabSet::from_parts(tabs, pick(active).or(ids.last().copied()), pick(side));
+        let (now_active, now_side) = (set.active(), set.side());
+        self.tabs.set(set.tabs);
+        self.side_tab.set(now_side);
+        self.active_tab.set(now_active);
+        ids
+    }
+
+    /// Forget every tab: the folder they belonged to is closing.
+    pub fn clear_tabs(&self) {
+        self.tabs.set(Vec::new());
+        self.side_tab.set(None);
+        self.active_tab.set(None);
+        self.closed_tabs.update(ClosedTabs::clear);
+    }
+
+    // ---- Going back and forward --------------------------------------------
+
+    /// Where the user is, when that is a place in a file.
+    pub fn nav_here(&self) -> Option<NavPoint> {
+        let path = self.active_path_untracked()?;
+        let pos = self.cursor.with_untracked(|cursor| {
+            cursor
+                .as_ref()
+                .filter(|cursor| cursor.path == path)
+                .map(|cursor| quark_protocol::Pos::new(cursor.line, cursor.col))
+        });
+        // A file without a text cursor (an image, a file still loading) is
+        // a place all the same.
+        Some(NavPoint::new(path, pos.unwrap_or_default()))
+    }
+
+    /// Remember where the user is, before a jump takes them elsewhere.
+    pub fn nav_leave(&self) {
+        if let Some(here) = self.nav_here() {
+            self.nav_leave_at(here);
+        }
+    }
+
+    /// Remember `from` as a place the user jumped away from.
+    pub fn nav_leave_at(&self, from: NavPoint) {
+        self.nav.update(|nav| nav.leave(from));
+    }
+
+    /// Return to where the user was before the last jump.
+    pub fn go_back(&self) {
+        let here = self.nav_here();
+        if let Some(target) = self.nav.try_update(|nav| nav.go_back(here)).flatten() {
+            self.show_file(target.path, Some(Range::point(target.pos)), false, true);
+        }
+    }
+
+    /// Undo the last "go back".
+    pub fn go_forward(&self) {
+        let here = self.nav_here();
+        if let Some(target) = self.nav.try_update(|nav| nav.go_forward(here)).flatten() {
+            self.show_file(target.path, Some(Range::point(target.pos)), false, true);
         }
     }
 
@@ -1373,6 +1670,7 @@ mod tests {
             preview: false,
             pinned: false,
             dirty: false,
+            group: 0,
         };
         assert_eq!(file.title(), "main.rs");
         assert_eq!(file.path(), Some("/w/src/main.rs"));

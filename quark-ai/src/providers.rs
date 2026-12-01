@@ -15,6 +15,13 @@
 //! A key may also come from the environment (`api_key_env`), so that an
 //! `OPENROUTER_API_KEY` exported in the user's shell works without being
 //! copied into a file.
+//!
+//! A provider can also be an *agent* ([`ProviderKind::Agent`]): a program
+//! with a harness of its own, started by Quark and spoken to through the
+//! Agent Client Protocol (`crate::acp`). It has no address and no key, only
+//! the command that starts it. The agents found on this machine are added
+//! by themselves ([`Registry::adopt_agents`]); one the user removed stays
+//! removed.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,7 +34,10 @@ use std::{
 use parking_lot::Mutex;
 use quark_protocol::{
     Error, ErrorKind, Result,
-    ai::{AuthState, ModelInfo, ProviderConfig, ProviderInput, ProviderKind, WireApi},
+    ai::{
+        AGENT_DEFAULT_MODEL, AuthState, ModelInfo, ProviderConfig, ProviderInput, ProviderKind,
+        WireApi,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -78,10 +88,25 @@ pub(crate) struct StoredProvider {
     pub discovered: Vec<ModelInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// For an agent: the command line that starts it, when the user gave
+    /// one. Empty means the usual way for its preset.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
 }
 
 fn enabled_by_default() -> bool {
     true
+}
+
+/// The one model an agent has before it has been asked for its own: the
+/// choice is left to the harness.
+pub(crate) fn agent_default_model() -> ModelInfo {
+    ModelInfo {
+        id: AGENT_DEFAULT_MODEL.to_owned(),
+        name: "Default".to_owned(),
+        tools: true,
+        ..ModelInfo::default()
+    }
 }
 
 impl StoredProvider {
@@ -105,6 +130,8 @@ impl StoredProvider {
         }
         match self.kind {
             ProviderKind::ChatGpt => presets::chatgpt_fallback_models(),
+            // An agent always has a model: the one its harness chooses.
+            ProviderKind::Agent => vec![agent_default_model()],
             _ => self
                 .preset()
                 .map(|preset| preset.models.clone())
@@ -218,6 +245,10 @@ struct ProvidersFile {
     chatgpt_host_id: Option<String>,
     #[serde(default)]
     providers: Vec<StoredProvider>,
+    /// The presets of agents the user removed: found on the machine or
+    /// not, they are not added again by themselves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dismissed_agents: Vec<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -337,10 +368,34 @@ impl Registry {
                      other way round. Add a new provider instead.",
                 ));
             }
+            if existing.kind.is_agent() != input.kind.is_agent() {
+                return Err(Error::invalid(
+                    "An agent cannot be turned into a server, or the other way round. Add a \
+                     new provider instead.",
+                ));
+            }
+        }
+        let command = input.command.trim().to_owned();
+        if input.kind.is_agent() {
+            match quark_proc::split_command_line(&command) {
+                Ok(words) if words.is_empty() && preset.is_none() => {
+                    return Err(Error::invalid(
+                        "Enter the command that starts the agent, e.g. gemini --experimental-acp.",
+                    ));
+                }
+                Ok(_) => {}
+                Err(problem) => {
+                    return Err(Error::invalid(format!(
+                        "The command cannot be read: {problem}."
+                    )));
+                }
+            }
         }
 
         let (base_url, wire_api) = match input.kind {
             ProviderKind::ChatGpt => (self.chatgpt_api_base.clone(), WireApi::Responses),
+            // An agent is a program, not an address.
+            ProviderKind::Agent => (String::new(), WireApi::default()),
             kind => {
                 let typed = input.base_url.trim();
                 let url = if typed.is_empty() {
@@ -392,7 +447,8 @@ impl Registry {
             Some(existing) => existing.models.is_empty() && models == existing.effective_models(),
             None => preset.is_some_and(|preset| models == preset.models),
         };
-        if unchanged {
+        // An agent's models are its own to list.
+        if unchanged || input.kind.is_agent() {
             models.clear();
         }
 
@@ -412,10 +468,15 @@ impl Registry {
             id: id.clone(),
             name,
             kind: input.kind,
-            // The cached server answer belongs to the server it came from.
+            // The cached server answer belongs to the server it came from,
+            // and an agent's to the program that gave it.
             discovered: existing
                 .as_ref()
-                .filter(|existing| existing.base_url == base_url && existing.kind == input.kind)
+                .filter(|existing| {
+                    existing.base_url == base_url
+                        && existing.kind == input.kind
+                        && existing.command == command
+                })
                 .map(|existing| existing.discovered.clone())
                 .unwrap_or_default(),
             base_url,
@@ -429,11 +490,27 @@ impl Registry {
                 .default_model
                 .map(|model| model.trim().to_owned())
                 .filter(|model| !model.is_empty()),
+            command: if input.kind.is_agent() {
+                command
+            } else {
+                String::new()
+            },
         };
+        // Added by hand, an agent is wanted again.
+        if let Some(preset) = stored
+            .preset_id
+            .as_deref()
+            .filter(|_| stored.kind.is_agent())
+        {
+            state
+                .providers
+                .dismissed_agents
+                .retain(|dismissed| dismissed != preset);
+        }
 
         // Secrets first: a provider entry without its key is harmless, a key
         // that failed to reach the disk after the entry did would be lost.
-        if input.kind != ProviderKind::ChatGpt
+        if !matches!(input.kind, ProviderKind::ChatGpt | ProviderKind::Agent)
             && let Some(key) = typed_key
         {
             match key {
@@ -459,13 +536,26 @@ impl Registry {
     /// had, so that the caller can revoke it.
     pub(crate) fn delete(&self, id: &str) -> Result<Option<OAuthCredential>> {
         let mut state = self.state.lock();
-        let before = state.providers.providers.len();
-        state
+        let Some(at) = state
             .providers
             .providers
-            .retain(|provider| provider.id != id);
-        if state.providers.providers.len() == before {
+            .iter()
+            .position(|provider| provider.id == id)
+        else {
             return Err(not_found(id));
+        };
+        let removed = state.providers.providers.remove(at);
+        // An agent that was found on this machine would be added again at
+        // the next start: the user's word that it is not wanted is kept.
+        if let Some(preset) = removed.preset_id.filter(|_| removed.kind.is_agent())
+            && !state
+                .providers
+                .providers
+                .iter()
+                .any(|other| other.preset_id.as_deref() == Some(preset.as_str()))
+            && !state.providers.dismissed_agents.contains(&preset)
+        {
+            state.providers.dismissed_agents.push(preset);
         }
         self.write_providers(&state)?;
         let key = state.credentials.api_keys.remove(id);
@@ -529,6 +619,38 @@ impl Registry {
         provider.discovered = models;
         self.write_providers(&state)?;
         Ok(true)
+    }
+
+    /// Add a provider for each of `found` (the ids of agent presets whose
+    /// harness is on this machine) that has none yet and that the user has
+    /// not removed. Returns the names of the agents added.
+    pub(crate) fn adopt_agents(&self, found: &[String]) -> Result<Vec<String>> {
+        let wanted: Vec<&'static quark_protocol::ai::ProviderPreset> = {
+            let state = self.state.lock();
+            found
+                .iter()
+                .filter(|id| !state.providers.dismissed_agents.contains(id))
+                .filter(|id| {
+                    !state.providers.providers.iter().any(|provider| {
+                        provider.kind.is_agent() && provider.preset_id.as_deref() == Some(id)
+                    })
+                })
+                .filter_map(|id| presets::find(id))
+                .filter(|preset| preset.kind.is_agent())
+                .collect()
+        };
+        let mut added = Vec::new();
+        for preset in wanted {
+            self.save(ProviderInput {
+                name: preset.name.clone(),
+                kind: ProviderKind::Agent,
+                preset_id: Some(preset.id.clone()),
+                enabled: true,
+                ..ProviderInput::default()
+            })?;
+            added.push(preset.name.clone());
+        }
+        Ok(added)
     }
 
     /// The identifier OpenAI knows this installation by, created on first use.
@@ -599,6 +721,8 @@ impl Registry {
                 },
                 _ => AuthState::SignedOut,
             },
+            // The harness signs in by itself; Quark holds nothing for it.
+            ProviderKind::Agent => AuthState::None,
             _ => {
                 if state
                     .credentials
@@ -635,6 +759,7 @@ impl Registry {
             enabled: stored.enabled,
             models: stored.effective_models(),
             default_model: stored.default_model.clone(),
+            command: stored.command.clone(),
         }
     }
 
@@ -643,6 +768,7 @@ impl Registry {
             version: FILE_VERSION,
             chatgpt_host_id: state.providers.chatgpt_host_id.clone(),
             providers: state.providers.providers.clone(),
+            dismissed_agents: state.providers.dismissed_agents.clone(),
         };
         store::write_json(&self.providers_path, &file)
     }

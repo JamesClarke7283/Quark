@@ -16,6 +16,8 @@ use quark_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    acp::AgentLink,
+    checkpoints::Snapshot,
     store::{self, new_id, now_ms},
     wire::Replay,
 };
@@ -37,6 +39,20 @@ pub(crate) struct StoredSession {
     /// shown in the interface are shorter.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub tool_outputs: HashMap<String, String>,
+    /// What the files a turn changed were before it, for undoing: by the
+    /// id of the user message the turn began with. The files themselves
+    /// are kept beside the conversations (`checkpoints`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub snapshots: HashMap<String, Vec<Snapshot>>,
+    /// A turn is under way. It is written with the turn's first message and
+    /// taken back when the turn ends, so a session found with it after a
+    /// start of Quark is one whose work was cut off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+    /// The session of an agent the conversation is held in, when it is held
+    /// with one: by its id the agent takes the conversation up again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentLink>,
 }
 
 /// The sessions directory, with the sessions touched so far kept in memory.
@@ -83,12 +99,19 @@ impl SessionStore {
             mode: AiMode::default(),
             messages: Vec::new(),
             usage: TokenUsage::default(),
+            checkpoints: Vec::new(),
+            goal: None,
+            queued: Vec::new(),
+            interrupted: false,
         };
         let stored = StoredSession {
             session: session.clone(),
             replay: HashMap::new(),
             context: HashMap::new(),
             tool_outputs: HashMap::new(),
+            snapshots: HashMap::new(),
+            running: false,
+            agent: None,
         };
         store::write_json(&self.path(&session.id), &stored)?;
         self.loaded.lock().insert(session.id.clone(), stored);

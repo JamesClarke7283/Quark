@@ -356,6 +356,8 @@ fn well_known_dirs() -> Vec<PathBuf> {
         "/opt/homebrew/sbin",
         "/usr/local/bin",
         "/usr/local/sbin",
+        // Where Go's own installer puts the toolchain.
+        "/usr/local/go/bin",
         "/home/linuxbrew/.linuxbrew/bin",
         "/snap/bin",
         "/usr/bin",

@@ -8,6 +8,7 @@
 //! behaviour and keep markup consistent. Colours always come from the theme
 //! tokens — never write a colour literal in a view.
 
+pub mod brand;
 pub mod button;
 pub mod color_picker;
 pub mod controls;

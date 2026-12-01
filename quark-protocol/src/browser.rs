@@ -33,3 +33,105 @@ pub struct ConsoleEntry {
     pub text: String,
     pub time_ms: u64,
 }
+
+/// A note the user pinned to something on a page in the browser pane.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PageAnnotation {
+    /// The number on its mark, counted from 1 for as long as the pane lives.
+    pub number: u32,
+    /// What the user wrote.
+    pub note: String,
+    /// The address of the page it is on.
+    #[serde(default)]
+    pub url: String,
+    /// A CSS selector that finds the element it is pinned to.
+    #[serde(default)]
+    pub selector: String,
+    /// The element in short: its tag with id and classes, as in
+    /// `button#save.primary`.
+    #[serde(default)]
+    pub element: String,
+    /// What the element says, shortened.
+    #[serde(default)]
+    pub text: String,
+}
+
+/// The notes pinned to pages in the browser pane, and whether the pane is
+/// taking more.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Annotations {
+    /// A click on the page pins a note, rather than doing what clicks do.
+    pub picking: bool,
+    #[serde(default)]
+    pub notes: Vec<PageAnnotation>,
+}
+
+impl Annotations {
+    /// The notes as the assistant is given them. What an element is called
+    /// and says comes from the page; the notes are the user's.
+    pub fn for_assistant(&self) -> String {
+        let mut out = String::from(
+            "Notes the user pinned to elements of a page in the browser pane. Each names the \
+             element (as the page describes it) and a CSS selector that finds it.\n",
+        );
+        let mut page = "";
+        for note in &self.notes {
+            if note.url != page {
+                page = &note.url;
+                out.push_str(&format!("\nPage: {page}\n"));
+            }
+            out.push_str(&format!("{}. {}\n", note.number, note.note.trim()));
+            let said = if note.text.is_empty() {
+                String::new()
+            } else {
+                format!(" \u{201c}{}\u{201d}", note.text)
+            };
+            out.push_str(&format!(
+                "   on {}{said}\n   selector: {}\n",
+                note.element, note.selector
+            ));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_are_told_page_by_page() {
+        let note = |number: u32, url: &str, note: &str, text: &str| PageAnnotation {
+            number,
+            note: note.into(),
+            url: url.into(),
+            selector: format!("#e{number}"),
+            element: "button.primary".into(),
+            text: text.into(),
+        };
+        let told = Annotations {
+            picking: false,
+            notes: vec![
+                note(1, "http://localhost:3000/", " make this blue ", "Save"),
+                note(2, "http://localhost:3000/", "too close to the edge", ""),
+                note(3, "http://localhost:3000/settings", "wrong label", "Sav"),
+            ],
+        }
+        .for_assistant();
+        assert_eq!(told.matches("Page: ").count(), 2, "{told}");
+        assert!(
+            told.contains(
+                "1. make this blue\n   on button.primary \u{201c}Save\u{201d}\n   selector: #e1\n"
+            ),
+            "{told}"
+        );
+        assert!(
+            told.contains("2. too close to the edge\n   on button.primary\n"),
+            "{told}"
+        );
+        assert!(
+            told.contains("\nPage: http://localhost:3000/settings\n3. wrong label"),
+            "{told}"
+        );
+    }
+}

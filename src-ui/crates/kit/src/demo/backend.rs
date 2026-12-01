@@ -837,6 +837,9 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
         | "browser_console" => ok(Vec::<Value>::new()),
         "debug_breakpoints" => ok(BTreeMap::<String, Value>::new()),
         "browser_show" | "browser_state" => ok(quark_protocol::browser::BrowserState::default()),
+        "browser_annotate" | "browser_annotations" | "browser_forget_annotation" => {
+            ok(quark_protocol::browser::Annotations::default())
+        }
         "browser_hide" | "browser_set_bounds" | "browser_navigate" | "browser_back"
         | "browser_forward" | "browser_reload" | "ai_cancel" | "ai_cancel_sign_in"
         | "git_stage" | "git_unstage" | "git_stage_all" | "git_unstage_all" | "git_discard" => {

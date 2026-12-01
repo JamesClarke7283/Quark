@@ -166,6 +166,8 @@ jobs:
       # The tests have been run on Linux only so far. On Windows and macOS they
       # run and report, without failing the build, until they have been seen to
       # pass there; then `required` becomes true for those systems too.
+      # Every test binary runs, also after one of them has failed: what fails
+      # on a system nobody has at hand should be known after one run.
       - name: Test
         continue-on-error: ${{ !matrix.required }}
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast

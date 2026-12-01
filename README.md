@@ -11,12 +11,12 @@
 
 ![Quark editing a Rust project, with the assistant open](assets/screenshots/editor.png)
 
-> **Alpha software.** Version 0.1.0 is the first tagged release. It is usable,
-> and it is young: expect rough edges, keep your work under version control,
-> and please report what breaks. See [What has been tested](#what-has-been-tested).
+> **Alpha software.** This is version 0.2.0. It is usable, and it is young:
+> expect rough edges, keep your work under version control, and please report
+> what breaks. See [What has been tested](#what-has-been-tested).
 
-Quark is a desktop IDE for **Rust**, **Python** and **JavaScript/TypeScript**
-(on Node.js and Bun). It is built with [Tauri], [Leptos] and
+Quark is a desktop IDE for **Rust**, **Go**, **Python** and
+**JavaScript/TypeScript** (on Node.js and Bun). It is built with [Tauri], [Leptos] and
 [Tailwind CSS]: the backend is Rust, and the interface is Rust compiled to
 WebAssembly. **No JavaScript runs in the IDE's interface** — not a framework,
 not an editor component, not a single npm package.
@@ -25,28 +25,41 @@ not an editor component, not a single npm package.
 
 - **A code editor written from scratch in Rust**: multiple cursors, find and
   replace with regular expressions, bracket matching, auto-indent, comment
-  toggling, snippets, undo history, a minimap, indentation guides, syntax
-  highlighting for some twenty languages.
-- **Language intelligence** for all three languages: diagnostics as you type
+  toggling, snippets, undo history, code folding, word wrap, a minimap,
+  indentation guides, syntax highlighting for some twenty languages. TOML,
+  YAML and JSON are highlighted by real parsers, so a key looks like a key
+  and a mistake is marked where it is. Two editors fit side by side: move a
+  tab across with Ctrl+\ or by dragging it, or open a file to the side from
+  the Explorer.
+- **A file tree you rearrange by dragging**: onto a folder to move something
+  into it, or onto the empty part of the tree — or the strip that appears at
+  its foot while you drag — to move it to the top level.
+- **Language intelligence** for all four languages: diagnostics as you type
   (unused code is drawn faded), completion, hover documentation, signature
   help, inlay hints, go to definition, type definition and implementations,
   find references, rename (across files, moving files where needed),
   formatting in your project's own style, code actions, an outline, and
-  symbol search.
+  symbol search. **Go back** (Alt+Left, or the mouse's back button) returns
+  to where you were before a jump.
 - **Run and build buttons that work out what to do.** Quark detects Cargo
-  packages, Python scripts and projects, and `package.json` scripts, puts a
-  **Run** marker next to every `main` function and test, and lets you describe
-  your own tasks in `.quark/tasks.toml`.
+  packages, Go modules and their programs, Python scripts and projects, and
+  `package.json` scripts, puts a **Run** marker next to every `main` function,
+  test and benchmark, and lets you describe your own tasks in
+  `.quark/tasks.toml`.
 - **A debugger**: breakpoints (conditional and log points too), stepping, the
   call stack, variables, watch expressions and a debug console.
-- **A test explorer** for `cargo test`, pytest and unittest, `bun test`,
-  `node --test`, Vitest and Jest.
+- **A test explorer** for `cargo test`, `go test`, pytest and unittest,
+  `bun test`, `node --test`, Vitest and Jest.
 - **Source control** like you know it: stage, unstage, discard, commit, amend,
   branches, fetch, pull, push, stash, history, and a diff view. Changed lines
   are marked in the editor's gutter, and Quark can show who last changed the
-  line you are on.
+  line you are on. The assistant's model writes the commit message for you
+  when you ask it to.
 - **Integrated terminals**, a run log, a Problems panel and project-wide
-  search and replace. Ctrl-click a file name in any output —
+  search and replace. A terminal keeps what scrolled away (5000 lines unless
+  you change it), and what you select stays selected while you scroll, also
+  beyond what the window shows: Ctrl+Shift+C copies it, and so does Ctrl+C
+  while something is selected. Ctrl-click a file name in any output —
   `src/main.rs:41:9`, a Python traceback — and Quark opens it there.
 - **Markdown preview** (side by side or alone) and an **image viewer**.
 - **An AI assistant** with its own harness: add as many OpenAI-compatible and
@@ -56,10 +69,20 @@ not an editor component, not a single npm package.
   files, run commands and check diagnostics — asking you first, if you want.
   Type `@` in a message to hand it a file or a folder and `$` to call a
   **skill**; connect **MCP servers** for more tools, or let it connect one
-  itself.
+  itself. Give it a **goal** with `/goal` and it works until the goal is met,
+  keeping a list of subtasks you can follow and handing work that stands on
+  its own to **subagents**; send it messages while it works, and **steer** it
+  with one when it is going the wrong way. It follows the project's
+  [`AGENTS.md`][AGENTS.md convention].
+- **Claude Code and Codex in their own harness.** If you use Anthropic's or
+  OpenAI's coding agent, Quark finds it and adds it to the assistant: the
+  agent runs as it does in your terminal, with its own tools, sign-in and
+  settings, and Quark shows what it does, asks you what it asks, and lets you
+  undo its edits. They are spoken to through the [Agent Client Protocol].
 - **An embedded browser pane** for trying out the web application you are
   working on. The assistant can drive it too: open a page, click, type, read
-  the console.
+  the console. Pin notes to what you see on the page and hand them to the
+  assistant.
 - **Material Design 3 Expressive**, light and dark (following your system),
   with an accent colour of your choice: six "flavours" or any colour from the
   picker. Every panel can be dragged to another side; Settings has a button to
@@ -72,9 +95,10 @@ not an editor component, not a single npm package.
 | Language                 | Diagnostics, completion, navigation               | Formatting          | Run and test                         | Debugging             |
 | ------------------------ | ------------------------------------------------- | ------------------- | ------------------------------------ | --------------------- |
 | Rust                     | [rust-analyzer]                                   | rustfmt (through rust-analyzer) | Cargo                    | gdb, lldb-dap, CodeLLDB |
+| Go                       | [gopls], with the checks of `go vet` and [staticcheck] as its linter | gofmt (through gopls) | `go build`, `go vet`, `go run` for every program of a module, `go test`, benchmarks | [Delve] |
 | Python                   | Built in ([Ruff]'s parser, linter and type model); optionally ty, basedpyright, Pyright or python-lsp-server | Built in (Ruff's formatter) | The interpreter of your virtual environment, uv, pytest, unittest | debugpy |
 | JavaScript and TypeScript | Built in ([oxc]'s parser and semantic analysis); optionally typescript-language-server, vtsls or tsgo | Built in ([Biome]'s formatter, following `.editorconfig`, Prettier or Biome settings) | Node.js and Bun, `package.json` scripts, Vitest, Jest | Built in (the runtimes' inspector protocol) |
-| JSON, TOML               | Built in                                          | Built in            |                                      |                       |
+| JSON, TOML, YAML         | Built in: highlighting by a parser of each format, and mistakes marked as you type | Built in (JSON and TOML) |                               |                       |
 
 Wherever a Rust library does the job, Quark uses it in-process instead of
 starting a program: parsing, linting, formatting, searching (ripgrep's
@@ -106,6 +130,8 @@ missing:
 | `git`                        | Network operations (fetch, pull, push), commits, stashes | Your package manager, or [git-scm.com] |
 | `rust-analyzer`, `cargo`     | Rust intelligence, building, running, tests | `rustup component add rust-analyzer`                  |
 | `gdb` 14 or newer (built with Python), `lldb-dap` (`lldb-vscode` in older LLVM) or CodeLLDB | Debugging Rust and other native programs | Your package manager; CodeLLDB is found on the `PATH` or in its VS Code extension. With gdb, `rust-gdb` from the Rust toolchain is used when present, for readable Rust values |
+| `go`, `gopls`                | Go intelligence, linting, formatting, building, running, tests | [go.dev/dl], then `go install golang.org/x/tools/gopls@latest`. Quark also looks where `go install` puts programs (`GOBIN`, `GOPATH/bin`, `~/go/bin`) |
+| `dlv` ([Delve]) 1.7.3 or newer | Debugging Go                            | `go install github.com/go-delve/delve/cmd/dlv@latest`   |
 | `python3`                    | Running and testing Python                | Your package manager, or [uv]                           |
 | `debugpy`                    | Debugging Python                          | `pip install debugpy` in the project's environment      |
 | `node` and/or `bun`          | Running, testing and debugging JavaScript and TypeScript. Node.js runs TypeScript from version 22.18; `.jsx` and `.tsx` files are debugged with Bun | [nodejs.org], [bun.sh] |
@@ -113,6 +139,7 @@ missing:
 | A Python language server     | Type-aware Python features beyond the built-in analysis | `uv tool install ty`, or `npm install -g pyright` |
 | A TypeScript language server | Type-aware TypeScript features beyond the built-in analysis | `npm install -g typescript-language-server typescript` |
 | [Ollama]                     | Running models for the assistant on your machine | [ollama.com]                                     |
+| `claude` ([Claude Code]) and/or `codex` ([Codex]) | The agents that work in their own harness. Each is spoken to through a small adapter, which Quark starts when it is installed and otherwise has `npx` or `bunx` fetch and run | Install and sign in to the agent as its documentation says. For the adapters, [nodejs.org] is enough; `npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp` installs them for good |
 | Whatever an MCP server is started with (`npx`, `uvx`, `docker` …) | MCP servers that run as programs on your machine; servers reached over the network need nothing | [nodejs.org], [uv], or what the server's documentation names |
 
 ## Building from source
@@ -168,6 +195,20 @@ command = "cargo clippy --all-targets && cargo fmt --check"
 shell = true
 ```
 
+The debugger is chosen by what `program` is; `adapter` names one when the
+choice is yours to make (`gdb`, `lldb-dap`, `codelldb`, `debugpy`, `delve`,
+`node`, `bun`). For Go, `program` is the directory of a package or a `.go`
+file — Delve builds it, outside your project — or an executable that is
+built already, and `tests = true` debugs the package's tests instead of its
+program:
+
+```toml
+[debug]
+adapter = "delve"
+program = "./cmd/server"
+args = ["--port", "8080"]
+```
+
 ## The assistant and your data
 
 The assistant talks only to the providers you add, with the keys you give it.
@@ -186,8 +227,168 @@ box, in Settings, or with *Assistant: Toggle YOLO mode* in the command palette;
 while it is on the message box says so. Switching it on while the assistant
 waits for an answer lets the waiting action go ahead.
 
+Whatever the setting, what the assistant's file tools changed can be taken
+back: a bar above the message box says how many files the last turn changed,
+and **Undo** puts them back as they were before it (**Redo** brings the
+changes back). Turns are undone newest first. This covers the files the
+assistant edited, created, moved or deleted itself, not what a command it ran
+did to others; version control is still the net under everything.
+
 "Sign in with ChatGPT" registers Quark as your own client with OpenAI's
 accounts service and uses the access your plan includes.
+
+### Claude Code and Codex, in their own harness
+
+Quark's assistant has a harness of its own: its tools, its prompts, its way of
+asking. [Claude Code] and [Codex] come with theirs, and if you use one of
+them you may want exactly that — the agent as it behaves in your terminal,
+with the plan you already pay for. Quark looks for `claude` and `codex` when
+it starts and adds each one it finds to the assistant's providers, with its
+logo; **Settings → Providers** shows what was found, in which version, and
+how it is started. An agent you remove stays removed.
+
+Such an agent is not sent requests the way a model is. Quark starts the
+agent's program and speaks the [Agent Client Protocol] with it, through the
+adapters the protocol's project publishes for the two
+(`@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`):
+an adapter that is installed is started directly, otherwise `npx` or `bunx`
+fetches and runs it, which takes a moment the first time. Any other agent
+that speaks the protocol can be added with the command that starts it.
+
+- **Sign-in and settings are the agent's own.** Quark never sees a key: sign
+  in as the agent's documentation says (`/login` in `claude`, `codex login`).
+  The models, the effort levels and the slash commands the message box offers
+  are the ones the agent reports.
+- **What it may do without asking follows your setting.** In Ask mode the
+  agent is put into its planning or read-only mode; in Agent mode "Ask every
+  time", "Edit files freely, ask for commands" and "Never ask" select the
+  agent's matching mode (for Claude Code `default`, `acceptEdits` and
+  `bypassPermissions`). What the agent still asks is answered by the same
+  setting where that says yes, and put to you otherwise, with the answers
+  the agent offers.
+- **Files go through Quark** where the agent supports it: it reads what is in
+  your editor, unsaved changes included, and the files it writes can be
+  undone with the turn, like the built-in assistant's.
+- **A conversation is a session of the agent's**, taken up again after a
+  restart where the agent can do that. An agent that joins a conversation
+  begun with another model is told what was said in it so far.
+- **What goes where.** Your messages and what the agent reads go to the
+  agent's own service, under its terms, not through Quark's providers.
+
+### Project instructions: `AGENTS.md`
+
+Quark follows the [AGENTS.md convention]: a Markdown file at the root of a
+project that tells coding agents how to work there — how to build, what to
+run before finishing, what never to do. The built-in assistant is given the
+root file with every request (`CLAUDE.md` when there is no `AGENTS.md`) and
+is told which directories have an `AGENTS.md` of their own; the moment it
+touches a file below one of those, it is handed that file, because for any
+file the closest `AGENTS.md` counts. What you say in the conversation
+outranks all of them, and subagents get the same instructions.
+
+Agents in their own harness read the files themselves where their harness
+does (Codex). Claude Code reads `CLAUDE.md`; when a project has an `AGENTS.md`
+that its `CLAUDE.md` does not already bring along, Quark hands it over when
+the session opens. Files that Git ignores are nobody's instructions, and at
+most 32 KiB of one file is passed on.
+
+### Subagents and task lists
+
+For work of more than a few steps the built-in assistant writes its subtasks
+down: the list shows in the conversation as a checklist, and again whenever
+a subtask is begun or done, while the lists it replaces fold down to their
+headings. The plan of an agent in its own harness is shown the same way. A
+subtask that stands on its own — a question to look into
+across many files, a change that needs nothing from the others — can be
+handed to a **subagent**: a second assistant with a fresh context and the
+same model and tools, of which several can work at once. Only its report
+comes back into the conversation; its card shows the task it was given, the
+steps it took and the report. A
+subagent is bound by what you allow the assistant, and since it has nobody to
+ask, whatever would need your consent is refused to it.
+
+### While it works: waiting messages and steering
+
+You do not have to wait for the assistant to finish before you write the next
+message. What you send while it works waits its turn, listed above the message
+box, and is sent when the turn in progress has ended well; a waiting message
+can be taken back into the box or dropped. Pressing **Steer** on one interrupts
+the assistant instead: it stops what it is doing — a running command included —
+and reads your message at once, told that it was interrupted, so that it
+carries on with the task in the light of what you said. After a turn that
+failed or that you stopped, what waits stays where it is until you send it.
+
+### Goals: `/goal`
+
+`/goal` followed by what has to be true keeps the assistant at work until it
+is:
+
+```text
+/goal the tests pass and `cargo clippy` is clean
+```
+
+Whenever the assistant ends a turn without having said that the goal is met —
+with what shows it — or that it cannot be met, Quark sends it back to work.
+The bar above the message box shows the goal, the round, and how it ended.
+`/goal clear` or **End goal** stops it; stopping the assistant pauses the
+goal, and your next message takes it up again. Work on a goal pauses by itself
+after 30 rounds, and it needs Agent mode: an assistant that cannot act cannot
+get anywhere.
+
+Working on a goal, the assistant begins by breaking it into subtasks, keeps
+that list current so that you see where the work stands, hands subtasks that
+stand on their own to subagents, and asks you — with [questions](#questions)
+— when a decision on the way is yours to make, instead of guessing.
+
+With Claude Code or Codex the round-keeping is not Quark's: what begins with
+a slash goes to the agent as it is, and an agent that has a `/goal` of its
+own follows it in its own way.
+
+### Questions
+
+When a decision is yours to make and the assistant cannot settle it from your
+request or the code, it can ask: up to four questions in one go, each with a
+few options and, always, a field in which you write an answer of your own.
+The turn waits for you; **Skip** leaves the decision to the assistant.
+
+### After closing Quark
+
+The conversation that was open comes back with its folder. If Quark was closed
+while the assistant was working, the work is taken up again where it stopped:
+the model is told that what was under way was cut off and to check before
+relying on it, and what it may do without asking stays as you set it.
+**Settings → Assistant → Take up interrupted work** switches this off.
+
+### Notes on a page
+
+In the browser panel, the comment button lets you click anything on the page
+and pin a note to it: "make this blue", "this label is wrong". The notes are
+listed in the panel, numbered like their marks on the page, and **Send to the
+assistant** hands them over with your next message, each with the element it
+is pinned to and a CSS selector that finds it. While notes are being taken,
+clicks on the page pin notes instead of doing what clicks do; Escape ends it.
+
+### Commit messages
+
+The sparkle in the commit message box of the Source Control panel asks the
+model chosen in the Assistant panel to write the message. It is sent what the
+commit would record — the staged changes, or every change to a tracked file
+when nothing is staged — as a diff of at most some fifty thousand characters
+(lock files and other generated files are named without their lines), and the
+subjects of the repository's latest commits, whose style it is asked to keep.
+Nothing is committed: the message appears in the box for you to read and
+change, and pressing the button again while it writes stops it.
+
+Quark does not sign the model's name under your commits unless you ask it
+to. **Settings → Source control → Credit the model** ends the messages the
+assistant writes — these, and those of commits it makes itself in Agent mode
+— with a line such as `Co-Authored-By: GPT-5`. The line is yours to change;
+`{model}` stands for the model's name, and hosting sites show a co-author
+only when an address follows it:
+
+```text
+Co-Authored-By: {model} <noreply@example.com>
+```
 
 ![The assistant asking before it edits a file](assets/screenshots/assistant.png)
 
@@ -279,7 +480,7 @@ it.
 | Crate            | Role                                                                 |
 | ---------------- | -------------------------------------------------------------------- |
 | `quark-protocol` | The data types shared by the backend and the interface               |
-| `quark-syntax`   | Incremental syntax highlighting                                      |
+| `quark-syntax`   | Incremental syntax highlighting; TOML, YAML and JSON through parsers |
 | `quark-editor`   | The editing model: rope buffer, cursors, undo, find, snippets        |
 | `quark-theme`    | Material Design 3 colour schemes from an accent colour               |
 | `quark-proc`     | Finding tools and starting processes                                 |
@@ -287,10 +488,10 @@ it.
 | `quark-term`     | Pseudo-terminals                                                     |
 | `quark-run`      | Build and run detection, `.quark/tasks.toml`, the test explorer      |
 | `quark-git`      | Source control                                                       |
-| `quark-analysis` | Native Python and JavaScript/TypeScript analysis                     |
+| `quark-analysis` | Native Python and JavaScript/TypeScript analysis; JSON, TOML and YAML checks |
 | `quark-lang`     | Documents, the language server client, the facade over native analysis |
-| `quark-debug`    | Debug Adapter Protocol client; inspector bridge for Node.js and Bun  |
-| `quark-ai`       | The assistant's harness: providers, sessions, tools, skills, MCP servers, the agent loop |
+| `quark-debug`    | Debug Adapter Protocol client (gdb, LLDB, debugpy, Delve); inspector bridge for Node.js and Bun |
+| `quark-ai`       | The assistant's harness: providers, sessions, tools, subagents, skills, MCP servers, the agent loop; the Agent Client Protocol client for agents with a harness of their own |
 | `src-tauri`      | The desktop shell: commands that forward to the crates above         |
 | `src-ui`         | The interface (Leptos, compiled to WebAssembly)                      |
 
@@ -301,14 +502,21 @@ The rules of the project — above all, no JavaScript in the interface — are i
 
 Quark is developed on Linux, and that is where it has been exercised: the
 crates have more than a thousand tests, among them end-to-end tests against
-the real rust-analyzer, gdb, Node.js and debugpy. The application itself has
+the real rust-analyzer, gopls, gdb, Delve, Node.js and debugpy, and `go test`
+itself. The parsers behind the highlighting of TOML, YAML and JSON were fed
+750,000 damaged documents without one of them failing. The application itself has
 been driven on Linux through WebDriver, with real input against the real
 backend: editing with rust-analyzer, building and running, the test explorer,
-a debugging session with gdb, committing, the terminal, the assistant against
-an OpenAI-compatible server, and the browser pane. The assistant's `@` and `$`
+a debugging session with gdb, a Go module with gopls, `go test` and a
+debugging session with Delve, committing, the terminal, the assistant against
+an OpenAI-compatible server — its subagents, task lists, goals and questions
+included — and the browser pane. The assistant's `@` and `$`
 completion, its skills and its MCP servers were driven the same way, against
 MCP servers started as programs; servers reached over HTTP are covered by the
 crate's tests, for the current protocol (2026-07-28) and the ones before it.
+The Agent Client Protocol client is tested against a scripted agent, and it
+was tried in the application with Claude Code and Codex through their
+adapters, on Linux; other agents that speak the protocol have not been tried.
 
 The code that exists only for Windows is type-checked and linted on every
 change (for the crates that need no C toolchain to check), but it has not
@@ -351,7 +559,15 @@ repository's Actions secrets for release builds.
 - The "official" Rust libraries for the model APIs are the community's:
   [async-openai] and [ollama-rs]. Neither OpenAI nor Ollama publishes a Rust
   SDK of its own. MCP servers are spoken to through the protocol's official
-  Rust SDK, [rmcp] (Apache License 2.0).
+  Rust SDK, [rmcp] (Apache License 2.0), and agents through the Agent Client
+  Protocol's, [agent-client-protocol] (Apache License 2.0).
+- The marks shown beside Claude Code and Codex are from [Simple Icons] (CC0
+  1.0). The names and logos are their owners' trademarks; they are shown to
+  say which agent an entry starts, and Quark is not affiliated with or
+  endorsed by Anthropic or OpenAI.
+- TOML, YAML and JSON are read by [toml_parser] (the parser of the `toml`
+  crate), [saphyr-parser] and [jsonc-parser] (MIT License; the first two
+  alternatively under the Apache License 2.0).
 - Quark stands on [Tauri], [Leptos], [Ruff], [oxc], [Biome], [gitoxide], ripgrep's
   crates, `ropey`, `vt100`, `pulldown-cmark`, `material-colors` and many more.
   Thank you.
@@ -369,6 +585,10 @@ Copyright (C) 2026 James David Clarke
 [Leptos]: https://leptos.dev/
 [Tailwind CSS]: https://tailwindcss.com/
 [rust-analyzer]: https://rust-analyzer.github.io/
+[gopls]: https://go.dev/gopls/
+[staticcheck]: https://staticcheck.dev/
+[Delve]: https://github.com/go-delve/delve
+[go.dev/dl]: https://go.dev/dl/
 [Ruff]: https://docs.astral.sh/ruff/
 [oxc]: https://oxc.rs/
 [Biome]: https://biomejs.dev/
@@ -376,6 +596,15 @@ Copyright (C) 2026 James David Clarke
 [uv]: https://docs.astral.sh/uv/
 [Model Context Protocol]: https://modelcontextprotocol.io/
 [rmcp]: https://github.com/modelcontextprotocol/rust-sdk
+[Agent Client Protocol]: https://agentclientprotocol.com/
+[agent-client-protocol]: https://crates.io/crates/agent-client-protocol
+[AGENTS.md convention]: https://agents.md/
+[Claude Code]: https://claude.com/claude-code
+[Codex]: https://developers.openai.com/codex
+[Simple Icons]: https://simpleicons.org/
+[toml_parser]: https://crates.io/crates/toml_parser
+[saphyr-parser]: https://crates.io/crates/saphyr-parser
+[jsonc-parser]: https://crates.io/crates/jsonc-parser
 [Ollama]: https://ollama.com/
 [ollama.com]: https://ollama.com/
 [git-scm.com]: https://git-scm.com/

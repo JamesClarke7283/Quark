@@ -373,9 +373,12 @@ pub fn unique_token(test: &str) -> String {
     )
 }
 
-/// The canonical form of a path, as debuggers report it.
+/// The canonical form of a path, as debuggers report it: links resolved,
+/// and on Windows without the `\\?\` prefix `std::fs::canonicalize` puts in
+/// front, which no debugger or runtime understands (Node fails to start a
+/// script named that way).
 pub fn real(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Wait, without an async runtime, until none of `pids` exists any more.

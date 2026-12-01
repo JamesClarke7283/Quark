@@ -190,9 +190,12 @@ impl Sandbox {
         self.dir.path()
     }
 
-    /// A path below the directory.
+    /// A path below the directory. `name` is written with `/` and spelt
+    /// the platform's way in the result, as the paths Quark reports are.
     pub fn join(&self, name: &str) -> PathBuf {
-        self.path().join(name)
+        let mut path = self.path().to_path_buf();
+        path.extend(name.split('/'));
+        path
     }
 
     /// A new repository with one identity configured, in the sub-directory
@@ -334,6 +337,17 @@ impl TestRepo {
     pub fn changes(&self) -> Vec<(String, Option<GitChange>, Option<GitChange>)> {
         summarize(&self.status().files)
     }
+}
+
+/// Whether a file can be called `name` (or, with `/`, be at that path) on
+/// this system. Windows has no file names with `* ? " < > |`, a colon or a
+/// control character in them, so the tests about such names leave them out
+/// there.
+pub fn nameable(name: &str) -> bool {
+    !cfg!(windows)
+        || !name
+            .chars()
+            .any(|c| c.is_control() || r#"*?"<>|:"#.contains(c))
 }
 
 /// Status entries as `(rel_path, staged, unstaged)`.

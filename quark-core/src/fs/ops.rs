@@ -29,6 +29,9 @@ pub fn create_file(path: &Path) -> Result<()> {
     {
         Ok(_) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(already_exists(path)),
+        // Windows refuses a file where a folder is with "access is denied",
+        // which would keep from the user what is in the way.
+        Err(_) if fs::symlink_metadata(path).is_ok() => Err(already_exists(path)),
         Err(err) => Err(io_error("create", path, &err)),
     }
 }
@@ -574,6 +577,7 @@ mod tests {
         // A folder of that name is in the way just the same.
         let err = create_file(&dir.path().join("src")).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert!(err.message.contains("already exists"), "{}", err.message);
 
         let err = create_file(Path::new("/")).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput);

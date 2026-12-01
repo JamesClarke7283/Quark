@@ -34,3 +34,8 @@ tokio-tungstenite = "0.30.0"
 # signals for stopping process trees (see `process.rs`).
 rustix = { version = "1.1.6", features = ["pty", "termios", "fs", "process"] }
 
+[dev-dependencies]
+# Canonical paths without the `\\?\` prefix Windows adds: the tests hand
+# their paths to Node, debugpy and GDB, none of which understands it.
+dunce = "1.0.5"
+

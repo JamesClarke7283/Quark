@@ -35,3 +35,6 @@ percent-encoding = "2.3.2"
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
+# Canonical paths without the `\\?\` prefix Windows adds, which no language
+# server reports.
+dunce = "1.0.5"

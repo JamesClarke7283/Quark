@@ -1,0 +1,11 @@
+# Text has LF line endings in the working tree on every system. Git for
+# Windows would otherwise check files out with CRLF, and what Quark builds in
+# or compares with what it generates (style sheets, presets, the samples of
+# the tests) would differ there from everywhere else.
+* text=auto eol=lf
+
+# Never text, whatever their content looks like.
+*.png binary
+*.ico binary
+*.icns binary
+*.woff2 binary

@@ -10,7 +10,7 @@ use quark_protocol::{
     git::GitChange::{Added, Conflicted, Deleted, Modified, Renamed, Untracked},
 };
 
-use crate::support::{Sandbox, TestRepo, change, require_git};
+use crate::support::{Sandbox, TestRepo, change, nameable, require_git};
 
 fn paths(repo: &TestRepo, rel_paths: &[&str]) -> Vec<PathBuf> {
     rel_paths
@@ -141,57 +141,67 @@ fn directories_and_odd_names_are_staged_literally() {
     repo.write("seed.txt", "seed\n");
     repo.commit_all("initial");
 
-    let names = [
+    // Names Git could take for an option, a pattern or a pathspec with
+    // magic. Windows cannot hold the last two, which stay out there.
+    let star = nameable("*.txt");
+    let names: Vec<&str> = [
         "-dash.txt",
         "--all",
         "with space.txt",
         "ünï cödé/日本語.txt",
         "*.txt",
         ":(top)",
-    ];
-    for name in names {
+    ]
+    .into_iter()
+    .filter(|name| nameable(name))
+    .collect();
+    for name in &names {
         repo.write(name, "one\n");
     }
     repo.write("plain.txt", "one\n");
     repo.write("folder/x.txt", "x\n");
     repo.write("folder/sub/y.txt", "y\n");
 
-    // A file called `*.txt` is that file, not a pattern.
-    stage(&repo, &["*.txt"]);
-    assert_eq!(repo.changes().iter().filter(|c| c.1.is_some()).count(), 1);
-    assert!(repo.changes().contains(&change("*.txt", Some(Added), None)));
-    assert!(
-        repo.changes()
-            .contains(&change("plain.txt", None, Some(Untracked)))
-    );
+    if star {
+        // A file called `*.txt` is that file, not a pattern.
+        stage(&repo, &["*.txt"]);
+        assert_eq!(repo.changes().iter().filter(|c| c.1.is_some()).count(), 1);
+        assert!(repo.changes().contains(&change("*.txt", Some(Added), None)));
+        assert!(
+            repo.changes()
+                .contains(&change("plain.txt", None, Some(Untracked)))
+        );
+    }
 
-    stage(
-        &repo,
-        &[
-            "-dash.txt",
-            "--all",
-            "with space.txt",
-            "ünï cödé/日本語.txt",
-            ":(top)",
-        ],
-    );
+    let rest: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| *name != "*.txt")
+        .collect();
+    stage(&repo, &rest);
     let staged: Vec<String> = repo
         .changes()
         .into_iter()
         .filter(|c| c.1 == Some(Added))
         .map(|c| c.0)
         .collect();
-    assert_eq!(
-        staged,
-        [
-            "*.txt",
-            "--all",
-            "-dash.txt",
-            ":(top)",
-            "with space.txt",
-            "ünï cödé/日本語.txt"
-        ]
-    );
+    // In the order of a status: by the bytes of the path.
+    let mut expected = names.clone();
+    expected.sort_unstable();
+    assert_eq!(staged, expected);
+    if star {
+        assert_eq!(
+            staged,
+            [
+                "*.txt",
+                "--all",
+                "-dash.txt",
+                ":(top)",
+                "with space.txt",
+                "ünï cödé/日本語.txt"
+            ]
+        );
+    }
 
     // A directory stands for everything in it — as reported by status, with
     // its trailing slash, too.
@@ -210,15 +220,21 @@ fn directories_and_odd_names_are_staged_literally() {
             .contains(&change("folder/x.txt", Some(Added), None))
     );
 
-    unstage(&repo, &["folder", "*.txt", "--all"]);
+    let mut dropped = vec!["folder", "--all"];
+    if star {
+        dropped.push("*.txt");
+    }
+    unstage(&repo, &dropped);
     assert!(
         repo.changes()
             .contains(&change("folder/", None, Some(Untracked)))
     );
-    assert!(
-        repo.changes()
-            .contains(&change("*.txt", None, Some(Untracked)))
-    );
+    if star {
+        assert!(
+            repo.changes()
+                .contains(&change("*.txt", None, Some(Untracked)))
+        );
+    }
     assert!(
         repo.changes()
             .contains(&change("--all", None, Some(Untracked)))

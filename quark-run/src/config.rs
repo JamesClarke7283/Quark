@@ -685,6 +685,19 @@ mod tests {
         )
     }
 
+    /// The folder these tests pretend is open. It has to be absolute on
+    /// every platform, and on Windows a path without a drive is not.
+    fn work() -> PathBuf {
+        PathBuf::from(if cfg!(windows) { r"C:\work" } else { "/work" })
+    }
+
+    /// `rel`, written with `/`, below [`work`], spelt the platform's way.
+    fn at(rel: &str) -> String {
+        let mut path = work();
+        path.extend(rel.split('/').filter(|part| !part.is_empty()));
+        util::path_str(&path)
+    }
+
     const FULL: &str = r#"
 [build]
 command = "cargo build --release"
@@ -729,7 +742,7 @@ kind = "test"
 
     #[test]
     fn every_section_becomes_a_task_in_its_list() {
-        let root = Path::new("/work");
+        let root = &work();
         let tasks = tasks_from(root, None, FULL);
         assert_eq!(tasks.errors, Vec::<String>::new());
         assert!(tasks.has_build);
@@ -745,7 +758,7 @@ kind = "test"
         assert_eq!(build.kind, TaskKind::Build);
         assert_eq!(build.program, "cargo");
         assert_eq!(build.args, ["build", "--release"]);
-        assert_eq!(build.cwd.as_deref(), Some("/work"));
+        assert_eq!(build.cwd, Some(at("")));
         assert_eq!(build.detail, "cargo build --release");
         assert_eq!(build.source, ".quark");
         assert!(build.debug.is_none());
@@ -756,18 +769,18 @@ kind = "test"
             run.args,
             ["run", "--release", "--", "--port", "8080", "two words"]
         );
-        assert_eq!(run.cwd.as_deref(), Some("/work/server"));
+        assert_eq!(run.cwd, Some(at("server")));
         assert_eq!(run.env["RUST_LOG"], "debug");
-        assert_eq!(run.env["ROOT"], "/work");
+        assert_eq!(run.env["ROOT"], at(""));
         assert_eq!(run.detail, "cargo run --release -- --port 8080 'two words'");
 
         // `[debug]` rides on `[run]`.
         let debug = run.debug.as_deref().unwrap();
         assert_eq!(debug.name, "server");
         assert_eq!(debug.adapter, "gdb");
-        assert_eq!(debug.program, "/work/target/debug/server");
+        assert_eq!(debug.program, at("target/debug/server"));
         assert_eq!(debug.args, ["--port", "8080"]);
-        assert_eq!(debug.cwd.as_deref(), Some("/work/server"));
+        assert_eq!(debug.cwd, Some(at("server")));
         assert_eq!(debug.env["MODE"], "debug");
         assert!(debug.stop_on_entry);
         assert_eq!(
@@ -795,7 +808,7 @@ kind = "test"
 
     #[test]
     fn debug_without_run_is_a_task_of_its_own() {
-        let root = Path::new("/work");
+        let root = &work();
         let tasks = tasks_from(
             root,
             None,
@@ -807,19 +820,19 @@ kind = "test"
         let task = &tasks.custom[0];
         assert_eq!(task.id, "quark:debug");
         assert_eq!(task.label, "Debug (tasks.toml)");
-        assert_eq!(task.program, "/work/main.py");
+        assert_eq!(task.program, at("main.py"));
         assert_eq!(task.args, ["--fast"]);
-        assert_eq!(task.cwd.as_deref(), Some("/work"));
+        assert_eq!(task.cwd, Some(at("")));
         let debug = task.debug.as_deref().unwrap();
         assert_eq!(debug.adapter, "");
-        assert_eq!(debug.program, "/work/main.py");
+        assert_eq!(debug.program, at("main.py"));
         assert_eq!(debug.pre_command, None);
         assert!(!debug.stop_on_entry);
     }
 
     #[test]
     fn variables_expand_in_command_cwd_and_env() {
-        let root = Path::new("/work");
+        let root = &work();
         let active = root.join("src").join("my file.test.py");
         let text = r#"
 [run]
@@ -839,30 +852,31 @@ shell = true
             run.args,
             [
                 // One argument although the path has a space.
-                "/work/src/my file.test.py",
+                at("src/my file.test.py").as_str(),
                 "--name=my file.test",
                 "my file.test.py",
                 ".py",
                 &util::path_str(Path::new("src").join("my file.test.py").as_path()),
-                "/work",
+                at("").as_str(),
                 "from-env",
                 "x",
                 "${HOME}",
                 "${unclosed",
             ]
         );
-        assert_eq!(run.cwd.as_deref(), Some("/work/src"));
-        assert_eq!(run.env["TARGET"], "/work/out");
+        assert_eq!(run.cwd, Some(at("src")));
+        // A value is text: what a variable stands for is put in as it is.
+        assert_eq!(run.env["TARGET"], format!("{}/out", at("")));
         assert_eq!(run.env["KEEP"], "${NOT_OURS:-default}");
         assert_eq!(
             tasks.test[0].detail,
-            "pytest /work/src/my file.test.py | tee work.log"
+            format!("pytest {} | tee work.log", at("src/my file.test.py"))
         );
     }
 
     #[test]
     fn tasks_that_need_a_file_wait_for_one() {
-        let root = Path::new("/work");
+        let root = &work();
         let text = r#"
 [build]
 command = "make"
@@ -893,8 +907,8 @@ env = { F = "${relativeFile}" }
         let active = root.join("a.py");
         let with = tasks_from(root, Some(&active), text);
         assert_eq!(with.run.len(), 1);
-        assert_eq!(with.run[0].args, ["/work/a.py"]);
-        assert_eq!(with.run[0].debug.as_deref().unwrap().program, "/work/a.py");
+        assert_eq!(with.run[0].args, [at("a.py")]);
+        assert_eq!(with.run[0].debug.as_deref().unwrap().program, at("a.py"));
         assert_eq!(with.custom.len(), 2);
         // The identifier is the same whether or not it is available.
         assert_eq!(with.run[0].id, "quark:run");
@@ -994,25 +1008,20 @@ command = "./nope/tool"
 "#;
         let tasks = tasks_from(root, None, text);
         assert_eq!(tasks.errors, Vec::<String>::new());
-        assert_eq!(
-            tasks.build[0].program,
-            util::path_str(&root.join("scripts/build.sh"))
-        );
+        let script = util::path_str(&root.join("scripts").join("build.sh"));
+        assert_eq!(tasks.build[0].program, script);
         // The detail stays as written.
         assert_eq!(tasks.build[0].detail, "./scripts/build.sh --fast");
         assert_eq!(
             tasks.run[0].program,
-            util::path_str(&root.join("web/bin/serve"))
+            util::path_str(&root.join("web").join("bin").join("serve"))
         );
         // Not in the task's directory: the workspace root is tried.
-        assert_eq!(
-            tasks.test[0].program,
-            util::path_str(&root.join("scripts/build.sh"))
-        );
+        assert_eq!(tasks.test[0].program, script);
         assert_eq!(tasks.custom[0].program, "build.sh");
         assert_eq!(
             tasks.custom[1].program,
-            util::path_str(&root.join("nope/tool"))
+            util::path_str(&root.join("nope").join("tool"))
         );
     }
 

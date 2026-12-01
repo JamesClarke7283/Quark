@@ -96,9 +96,15 @@ mod tests {
     use super::*;
     use crate::util::strs;
 
+    /// The folder these tests pretend is open. It has to be absolute on
+    /// every platform, and on Windows a path without a drive is not.
+    fn work() -> &'static Path {
+        Path::new(if cfg!(windows) { r"C:\work" } else { "/work" })
+    }
+
     #[test]
     fn identifiers_come_from_kind_command_and_directory() {
-        let root = Path::new("/work");
+        let root = work();
         let run = task(
             root,
             TaskKind::Run,
@@ -110,7 +116,7 @@ mod tests {
         );
         assert_eq!(run.id, "run:cargo run --bin 'my app'");
         assert_eq!(run.detail, "cargo run --bin 'my app'");
-        assert_eq!(run.cwd.as_deref(), Some("/work"));
+        assert_eq!(run.cwd, Some(util::path_str(root)));
         assert_eq!(run.label, "Run app");
         assert_eq!(run.source, "cargo");
         assert_eq!(run.kind, TaskKind::Run);
@@ -136,12 +142,12 @@ mod tests {
         );
         assert_eq!(build.id, "build:cargo run");
         assert_eq!(nested.id, "run:npm run dev @ web");
-        assert_eq!(nested.cwd.as_deref(), Some("/work/web"));
+        assert_eq!(nested.cwd, Some(util::path_str(&root.join("web"))));
     }
 
     #[test]
     fn programs_inside_the_working_directory_are_shown_relative() {
-        let root = Path::new("/work");
+        let root = work();
         let venv = root.join(".venv").join("bin").join("python");
         let spec = task(
             root,
@@ -153,13 +159,14 @@ mod tests {
             root,
         );
         assert_eq!(spec.program, util::path_str(&venv));
-        assert_eq!(
-            spec.detail,
-            format!(
-                "{} main.py",
-                util::path_str(Path::new(".venv").join("bin").join("python").as_path())
-            )
-        );
+        // In quotes on Windows: a backslash is only taken literally there
+        // by whatever reads the line back.
+        let shown = if cfg!(windows) {
+            r"'.venv\bin\python' main.py"
+        } else {
+            ".venv/bin/python main.py"
+        };
+        assert_eq!(spec.detail, shown);
         let system = task(
             root,
             TaskKind::Run,

@@ -267,6 +267,8 @@ parts of it on, and follow a project's `AGENTS.md`.
   error named (`SyntaxError: Unexpected token '='`) on Node 20 and 22 too.
   Those versions put the file and the line in front of the error, and that
   was what Quark showed.
+- On Windows, creating a file where a folder of that name is says that the
+  name is taken, as everywhere else, instead of "access is denied".
 - Closing or switching folders now asks what to do with unsaved changes, saves
   the outgoing session, resets stale breakpoints/language state, and drops old
   workspace documents in `quark-lang`.

@@ -150,8 +150,11 @@ pub(crate) fn command_line(program: &str, args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{EndReason, testing::Recorder};
+    #[cfg(unix)]
+    use crate::session::EndReason;
+    use crate::session::testing::Recorder;
 
+    #[cfg(unix)]
     fn console(recorder: &Recorder) -> String {
         recorder.output(1, OutputCategory::Console)
     }

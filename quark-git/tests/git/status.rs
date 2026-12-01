@@ -3,11 +3,9 @@
 
 //! `status`: every state the Source Control panel has to show.
 
-use quark_protocol::git::GitChange::{
-    Added, Conflicted, Deleted, Modified, Renamed, TypeChanged, Untracked,
-};
+use quark_protocol::git::GitChange::{Added, Conflicted, Deleted, Modified, Renamed, Untracked};
 
-use crate::support::{Sandbox, change, require_git};
+use crate::support::{Sandbox, change, nameable, require_git};
 
 #[test]
 fn a_directory_outside_any_repository_is_not_a_repository() {
@@ -227,30 +225,33 @@ fn names_with_spaces_unicode_and_leading_dashes() {
     require_git!();
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("odd names");
-    let names = [
+    let names: Vec<&str> = [
         "-dash.txt",
         "--option",
         "with space.txt",
         "ünï cödé/日本語.txt",
         "*.txt",
         "tab\there",
-    ];
-    for name in names {
+    ]
+    .into_iter()
+    .filter(|name| nameable(name))
+    .collect();
+    for name in &names {
         repo.write(name, "one\n");
     }
-    let mut expected: Vec<_> = vec![
-        change("*.txt", None, Some(Untracked)),
-        change("--option", None, Some(Untracked)),
-        change("-dash.txt", None, Some(Untracked)),
-        change("tab\there", None, Some(Untracked)),
-        change("with space.txt", None, Some(Untracked)),
-        change("ünï cödé/", None, Some(Untracked)),
-    ];
+    // A folder that is new is one entry, with a slash at its end.
+    let mut expected: Vec<_> = names
+        .iter()
+        .map(|name| match name.split_once('/') {
+            Some((folder, _)) => change(&format!("{folder}/"), None, Some(Untracked)),
+            None => change(name, None, Some(Untracked)),
+        })
+        .collect();
     expected.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(repo.changes(), expected);
 
     repo.commit_all("initial");
-    for name in names {
+    for name in &names {
         repo.write(name, "two\n");
     }
     let mut expected: Vec<_> = names
@@ -548,6 +549,8 @@ fn a_linked_work_tree_has_its_own_status() {
 #[cfg(unix)]
 #[test]
 fn a_file_replaced_by_a_link_changed_its_type() {
+    use quark_protocol::git::GitChange::TypeChanged;
+
     require_git!();
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("types");

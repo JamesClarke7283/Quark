@@ -234,7 +234,10 @@ mod tests {
 
     #[tokio::test]
     async fn killing_ends_a_process_that_would_not_stop() {
-        let mut launched = SystemPlatform.launch(&sh("sleep 600")).unwrap();
+        // `exec`, so that the process is the sleeper whatever shell `sh` is.
+        // A shell that starts its last command as a child (dash does) ends
+        // by itself once that child is gone, with a status of its own.
+        let mut launched = SystemPlatform.launch(&sh("exec sleep 600")).unwrap();
         launched.process.kill().await;
         let status = launched.process.wait().await;
         assert!(status.contains("signal"), "{status}");

@@ -6,13 +6,17 @@
 
 mod common;
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Instant};
+#[cfg(unix)]
+use std::time::Instant;
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use common::*;
 use quark_debug::DebugService;
+#[cfg(unix)]
+use quark_protocol::debug::OutputCategory;
 use quark_protocol::{
     ErrorKind,
-    debug::{DebugEvent, DebugSpec, OutputCategory, SessionState, SourceBreakpoint},
+    debug::{DebugEvent, DebugSpec, SessionState, SourceBreakpoint},
 };
 
 fn service() -> (Arc<DebugService>, Arc<Recorder>) {

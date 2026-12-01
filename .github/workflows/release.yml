@@ -109,6 +109,22 @@ jobs:
           cargo install --locked tauri-cli --version '=2.12.1'
           cargo install --locked trunk --version '=0.22.2'
 
+      # On 64-bit ARM Linux, Trunk fetches a wasm-bindgen that was built for
+      # a newer C library (GLIBC 2.38) than Ubuntu 22.04 has, and the build
+      # of the interface ends there. Trunk uses the wasm-bindgen it finds on
+      # PATH when that has the version Cargo.lock asks for, so it is built
+      # here. Building on a newer Ubuntu instead would make the packages
+      # need that newer system too.
+      - name: Build wasm-bindgen for Linux aarch64
+        if: matrix.platform == 'ubuntu-22.04-arm'
+        run: |
+          version=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          if [[ -z "$version" ]]; then
+            echo "::error::Cargo.lock does not name a version of wasm-bindgen."
+            exit 1
+          fi
+          cargo install --locked wasm-bindgen-cli --version "=$version"
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:

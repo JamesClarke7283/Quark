@@ -124,6 +124,14 @@ fn service() -> Option<(Arc<DebugService>, Arc<Recorder>)> {
         eprintln!("skipping: Cargo is not installed");
         return None;
     }
+    // GDB reads DWARF. What the MSVC toolchain writes instead (PDB) it does
+    // not, so the fixture built here would run without ever stopping; that
+    // toolchain's programs are debugged with LLDB, which Quark prefers on
+    // Windows.
+    if cfg!(target_env = "msvc") {
+        eprintln!("skipping: GDB cannot read the debug information the MSVC toolchain writes");
+        return None;
+    }
     Some((service, recorder))
 }
 
@@ -718,7 +726,11 @@ async fn a_failed_build_ends_the_session_with_an_error() {
     // The compiler's diagnostic is readable text, not JSON.
     let console = recorder.output(id, OutputCategory::Console);
     assert!(console.contains("mismatched types"), "{console}");
-    assert!(console.contains("src/main.rs:2"), "{console}");
+    let place = Path::new("src").join("main.rs");
+    assert!(
+        console.contains(&format!("{}:2", place.display())),
+        "{console}"
+    );
     assert!(!console.contains("\"reason\""), "{console}");
     let errors = recorder.errors(id);
     assert_eq!(errors.len(), 1, "{errors:?}");

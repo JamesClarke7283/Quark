@@ -7014,6 +7014,7 @@ name = "quark-debug"
 version = "0.2.0"
 dependencies = [
  "dirs 7.0.0",
+ "dunce",
  "futures",
  "log",
  "parking_lot 0.13.0",
@@ -7056,6 +7057,7 @@ dependencies = [
 name = "quark-lang"
 version = "0.2.0"
 dependencies = [
+ "dunce",
  "globset",
  "log",
  "lsp-types",

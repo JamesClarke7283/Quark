@@ -1061,7 +1061,14 @@ async fn webkit_attach_uses_its_own_methods_and_breakpoint_shape() {
         pattern.starts_with("^(?:") && pattern.ends_with(")$"),
         "{pattern}"
     );
-    assert!(pattern.contains("file:"), "{pattern}");
+    // Letter by letter in both cases on Windows, whose file system does
+    // not tell them apart.
+    let scheme = if cfg!(windows) {
+        "[fF][iI][lL][eE]:"
+    } else {
+        "file:"
+    };
+    assert!(pattern.contains(scheme), "{pattern}");
 
     // Bun reports the script by its bare path, which the pattern covers:
     // the breakpoint stays as it is and binds.

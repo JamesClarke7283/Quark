@@ -12,7 +12,7 @@ use quark_protocol::{
     },
 };
 
-use crate::support::{Sandbox, TestRepo, require_git, summarize};
+use crate::support::{Sandbox, TestRepo, nameable, require_git, summarize};
 
 fn diff(repo: &TestRepo, rel_path: &str, target: DiffTarget) -> FileDiff {
     quark_git::diff_file(&repo.path(rel_path), target).unwrap()
@@ -300,18 +300,21 @@ fn odd_names_and_nested_paths_diff_like_any_other() {
     require_git!();
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("names");
-    let names = [
+    let names: Vec<&str> = [
         "-dash.txt",
         "with space.txt",
         "ünï/日本語.txt",
         "a/b/c/deep.txt",
         "*.txt",
-    ];
-    for name in names {
+    ]
+    .into_iter()
+    .filter(|name| nameable(name))
+    .collect();
+    for name in &names {
         repo.write(name, "old\n");
     }
     repo.commit_all("initial");
-    for name in names {
+    for &name in &names {
         repo.write(name, "new\n");
         let unstaged = diff(&repo, name, DiffTarget::Unstaged);
         assert_eq!(unstaged.rel_path, name);

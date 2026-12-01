@@ -1055,7 +1055,13 @@ mod tests {
         for name in ["b.txt", "a.txt", "b.txt", "src/c.txt"] {
             batch.insert(root, root.join(name));
         }
-        assert_eq!(batch.finish(root), ["/w/a.txt", "/w/b.txt", "/w/src/c.txt"]);
+        // As they were reported: the platform decides how a joined path is
+        // spelt.
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        assert_eq!(
+            batch.finish(root),
+            [at("a.txt"), at("b.txt"), at("src/c.txt")]
+        );
     }
 
     #[test]
@@ -1084,7 +1090,8 @@ mod tests {
         }
         batch.insert(root, root.join("gen/b/x.txt"));
         batch.insert(root, root.join("gen/a/sub/y.txt"));
-        assert_eq!(batch.finish(root), ["/w/gen/a", "/w/gen/b"]);
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        assert_eq!(batch.finish(root), [at("gen/a"), at("gen/b")]);
     }
 
     #[test]

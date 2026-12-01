@@ -1366,7 +1366,7 @@ async fn rust_analyzer_end_to_end() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(
         root.join("Cargo.toml"),
@@ -1442,12 +1442,19 @@ mod tests {
         "{row:?}"
     );
 
-    // Hover, definition, symbols.
-    let hover = service
-        .hover(&path, Pos::new(7, 25))
-        .await
-        .unwrap()
-        .expect("a hover");
+    // Hover, definition, symbols. The server can only answer once it has
+    // read the standard library, and the first `cargo check` may be done
+    // before that.
+    let hover = tokio::time::timeout(very_long, async {
+        loop {
+            if let Some(hover) = service.hover(&path, Pos::new(7, 25)).await.unwrap() {
+                return hover;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("a hover");
     assert!(hover.contents.contains("fn greet"), "{}", hover.contents);
     let definition = service.definition(&path, Pos::new(7, 25)).await.unwrap();
     assert_eq!(definition.len(), 1);
@@ -1570,7 +1577,7 @@ async fn gopls_end_to_end() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
     std::fs::write(root.join("go.mod"), "module example.com/probe\n\ngo 1.21\n").unwrap();
     // A variable nobody uses (the compiler's business), a comparison of a
     // value with itself (staticcheck's) and a number asked of a string

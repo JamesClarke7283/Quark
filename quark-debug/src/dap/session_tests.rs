@@ -4,7 +4,9 @@
 //! The session logic of the Debug Adapter Protocol client, driven by a
 //! scripted adapter at the other end of an in-memory connection.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::{sync::Arc, time::Duration};
 
 use quark_protocol::{
     ErrorKind,

@@ -40,6 +40,7 @@ pub struct Completion {
 /// What a hover popup shows, and for which stretch of the line.
 #[derive(Clone, PartialEq)]
 pub struct HoverCard {
+    pub crate_update: Option<quark_protocol::lang::CrateUpdate>,
     pub pos: Pos,
     pub range: Option<Range>,
     pub problems: Vec<(Severity, String)>,
@@ -310,6 +311,11 @@ impl Intel {
         });
     }
 
+    /// Let the pointer cross the small gap between a word and its popup.
+    pub fn keep_hover(self) {
+        self.hover_serial.update_value(|serial| *serial += 1);
+    }
+
     /// The pointer rests on `pos`: after a moment, show what is known
     /// about what is there.
     pub fn hover_at(
@@ -326,19 +332,25 @@ impl Intel {
                 None => card.pos == pos,
             })
         }) {
+            self.keep_hover();
             return;
         }
         let ticket = self.hover_serial.get_value() + 1;
         self.hover_serial.set_value(ticket);
         if self.hover.with_untracked(Option::is_some) {
-            self.hover.set(None);
+            spawn(async move {
+                sleep(160).await;
+                if self.hover_serial.try_get_value() == Some(ticket) {
+                    self.hover.set(None);
+                }
+            });
         }
         if !on_word && problems.is_empty() {
             return;
         }
         spawn(async move {
             sleep(delay_ms).await;
-            if self.hover_serial.get_value() != ticket {
+            if self.hover_serial.try_get_value() != Some(ticket) {
                 return;
             }
             let problem_range = problems.first().map(|problem| problem.range);
@@ -351,19 +363,23 @@ impl Intel {
             } else {
                 None
             };
-            if self.hover_serial.get_value() != ticket {
+            if self.hover_serial.try_get_value() != Some(ticket) {
                 return;
             }
-            let (html, range) = match answer {
-                Some(hover) if !hover.contents.trim().is_empty() => {
-                    (crate::markdown::render(&hover.contents), hover.range)
-                }
-                _ => (String::new(), None),
+            let (html, range, crate_update) = match answer {
+                Some(hover) if !hover.contents.trim().is_empty() => (
+                    crate::markdown::render(&hover.contents),
+                    hover.range,
+                    hover.crate_update,
+                ),
+                _ => (String::new(), None, None),
             };
             if html.is_empty() && problems.is_empty() {
                 return;
             }
+            self.keep_hover();
             self.hover.set(Some(HoverCard {
+                crate_update,
                 pos,
                 range: range.or(problem_range),
                 problems,

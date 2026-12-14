@@ -158,8 +158,21 @@ pub struct CompletionList {
     pub incomplete: bool,
 }
 
+/// An available update to a plain Cargo version requirement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrateUpdate {
+    /// Editor version for which the edit is valid.
+    pub version: i32,
+    /// Replaces just the numeric requirement inside its original quotes.
+    pub edit: TextEdit,
+}
+
+/// Documentation and optional actions at the pointer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hover {
+    /// An explicit, undoable Cargo dependency update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crate_update: Option<CrateUpdate>,
     /// Markdown.
     pub contents: String,
     #[serde(default)]

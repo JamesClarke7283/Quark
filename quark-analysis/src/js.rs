@@ -738,6 +738,7 @@ pub(crate) fn hover(source: &Source<'_>, pos: Pos) -> Option<Hover> {
         "javascript"
     };
     Some(Hover {
+        crate_update: None,
         contents: format!("```{language}\n{shown}\n```"),
         range: None,
     })

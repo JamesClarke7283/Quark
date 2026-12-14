@@ -727,9 +727,16 @@ fn Languages() -> impl IntoView {
             {toggle(
                 app,
                 "Check with Clippy",
-                "Run cargo clippy instead of cargo check when you save.",
+                "rust-analyzer checks the workspace on save. Use cargo clippy instead of cargo check.",
                 |settings| settings.lang.rust_clippy,
                 |settings, value| settings.lang.rust_clippy = value,
+            )}
+            {toggle(
+                app,
+                "Check crate versions online",
+                "Hovering over a crates.io dependency sends its name to index.crates.io. Turn off to use Cargo’s local cache only.",
+                |settings| settings.lang.crate_version_lookup,
+                |settings, value| settings.lang.crate_version_lookup = value,
             )}
         </Group>
         <Group title="Go">

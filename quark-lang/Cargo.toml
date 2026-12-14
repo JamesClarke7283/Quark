@@ -32,6 +32,12 @@ globset = { version = "0.4.22", default-features = false }
 # Strict (RFC 3986) encoding of file URIs, which `lsp-types` insists on.
 percent-encoding = "2.3.2"
 
+# Cargo manifests, registry metadata and the official documentation indexes.
+toml_edit = { version = "0.25.20", default-features = false, features = ["parse"] }
+semver = "1.0.28"
+dirs = "7.0.0"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "gzip"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }

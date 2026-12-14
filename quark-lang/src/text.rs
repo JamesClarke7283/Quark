@@ -39,6 +39,10 @@ impl Text {
         }
     }
 
+    pub(crate) fn len_bytes(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
     /// Number of lines; a trailing `\n` starts a final empty line.
     #[cfg(test)]
     pub(crate) fn len_lines(&self) -> u32 {

@@ -403,6 +403,11 @@ impl LangService {
         let Some(target) = inner.target(path).await else {
             return Ok(None);
         };
+        if super::cargo::manifest(path)
+            && let Some(hover) = inner.cargo_hover(&target.doc, pos).await
+        {
+            return Ok(Some(hover));
+        }
         if let Some((server, uri, caps)) = target.capable(|caps| caps.hover) {
             let params = target.at(uri, &caps, pos);
             let hover = inner

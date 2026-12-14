@@ -263,6 +263,7 @@ pub(crate) fn hover(value: Value, mapper: &Mapper<'_>) -> Option<Hover> {
     let hover: wire::Hover = wire::parse("hover", value)?;
     let contents = hover_contents(&hover.contents);
     (!contents.is_empty()).then(|| Hover {
+        crate_update: None,
         contents,
         range: hover.range.map(|range| mapper.range(range)),
     })

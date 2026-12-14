@@ -41,6 +41,24 @@ not an editor component, not a single npm package.
   formatting in your project's own style, code actions, an outline, and
   symbol search. **Go back** (Alt+Left, or the mouse's back button) returns
   to where you were before a jump.
+- **Cargo dependency hovers** show the requirement in `Cargo.toml`, matching
+  versions in `Cargo.lock`, requested features, the latest stable release
+  and the newest release that matches. Open docs.rs or the version history
+  from the card. For plain numeric requirements, **Set requirement** edits
+  only the version in the buffer. Review the edit before saving, especially
+  when the release falls outside the current requirement. Hovering sends
+  the crate name to `index.crates.io` by default. Turn off **Check crate
+  versions online** in the Rust settings to use Cargo’s local cache only.
+  Path, Git and alternate-registry entries stay local.
+- **Automatic Rust checks** start when you open a Rust file or `Cargo.toml`.
+  On save, rust-analyzer checks the workspace, including tests and examples.
+  Look in Problems for results. Enable **Check with Clippy** in the Rust
+  settings to use `cargo clippy` instead of `cargo check`.
+- **Search documentation** (Shift+F1) starts with the selection or word at
+  the cursor. Switch between Rust, Python, Bun and Go, then press Enter to
+  open a result in the Browser panel. Quark loads official indexes online
+  and filters them locally. Choose a web search result to send the query
+  to the site shown beside it.
 - **Run and build buttons that work out what to do.** Quark detects Cargo
   packages, Go modules and their programs, Python scripts and projects, and
   `package.json` scripts, puts a **Run** marker next to every `main` function,

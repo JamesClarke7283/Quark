@@ -286,6 +286,13 @@ impl Server {
         self.connection.notify("textDocument/didSave", params);
     }
 
+    /// A manifest is not a Rust text document, so didSave cannot trigger
+    /// its check. Ask the existing analyzer to check all linked workspaces.
+    pub(crate) fn check_workspace(&self) {
+        self.connection
+            .notify("rust-analyzer/runFlycheck", json!({"textDocument": null}));
+    }
+
     pub(crate) fn close(&self, uri: &str) {
         let mut shared = self.shared.lock();
         shared.raw_diagnostics.remove(uri);

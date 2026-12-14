@@ -1839,6 +1839,8 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         app.settings
             .with_untracked(|settings| settings.editor.hover_delay_ms.clamp(50, 5000))
     };
+    let browser = expect_context::<crate::panels::browser::BrowserStore>();
+    let manifest = quark_ui_kit::util::file_name(&path.get_value()) == "Cargo.toml";
     let hover_tip = move |event: web_sys::PointerEvent| {
         if dragging.get_value() || event.buttons() != 0 {
             return;
@@ -1856,7 +1858,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         let line: Vec<char> = line_text(pos.line as usize).chars().collect();
         let on_word = line
             .get(pos.col as usize)
-            .is_some_and(|c| c.is_alphanumeric() || *c == '_');
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_' || (manifest && !c.is_whitespace()));
         let problems: Vec<Diagnostic> = diagnostics.with_untracked(|list| {
             list.iter()
                 .filter(|diagnostic| diagnostic.range.touches(pos))
@@ -1989,6 +1991,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                         MenuItem::command(app, "editor.goToTypeDefinition"),
                         MenuItem::command(app, "editor.goToImplementation"),
                         MenuItem::command(app, "editor.references"),
+                        MenuItem::command(app, "help.documentation"),
                         MenuItem::Separator,
                         MenuItem::command(app, "editor.rename"),
                         MenuItem::command(app, "editor.codeActions"),
@@ -2200,12 +2203,51 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                             view! {
                                 <div
                                     class="ed-popup ed-hover selectable"
+                                    on:click=move |event: web_sys::MouseEvent| {
+                                        if let Some(a) = quark_ui_kit::util::event_closest(&event, "a[href]") {
+                                            event.prevent_default();
+                                            if let Some(url) = a.get_attribute("href")
+                                                && (url.starts_with("https://") || url.starts_with("http://"))
+                                            {
+                                                intel.dismiss();
+                                                browser.open(app, url);
+                                            }
+                                        }
+                                    }
                                     style=style
-                                    on:pointerdown=|event: web_sys::PointerEvent| event.stop_propagation()
+                                    on:pointerenter=move |_| intel.keep_hover()
+                                    on:pointerdown=|event: web_sys::PointerEvent| {
+                                        event.stop_propagation();
+                                        if quark_ui_kit::util::event_closest(&event, "a,button").is_some() {
+                                            event.prevent_default();
+                                        }
+                                    }
                                     on:pointermove=|event: web_sys::PointerEvent| event.stop_propagation()
                                 >
                                     {problems}
                                     {(!card.html.is_empty()).then(|| view! { <div class="prose prose-compact" inner_html=card.html.clone()></div> })}
+                                    {card.crate_update.map(|update| {
+                                        let label = format!("Set requirement to {}", update.edit.text);
+                                        view! {
+                                            <Button label=label kind=ButtonKind::Tonal class="self-start font-sans" small=true
+                                                on_click=move |_| {
+                                                    intel.dismiss();
+                                                    let changes = handle.update(|doc| {
+                                                        (doc.editor.version() == update.version).then(|| {
+                                                            doc.editor.apply_edits(std::slice::from_ref(&update.edit))
+                                                        })
+                                                    }).flatten();
+                                                    if let Some(changes) = changes {
+                                                        docs.changed(handle, changes);
+                                                        if let Some(element) = input.get_untracked() {
+                                                            _ = element.focus();
+                                                        }
+                                                    } else {
+                                                        app.info("The manifest changed. Hover again to refresh the version.");
+                                                    }
+                                                } />
+                                        }
+                                    })}
                                 </div>
                             },
                         )

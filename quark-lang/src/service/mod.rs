@@ -9,6 +9,7 @@
 //! is held, never awaited, which is what keeps every request in step with
 //! the edits around it.
 
+mod cargo;
 mod features;
 mod native;
 mod server;
@@ -62,6 +63,7 @@ pub(crate) struct Inner {
     pub(crate) index: Arc<ProjectIndex>,
     pub(crate) state: Mutex<State>,
     pub(crate) tokens: Mutex<Tokens>,
+    registry: cargo::Registry,
     /// Source of document revisions, server epochs and token numbers.
     counter: AtomicU64,
     pub(crate) debounce: Duration,
@@ -111,6 +113,16 @@ pub(crate) struct Doc {
 const MAX_UNSAVED_EDITS: usize = 50_000;
 
 impl Doc {
+    // Opening a manifest also starts workspace checks. The TOML itself
+    // stays with native analysis, outside the server's Rust document set.
+    fn slot(&self) -> Option<Slot> {
+        if cargo::manifest(&self.path) {
+            Some(Slot::Rust)
+        } else {
+            Slot::for_language(self.language)
+        }
+    }
+
     /// Where a range in the saved file is in the document as it is now;
     /// `None` when what it covered has been edited away.
     pub(crate) fn since_save(&self, range: Range) -> Option<Range> {
@@ -352,10 +364,7 @@ impl Inner {
 
     /// Whether a document of one of `slot`'s languages is open.
     fn has_documents(state: &State, slot: Slot) -> bool {
-        state
-            .docs
-            .values()
-            .any(|doc| slot.languages().contains(&doc.language))
+        state.docs.values().any(|doc| doc.slot() == Some(slot))
     }
 
     /// Forget every diagnostic and tell the interface the files are clean.
@@ -410,6 +419,7 @@ impl LangService {
                     generation: 0,
                 }),
                 tokens: Mutex::new(Tokens::default()),
+                registry: cargo::Registry::default(),
                 counter: AtomicU64::new(0),
                 debounce,
             }),
@@ -531,7 +541,7 @@ impl LangService {
     pub async fn did_open(&self, doc: DocOpen) -> Result<()> {
         let inner = &self.inner;
         let key = uri::path_key(&doc.path);
-        let slot = Slot::for_language(doc.language);
+        let slot;
         {
             let mut state = inner.state.lock();
             // Opened twice: the servers see the old copy close first.
@@ -554,6 +564,7 @@ impl LangService {
             if let Some(server) = state.ready_server(document.language) {
                 server.open(&document);
             }
+            slot = document.slot();
             state.docs.insert(key, document);
         }
         if let Some(slot) = slot {
@@ -620,6 +631,10 @@ impl LangService {
                 && let (Some(uri), Some(server)) = (&doc.uri, state.ready_server(doc.language))
             {
                 server.save(uri, &doc.text);
+            } else if cargo::manifest(path)
+                && let Some(server) = state.ready_server(Language::Rust)
+            {
+                server.check_workspace();
             }
         }
         // Other open documents may import what was just saved.

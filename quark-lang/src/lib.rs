@@ -7,9 +7,11 @@ mod diff;
 mod encoding;
 mod lsp;
 mod platform;
+mod reference;
 mod servers;
 mod service;
 mod text;
 mod uri;
 
+pub use reference::documentation;
 pub use service::LangService;

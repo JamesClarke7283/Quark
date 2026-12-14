@@ -46,6 +46,7 @@ pub fn TopBar() -> impl IntoView {
             MenuItem::command(app, "settings.open").titled("Settings"),
             MenuItem::command(app, "settings.keyboard"),
             MenuItem::command(app, "workbench.welcome").titled("Start page"),
+            MenuItem::command(app, "help.documentation"),
             MenuItem::command(app, "app.about"),
             MenuItem::Separator,
             MenuItem::command(app, "app.quit"),

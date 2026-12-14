@@ -69,6 +69,14 @@ pub async fn lang_resolve_completion(
     state.lang.resolve_completion(item).await
 }
 
+/// Load the selected language's documentation index.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn lang_documentation(
+    language: Language,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    quark_lang::documentation(language).await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn lang_hover(state: App<'_>, path: String, pos: Pos) -> Result<Option<Hover>> {
     state.lang.hover(&path, pos).await

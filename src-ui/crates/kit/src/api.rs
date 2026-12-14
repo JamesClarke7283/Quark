@@ -144,6 +144,8 @@ commands! {
     fn lang_did_close(path: &str) -> ();
     fn lang_completions(path: &str, pos: Pos, trigger: Option<&str>) -> CompletionList;
     fn lang_resolve_completion(item: &CompletionItem) -> CompletionItem;
+    /// Official reference links by searchable name.
+    fn lang_documentation(language: quark_protocol::Language) -> BTreeMap<String, String>;
     fn lang_hover(path: &str, pos: Pos) -> Option<Hover>;
     fn lang_signature_help(path: &str, pos: Pos) -> Option<SignatureHelp>;
     fn lang_definition(path: &str, pos: Pos) -> Vec<Location>;

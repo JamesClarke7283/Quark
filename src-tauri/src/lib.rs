@@ -133,6 +133,7 @@ pub fn run() {
             lang::lang_did_close,
             lang::lang_completions,
             lang::lang_resolve_completion,
+            lang::lang_documentation,
             lang::lang_hover,
             lang::lang_signature_help,
             lang::lang_definition,

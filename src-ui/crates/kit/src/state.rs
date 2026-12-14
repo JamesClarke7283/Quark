@@ -382,6 +382,8 @@ pub enum Overlay {
     /// The command palette and its modes.
     Palette(PaletteMode),
     Settings(SettingsSection),
+    /// Search the official language references.
+    Documentation,
     About,
 }
 

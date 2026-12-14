@@ -359,7 +359,7 @@ fn install_keys(app: App) {
                 || app.menu.with_untracked(Option::is_some)
                 || matches!(
                     app.overlay.get_untracked(),
-                    Overlay::Settings(_) | Overlay::About
+                    Overlay::Settings(_) | Overlay::About | Overlay::Documentation
                 )
             {
                 return;

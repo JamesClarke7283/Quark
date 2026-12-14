@@ -1351,6 +1351,29 @@ fn merging_keeps_the_servers_items_first() {
     );
 }
 
+#[tokio::test]
+async fn manifests_start_workspace_checks_without_sending_toml_as_rust() {
+    let bench = Bench::new(&["rust-analyzer"], rust_caps()).await;
+    let path = bench
+        .open("Cargo.toml", Language::Toml, "[workspace]\n")
+        .await;
+    bench
+        .events
+        .status("rust-analyzer", ServerState::Ready)
+        .await;
+    bench.service.did_save(&path, None).await.unwrap();
+    let check = bench.script.method("rust-analyzer/runFlycheck").await;
+    assert_eq!(check["params"], json!({"textDocument":null}));
+    assert!(
+        !bench
+            .script
+            .received
+            .lock()
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    );
+}
+
 /// The whole stack against the real rust-analyzer. Skipped when it is not
 /// installed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

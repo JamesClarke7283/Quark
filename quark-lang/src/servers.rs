@@ -277,7 +277,12 @@ fn discover_rust(
 /// initialization options and as the `rust-analyzer` settings section.
 fn rust_analyzer_config(settings: &LangSettings) -> Value {
     json!({
-        "check": { "command": if settings.rust_clippy { "clippy" } else { "check" } },
+        "checkOnSave": true,
+        "check": {
+            "command": if settings.rust_clippy { "clippy" } else { "check" },
+            "workspace": true,
+            "allTargets": true,
+        },
         "cargo": { "buildScripts": { "enable": true } },
         "procMacro": { "enable": true },
     })
@@ -895,6 +900,9 @@ mod tests {
         assert_eq!(rust.kind, ServerKind::RustAnalyzer);
         assert_eq!(rust.name, "rust-analyzer");
         assert!(rust.args.is_empty());
+        assert_eq!(rust.initialization_options["checkOnSave"], true);
+        assert_eq!(rust.initialization_options["check"]["workspace"], true);
+        assert_eq!(rust.initialization_options["check"]["allTargets"], true);
         assert_eq!(rust.initialization_options["check"]["command"], "check");
         assert_eq!(
             rust.initialization_options["cargo"]["buildScripts"]["enable"],

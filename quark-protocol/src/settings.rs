@@ -303,6 +303,8 @@ pub struct LangSettings {
     pub rust_analyzer: String,
     /// Run `cargo clippy` instead of `cargo check` for Rust diagnostics.
     pub rust_clippy: bool,
+    /// Look up public dependencies on the crates.io sparse index on hover.
+    pub crate_version_lookup: bool,
     /// External Python language server command for type-aware features, e.g.
     /// `ty server` or `basedpyright-langserver --stdio`. `auto` picks the
     /// first one installed; `off` uses only Quark's built-in analysis.
@@ -328,6 +330,7 @@ impl Default for LangSettings {
         Self {
             rust_analyzer: String::new(),
             rust_clippy: false,
+            crate_version_lookup: true,
             python_server: "auto".into(),
             ruff_select: vec!["E".into(), "F".into(), "W".into(), "B".into(), "UP".into()],
             typescript_server: "auto".into(),

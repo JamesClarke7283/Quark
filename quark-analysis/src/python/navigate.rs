@@ -568,6 +568,7 @@ pub(crate) fn hover(source: &Source<'_>, pos: Pos, index: &Inner) -> Option<Hove
             }
         };
         Some(Hover {
+            crate_update: None,
             contents: hover_markdown("python", &code, doc.as_deref()),
             range: Some(cx.file.doc.range(found.range.start, found.range.end)),
         })

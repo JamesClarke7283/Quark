@@ -731,9 +731,25 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                 incomplete: false,
             })
         }
+        "lang_documentation" => {
+            let language: quark_protocol::Language = get!("language");
+            ok(match language {
+                quark_protocol::Language::Rust => {
+                    serde_json::json!({"std::vec::Vec": "https://doc.rust-lang.org/std/vec/struct.Vec.html"})
+                }
+                quark_protocol::Language::Python => {
+                    serde_json::json!({"pathlib": "https://docs.python.org/3/library/pathlib.html"})
+                }
+                quark_protocol::Language::Go => {
+                    serde_json::json!({"net/http": "https://pkg.go.dev/net/http"})
+                }
+                _ => serde_json::json!({"Bun.serve": "https://bun.com/reference/bun/serve"}),
+            })
+        }
         "lang_hover" => {
             let at: Pos = get!("pos");
             ok(Some(Hover {
+                crate_update: None,
                 contents: "```rust\nfn charge_thirds(&self) -> i32\n```\n\nElectric charge in units of *e*, times three.".to_owned(),
                 range: Some(Range::point(at)),
             }))

@@ -30,6 +30,8 @@ use crate::shell::PanelVisible;
 pub struct BrowserStore {
     state: RwSignal<BrowserState>,
     address: RwSignal<String>,
+    /// Navigation requested before the browser has measured its bounds.
+    pending: RwSignal<Option<String>>,
     available: RwSignal<bool>,
     console_open: RwSignal<bool>,
     console: RwSignal<Vec<ConsoleEntry>>,
@@ -38,10 +40,22 @@ pub struct BrowserStore {
 }
 
 impl BrowserStore {
+    /// Open a documentation link in the isolated native pane.
+    pub fn open(self, app: App, url: String) {
+        if !self.available.get_untracked() {
+            open_external(app, url);
+            return;
+        }
+        self.address.set(url.clone());
+        self.pending.set(Some(url));
+        app.reveal_panel(quark_protocol::settings::PanelId::Browser);
+    }
+
     pub fn provide() -> Self {
         let store = Self {
             state: RwSignal::new(BrowserState::default()),
             address: RwSignal::new(String::new()),
+            pending: RwSignal::new(None),
             available: RwSignal::new(true),
             console_open: RwSignal::new(false),
             console: RwSignal::new(Vec::new()),
@@ -60,6 +74,14 @@ impl BrowserStore {
         });
         store
     }
+}
+
+fn open_external(app: App, url: String) {
+    spawn(async move {
+        if let Err(error) = api::open_external(&url).await {
+            app.error("Could not open the documentation", &error);
+        }
+    });
 }
 
 #[component]
@@ -89,6 +111,7 @@ pub fn BrowserPanel() -> impl IntoView {
     let shown = Memo::new(move |_| visible.get() && !covered.get() && available.get());
 
     Effect::new(move |_| {
+        store.pending.track();
         width.track();
         height.track();
         app.layout.track();
@@ -118,7 +141,8 @@ pub fn BrowserPanel() -> impl IntoView {
                 width: rect.width(),
                 height: rect.height(),
             };
-            match api::browser_show(None, bounds).await {
+            let requested = store.pending.write_untracked().take();
+            match api::browser_show(requested.as_deref(), bounds).await {
                 Ok(now) => {
                     if serial.try_get_value() != Some(ticket) {
                         return;
@@ -135,7 +159,12 @@ pub fn BrowserPanel() -> impl IntoView {
                     }
                     state.set(now);
                 }
-                Err(error) if error.kind == ErrorKind::Unsupported => available.set(false),
+                Err(error) if error.kind == ErrorKind::Unsupported => {
+                    available.set(false);
+                    if let Some(url) = requested {
+                        open_external(app, url);
+                    }
+                }
                 Err(error) => app.error("Could not show the browser pane", &error),
             }
         });
@@ -268,6 +297,8 @@ pub fn BrowserPanel() -> impl IntoView {
 
     view! {
         <PanelHeader title=title>
+            <IconButton icon="menu_book" label="Search documentation" small=true
+                on_click=move |_| app.overlay.set(Overlay::Documentation) />
             <IconButton
                 icon="add_comment"
                 label=Signal::derive(move || {

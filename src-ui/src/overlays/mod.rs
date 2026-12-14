@@ -3,6 +3,7 @@
 
 //! Modal surfaces above the workbench: the palette, the settings, About.
 
+mod documentation;
 mod palette;
 mod settings;
 
@@ -11,6 +12,7 @@ use quark_ui_kit::{prelude::*, ui::logo::Logo};
 
 #[component]
 pub fn OverlayHost() -> impl IntoView {
+    documentation::References::provide();
     let app = use_app();
     // The palette keeps its own text while its mode changes, so key it on
     // "is a palette open" rather than on the mode.
@@ -19,12 +21,14 @@ pub fn OverlayHost() -> impl IntoView {
         Overlay::Palette(_) => 1,
         Overlay::Settings(_) => 2,
         Overlay::About => 3,
+        Overlay::Documentation => 4,
     });
     view! {
         {move || match kind.get() {
             1 => view! { <palette::Palette /> }.into_any(),
             2 => view! { <settings::SettingsDialog /> }.into_any(),
             3 => view! { <About /> }.into_any(),
+            4 => view! { <documentation::Documentation /> }.into_any(),
             _ => ().into_any(),
         }}
     }

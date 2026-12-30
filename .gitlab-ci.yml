@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James David Clarke
+#
+# The pipeline of https://git.novora.ai/james/Quark, on its own runners. It
+# is the only one: GitHub has a mirror of the repository and builds nothing.
+#
+# Every push:
+#   - formatting, Clippy with warnings as errors, and the checks behind the
+#     first rule of AGENTS.md (no JavaScript in the interface);
+#   - the tests, and a build of the interface and the application, on Linux,
+#     Windows and macOS.
+# A tag like `v1.2.3` builds the installers and publishes them as a release.
+# In any other pipeline the installers can be started by hand, as a dry run.
+#
+# The Windows and macOS runners take jobs of protected branches and tags only,
+# so other branches are checked on Linux alone.
+#
+# Not here, for want of a machine that can build them: the AppImage for 64-bit
+# ARM Linux (needs an ARM runner) and iOS (needs Xcode). Android needs a signing
+# key.
+
+stages: [check, package, release]
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    # A merge request shows the pipeline of its branch.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: always
+
+variables:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The build directory stays on the runner between pipelines.
+  GIT_CLEAN_FLAGS: -ffdx -e /target/
+  # The runners share one machine with other services.
+  CARGO_BUILD_JOBS: "4"
+  # What ci/tools.sh is asked for in addition.
+  TOOLS: ""
+  # The mobile builds are not part of a desktop build (see xtask).
+  TAURI_BUILD_MOBILE: "false"
+
+default:
+  interruptible: true
+  # A first build, with nothing kept from an earlier one, takes hours here.
+  timeout: 5h
+
+# Runs on a push, not for a tag.
+.on-push:
+  rules:
+    - if: $CI_COMMIT_TAG == null
+
+.on-push-protected:
+  rules:
+    - if: $CI_COMMIT_TAG == null && $CI_COMMIT_REF_PROTECTED == "true"
+
+.package:
+  stage: package
+  needs: []
+  interruptible: false
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/ && $CI_COMMIT_REF_PROTECTED == "true"
+    - if: $CI_COMMIT_TAG == null && $CI_COMMIT_REF_PROTECTED == "true"
+      when: manual
+      allow_failure: true
+  artifacts:
+    paths: [packages/]
+    expire_in: 1 week
+
+# The oldest system the Linux packages are meant for.
+.linux:
+  image: ubuntu:22.04
+  variables:
+    DEBIAN_FRONTEND: noninteractive
+    PACKAGES: ""
+  before_script:
+    - apt-get update -qq
+    - >
+      apt-get install -y -qq --no-install-recommends
+      build-essential ca-certificates curl file git pkg-config unzip
+      libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libgtk-3-dev $PACKAGES > /dev/null
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - source ci/tools.sh $TOOLS
+
+.macos:
+  tags: [macos]
+  before_script:
+    - source ci/tools.sh $TOOLS
+
+.windows:
+  tags: [windows]
+
+lint:
+  extends: [.linux, .on-push]
+  stage: check
+  variables:
+    # A C compiler for Windows, for `ring`.
+    PACKAGES: gcc-mingw-w64-x86-64
+  script:
+    - ci/no-javascript.sh sources
+    - rustup target add x86_64-pc-windows-gnu
+    - cargo fmt --all --check
+    # The shell embeds the built interface; an empty one is enough to lint.
+    - mkdir -p src-ui/dist && touch src-ui/dist/index.html
+    - cargo clippy --workspace --all-targets -- -D warnings
+    # Once as it ships, once with the mock backend of `trunk serve --features demo`.
+    - cargo clippy -p quark-ui -p quark-ui-kit --target wasm32-unknown-unknown -- -D warnings
+    - cargo clippy -p quark-ui -p quark-ui-kit --target wasm32-unknown-unknown --features demo -- -D warnings
+    # The code that only exists on Windows: it gets the same scrutiny as the
+    # rest without waiting for the Windows build.
+    - >
+      cargo clippy --target x86_64-pc-windows-gnu
+      -p quark-proc -p quark-term -p quark-core -p quark-run -p quark-git -p quark-debug -p quark-lang
+      -- -D warnings
+
+# The tests have to pass on all three systems. Every test binary runs, also
+# after one of them has failed: what fails on a system nobody has at hand should
+# be known after one run.
+build:linux:
+  extends: [.linux, .on-push]
+  stage: check
+  variables:
+    PACKAGES: gdb python3 python3-venv
+    TOOLS: tests
+  script: &build-unix
+    - trunk build --release
+    - ci/no-javascript.sh built
+    - cargo build -p quark --release
+    - cargo test --workspace --no-fail-fast
+
+build:macos:
+  extends: [.macos, .on-push-protected]
+  stage: check
+  variables:
+    TOOLS: tests
+  script: *build-unix
+
+build:windows:
+  extends: [.windows, .on-push-protected]
+  stage: check
+  before_script:
+    - . .\ci\windows-tools.ps1 -Tests
+  script:
+    - trunk build --release
+    # What ci/no-javascript.sh checks elsewhere.
+    - if (Test-Path src-ui\dist\snippets) { throw 'src-ui\dist\snippets exists, a dependency ships JavaScript (see AGENTS.md).' }
+    - $scripts = @(Get-ChildItem src-ui\dist -Recurse -Filter *.js).Count
+    - if ($scripts -ne 1) { throw "Expected exactly one script (the WebAssembly loader) in src-ui\dist, found $scripts (see AGENTS.md)." }
+    - cargo build -p quark --release
+    - cargo test --workspace --no-fail-fast
+
+package:linux:
+  extends: [.linux, .package]
+  variables:
+    PACKAGES: patchelf xdg-utils
+    # A container has no FUSE, which the AppImage tools would mount themselves with.
+    APPIMAGE_EXTRACT_AND_RUN: "1"
+  script:
+    - rm -rf target/release/bundle packages && mkdir packages
+    - cargo tauri build
+    - cp target/release/bundle/*/*.{AppImage,deb,rpm} packages/
+
+package:linux-arm64:
+  extends: [.linux, .package]
+  variables:
+    PACKAGES: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+    TARGET: aarch64-unknown-linux-gnu
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+    PKG_CONFIG_ALLOW_CROSS: "1"
+    PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu: /usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+  script:
+    # The libraries for ARM, from the archive that has them.
+    - sed -i 's/^deb /deb [arch=amd64] /' /etc/apt/sources.list
+    - |
+      for suite in jammy jammy-updates jammy-security; do
+        echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports $suite main restricted universe multiverse"
+      done > /etc/apt/sources.list.d/arm64.list
+    - dpkg --add-architecture arm64
+    - apt-get update -qq
+    - >
+      apt-get install -y -qq --no-install-recommends
+      libwebkit2gtk-4.1-dev:arm64 libappindicator3-dev:arm64 librsvg2-dev:arm64 libgtk-3-dev:arm64 > /dev/null
+    - rustup target add $TARGET
+    - rm -rf target/$TARGET/release/bundle packages && mkdir packages
+    - cargo tauri build --target $TARGET --bundles deb,rpm
+    - cp target/$TARGET/release/bundle/*/*.{deb,rpm} packages/
+
+package:macos:
+  extends: [.macos, .package]
+  parallel:
+    matrix:
+      - TARGET: [x86_64-apple-darwin, aarch64-apple-darwin]
+  script:
+    - rustup target add $TARGET
+    - rm -rf target/$TARGET/release/bundle packages && mkdir packages
+    - cargo tauri build --target $TARGET
+    - cp target/$TARGET/release/bundle/dmg/*.dmg packages/
+
+package:windows:
+  extends: [.windows, .package]
+  parallel:
+    matrix:
+      - TARGET: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
+  before_script:
+    - . .\ci\windows-tools.ps1 -Arm64:($env:TARGET -like 'aarch64-*')
+  script:
+    - rustup target add $env:TARGET
+    - foreach ($old in "target\$env:TARGET\release\bundle", 'packages') { if (Test-Path $old) { Remove-Item -Recurse -Force $old } }
+    # MSI only: Windows Defender quarantines a library of the
+    # NSIS installer (tauri-apps/tauri#14882).
+    - cargo tauri build --target $env:TARGET --bundles msi
+    - New-Item -ItemType Directory packages | Out-Null
+    - Copy-Item "target\$env:TARGET\release\bundle\msi\*.msi" packages
+
+release:
+  stage: release
+  image: registry.gitlab.com/gitlab-org/cli:latest
+  interruptible: false
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/ && $CI_COMMIT_REF_PROTECTED == "true"
+  variables:
+    GIT_STRATEGY: none
+    # Lets glab use the job token to create the release and upload the packages.
+    GLAB_ENABLE_CI_AUTOLOGIN: "true"
+  script:
+    - ls -l packages
+    - >
+      glab release create "$CI_COMMIT_TAG" packages/*
+      --name "Quark $CI_COMMIT_TAG"
+      --notes "Quark $CI_COMMIT_TAG. Versions below 1.0 are alpha quality: usable, young, and expected to have rough edges.
+
+      Installers: AppImage, DEB and RPM for Linux; MSI for Windows; DMG for macOS. The packages are not signed yet, so Windows and macOS ask for confirmation."
+      --use-package-registry

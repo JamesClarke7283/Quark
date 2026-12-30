@@ -30,6 +30,9 @@ Ollama servers can be told how hard to think.
 - The reasoning effort can be seen and set for every model. On "Model default"
   nothing is said about it in requests to Ollama servers, where thinking used
   to be switched on.
+- Quark is built and released on its own GitLab, <https://git.novora.ai/james/Quark>;
+  GitHub keeps a copy of the source. Android and iOS packages are no longer
+  part of a release.
 
 ### Fixed
 

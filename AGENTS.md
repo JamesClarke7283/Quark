@@ -252,16 +252,28 @@ JavaScript is checked in, test tooling included.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push and pull request: formatting,
-Clippy with warnings as errors (for the host, for the interface as
-WebAssembly, and for the Windows-only code of the crates that need no C
-toolchain to check), the tests — the interface's own run natively with the
-rest — a build of the interface and of the application on Linux, Windows and
-macOS, and the checks behind the first rule of this file (no JavaScript
-sources, no `package.json`, no `snippets/` in the built interface).
-`.github/workflows/release.yml` builds the installers when a `v*` tag is
-pushed; Android and iOS are attempted there and may fail without failing the
-release.
+The repository lives at <https://git.novora.ai/james/Quark>, and every push
+there is mirrored to GitHub. Push to GitLab, not to GitHub: the mirror leaves
+a branch that has gone its own way there alone, and so stops updating it.
+
+`.gitlab-ci.yml` runs on every push: formatting, Clippy with warnings as
+errors (for the host, for the interface as WebAssembly, and for the
+Windows-only code of the crates that need little of a C toolchain to check),
+the tests — the interface's own run natively with the rest — a build of the
+interface and of the application on Linux, Windows and macOS, and the checks
+behind the first rule of this file (`ci/no-javascript.sh`: no JavaScript
+sources, no `package.json`, no `snippets/` in the built interface). A `v*` tag
+builds the installers and publishes them as a GitLab release; in any other
+pipeline of a protected branch the same jobs can be started by hand, as a dry
+run. The runners are the project's own. They keep Rust, the other tools and
+the build directory between jobs, and what a job needs is set up by
+`ci/tools.sh` and `ci/windows-tools.ps1` without an administrator. The Windows
+and macOS runners take jobs of protected branches and tags only.
+
+GitHub builds nothing: it has the mirror and no workflows. What the runners
+cannot build is not released, for now: the AppImage for 64-bit ARM Linux,
+Android and iOS. The versions of Trunk and the Tauri CLI are in `ci/tools.sh`,
+`ci/windows-tools.ps1` and `README.md`: change them together.
 
 ## Commands
 

@@ -148,7 +148,8 @@ emulation and Markdown rendering.
 ## Installing
 
 Installers for Linux (AppImage, DEB, RPM), Windows (MSI) and macOS (DMG) are
-attached to each [release]. Quark is not signed yet, so Windows and macOS will
+attached to each [release]; those of 0.2.0 and earlier are [on
+GitHub][old releases]. Quark is not signed yet, so Windows and macOS will
 ask you to confirm that you trust it.
 
 ### System dependencies
@@ -579,14 +580,14 @@ Pi, on Linux — the last three against a scripted model; other agents that
 speak the protocol have not been tried.
 
 The tests run on Linux, macOS and Windows on every change, and have to pass
-on all three. On GitHub's Windows machines that includes the end-to-end tests
-with rust-analyzer, Node.js and debugpy; GDB is left out there, because it
+on all three. On the Windows machines that includes the end-to-end tests with
+rust-analyzer, Node.js and debugpy; GDB is left out there, because it
 cannot read the debug information the MSVC toolchain writes (LLDB can, and is
 what Quark prefers on Windows).
 
 **Windows and macOS** builds are produced and tested by CI, but have not been
-used day to day. **Android and iOS** builds are attempted on release, best
-effort: an IDE that starts compilers, debuggers and language servers has little
+used day to day. **Android and iOS** are not part of a release and are built
+by hand: an IDE that starts compilers, debuggers and language servers has little
 to work with on a phone. Bun's debugger speaks a dialect of the inspector
 protocol that could not be verified here.
 
@@ -608,8 +609,7 @@ cargo tauri ios build --ci --target aarch64 --no-sign
 ```
 
 The Android signing material lives in `keys/`, which Git ignores: back it up,
-and never commit it. `cargo xtask android-signing github` copies it into the
-repository's Actions secrets for release builds.
+and never commit it.
 
 ## Bundled work and thanks
 
@@ -676,7 +676,8 @@ Copyright (C) 2026 James David Clarke
 [git-scm.com]: https://git-scm.com/
 [nodejs.org]: https://nodejs.org/
 [bun.sh]: https://bun.sh/
-[release]: https://github.com/JamesClarke7283/Quark/releases
+[release]: https://git.novora.ai/james/Quark/-/releases
+[old releases]: https://github.com/JamesClarke7283/Quark/releases
 [Tauri prerequisites]: https://v2.tauri.app/start/prerequisites/
 [Recursive]: https://www.recursive.design/
 [Material Symbols]: https://fonts.google.com/icons

@@ -18,8 +18,7 @@ Usage: cargo xtask <command>
 
 Commands:
   before-build                      Build the frontend (run by `cargo tauri build`)
-  android-signing <init|github|configure>
-                                    Manage the Android release signing key
+  android-signing <init|configure>  Manage the Android release signing key
   icons                             Regenerate the Material Symbols subset font
                                     from src-ui/assets/icons.txt
   import-presets <path>             Regenerate the AI provider presets from an
@@ -33,7 +32,6 @@ fn main() -> Result<()> {
     match (args.next().as_deref(), args.next().as_deref(), args.next()) {
         (Some("before-build"), None, None) => build::before_build(root),
         (Some("android-signing"), Some("init"), None) => android_signing::initialize(root),
-        (Some("android-signing"), Some("github"), None) => android_signing::configure_github(root),
         (Some("android-signing"), Some("configure"), None) => android_signing::configure(root),
         (Some("icons"), None, None) => icons::generate(root),
         (Some("import-presets"), Some(source), None) => presets::import(root, Path::new(source)),

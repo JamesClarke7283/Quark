@@ -6,7 +6,7 @@ use std::{
     fs::{self, DirBuilder},
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -14,7 +14,7 @@ use base64::prelude::*;
 use serde_json::{Value, json};
 use tempfile::{NamedTempFile, TempPath};
 
-use crate::{check_status, run};
+use crate::run;
 
 const PROPERTIES_IMPORT: &str = "import java.util.Properties as TemplateSigningProperties";
 const BEGIN_MARKER: &str = "// BEGIN TEMPLATE ANDROID SIGNING";
@@ -60,7 +60,7 @@ fn credentials(root: &Path, read_env: impl Fn(&str) -> Option<String>) -> Result
         let source = fs::read(root.join("keys/credentials.json")).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 anyhow::anyhow!(
-                    "Android release signing is not configured. Run cargo xtask android-signing init locally, then cargo xtask android-signing github for CI."
+                    "Android release signing is not configured. Run cargo xtask android-signing init."
                 )
             } else {
                 anyhow::Error::new(error).context("Could not read keys/credentials.json")
@@ -252,31 +252,6 @@ pub fn initialize(root: &Path) -> Result<()> {
     println!(
         "Created keys/release.jks and credentials.json. Back up both privately to sign future updates."
     );
-    Ok(())
-}
-
-pub fn configure_github(root: &Path) -> Result<()> {
-    let credentials = credentials(root, signing_env)?;
-    for (name, value) in [
-        (
-            "ANDROID_KEY_BASE64",
-            BASE64_STANDARD.encode(fs::read(credentials.store_file)?),
-        ),
-        ("ANDROID_KEY_ALIAS", credentials.key_alias),
-        ("ANDROID_KEY_PASSWORD", credentials.key_password),
-        ("ANDROID_STORE_PASSWORD", credentials.store_password),
-    ] {
-        let mut command = Command::new("gh")
-            .current_dir(root)
-            .args(["secret", "set", name])
-            .stdin(Stdio::piped())
-            .spawn()
-            .context("Could not run gh")?;
-        let input = command.stdin.take().unwrap().write_all(value.as_bytes());
-        check_status("gh", command.wait()?)?;
-        input.context("Could not write signing secret to gh")?;
-    }
-    println!("Android signing secrets configured for this GitHub repository.");
     Ok(())
 }
 

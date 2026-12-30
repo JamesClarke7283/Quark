@@ -37,9 +37,39 @@ pub async fn browser_set_bounds(
     state.browser.set_bounds(&app, bounds)
 }
 
+/// Open what was typed into the address field in the tab in front: an
+/// address, or words for the search engine from the settings.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn browser_navigate(app: AppHandle, state: App<'_>, url: String) -> Result<()> {
-    state.browser.navigate(&app, &url)
+    let engine = state.settings.read().browser.search;
+    state.browser.look_up(&app, &url, engine)
+}
+
+/// Open an empty tab in front of the others.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn browser_new_tab(app: AppHandle, state: App<'_>) -> Result<()> {
+    state.browser.open_tab(&app, None)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn browser_select_tab(app: AppHandle, state: App<'_>, id: u64) -> Result<()> {
+    state.browser.select_tab(&app, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn browser_close_tab(app: AppHandle, state: App<'_>, id: u64) -> Result<()> {
+    state.browser.close_tab(&app, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn browser_stop(app: AppHandle, state: App<'_>) -> Result<()> {
+    state.browser.stop(&app)
+}
+
+/// Show pages so many steps larger or smaller, or as they are for 0.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn browser_zoom(app: AppHandle, state: App<'_>, steps: i32) -> Result<()> {
+    state.browser.zoom(&app, steps)
 }
 
 #[tauri::command(rename_all = "snake_case")]

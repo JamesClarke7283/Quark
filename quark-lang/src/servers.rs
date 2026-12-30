@@ -657,17 +657,8 @@ fn python_interpreter(root: Option<&Path>, settings: &LangSettings) -> Option<St
     if !configured.is_empty() {
         return Some(configured.to_owned());
     }
-    let root = root?;
-    [".venv", "venv", "env"].into_iter().find_map(|env| {
-        let python = if cfg!(windows) {
-            root.join(env).join("Scripts").join("python.exe")
-        } else {
-            root.join(env).join("bin").join("python")
-        };
-        python
-            .is_file()
-            .then(|| python.to_string_lossy().into_owned())
-    })
+    let python = quark_proc::venv::Venv::find(root?, root?)?.python?;
+    Some(python.to_string_lossy().into_owned())
 }
 
 fn python_settings(kind: ServerKind, python: Option<&str>) -> KindSettings {
@@ -1202,6 +1193,7 @@ mod tests {
             "python"
         });
         std::fs::write(&python, b"").unwrap();
+        std::fs::write(dir.path().join(".venv/pyvenv.cfg"), b"home = /usr/bin\n").unwrap();
         let machine = Machine {
             programs: vec![("pyright-langserver", "/usr/bin/pyright-langserver")],
             ..Machine::default()

@@ -5,7 +5,7 @@
 //! work on the left; facts about the focused editor on the right.
 
 use leptos::prelude::*;
-use quark_protocol::{lang::ServerState, settings::PanelId};
+use quark_protocol::{Language, lang::ServerState, settings::PanelId};
 use quark_ui_kit::prelude::*;
 
 /// One clickable entry of the status bar.
@@ -25,6 +25,22 @@ fn StatusItem(
         >
             {children()}
         </button>
+    }
+}
+
+/// The language of a Python file, and whether it runs in an environment of
+/// its own. Opens the choice between that and the system's Python.
+#[component]
+fn PythonItem() -> impl IntoView {
+    let app = use_app();
+    let project = crate::python::use_python().project;
+    view! {
+        <StatusItem
+            tip=Signal::derive(move || project.with(crate::python::describe))
+            on_click=move |_| app.overlay.set(Overlay::Python)
+        >
+            <span class="font-[620] text-on-surface">{move || project.with(crate::python::label)}</span>
+        </StatusItem>
     }
 }
 
@@ -264,9 +280,16 @@ pub fn StatusBar() -> impl IntoView {
                             </StatusItem>
                             <span class="px-1.5" data-tip="Encoding" data-tip-side="top">{cursor.encoding.clone()}</span>
                             <span class="px-1.5" data-tip="Line endings" data-tip-side="top">{cursor.eol.label()}</span>
-                            <span class="px-1.5 font-[620] text-on-surface" data-tip="Language" data-tip-side="top">
-                                {cursor.language.clone()}
-                            </span>
+                            {if cursor.language == Language::Python.display_name() {
+                                view! { <PythonItem /> }.into_any()
+                            } else {
+                                view! {
+                                    <span class="px-1.5 font-[620] text-on-surface" data-tip="Language" data-tip-side="top">
+                                        {cursor.language.clone()}
+                                    </span>
+                                }
+                                    .into_any()
+                            }}
                         }
                     })
             }}

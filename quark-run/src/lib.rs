@@ -11,6 +11,7 @@
 //! running anything, and [`TestRunner`] runs them and reports each result.
 
 mod config;
+mod environment;
 mod go;
 mod js;
 mod python;
@@ -34,6 +35,9 @@ use quark_protocol::{
 };
 
 pub use config::{load_tasks_file, tasks_file_template};
+pub use environment::{
+    activate_environment, python_packages, python_project, python_task, python_versions,
+};
 pub use go::go_runnable_sites;
 pub use runner::Tasks;
 pub use rust::scan::rust_runnable_sites;
@@ -231,6 +235,19 @@ pub fn task_for_site(ctx: &RunContext, file: &Path, site: &RunnableSite) -> Opti
 pub fn python_command(ctx: &RunContext) -> Option<(String, Vec<String>)> {
     let tools = Tools::system();
     python::python_for(Env { ctx, tools: &tools }, &ctx.root)
+}
+
+/// The Python interpreter itself for programs in `dir`: like
+/// [`python_command`], with the project's environment where that says
+/// `uv run`. `None` when only a launcher is known.
+pub fn python_interpreter(ctx: &RunContext, dir: Option<&Path>) -> Option<PathBuf> {
+    let tools = Tools::system();
+    let dir = dir.unwrap_or(&ctx.root);
+    let (program, args) = python::python_for(Env { ctx, tools: &tools }, dir)?;
+    if args.is_empty() {
+        return Some(PathBuf::from(program));
+    }
+    quark_proc::venv::Venv::find(dir, &ctx.root)?.python
 }
 
 /// The JavaScript runtime to use for `dir`: the setting, the project's

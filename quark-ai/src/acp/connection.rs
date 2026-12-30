@@ -101,6 +101,8 @@ impl Process {
         let mut command = quark_proc::tokio_command(&launch.program);
         command
             .args(&launch.args)
+            // `python` and `pytest` are the project's for the agent, too.
+            .envs(quark_proc::venv::activation(cwd, cwd))
             .envs(launch.env.iter().map(|(name, value)| (name, value)))
             .current_dir(cwd)
             .stdin(Stdio::piped())

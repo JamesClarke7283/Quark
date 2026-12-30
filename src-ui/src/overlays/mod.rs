@@ -5,6 +5,7 @@
 
 mod documentation;
 mod palette;
+mod python;
 mod settings;
 
 use leptos::{ev, html, prelude::*};
@@ -22,6 +23,7 @@ pub fn OverlayHost() -> impl IntoView {
         Overlay::Settings(_) => 2,
         Overlay::About => 3,
         Overlay::Documentation => 4,
+        Overlay::Python => 5,
     });
     view! {
         {move || match kind.get() {
@@ -29,6 +31,7 @@ pub fn OverlayHost() -> impl IntoView {
             2 => view! { <settings::SettingsDialog /> }.into_any(),
             3 => view! { <About /> }.into_any(),
             4 => view! { <documentation::Documentation /> }.into_any(),
+            5 => view! { <python::PythonDialog /> }.into_any(),
             _ => ().into_any(),
         }}
     }

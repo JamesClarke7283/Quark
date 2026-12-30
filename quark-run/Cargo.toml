@@ -25,6 +25,9 @@ parking_lot = { workspace = true }
 # temporary directory that is removed when the run ends.
 tempfile = { workspace = true }
 
+# Versions of Python and what projects say about them; Ruff brings it along.
+pep440_rs = "0.7.3"
+
 # Gitignore-aware walking for test discovery.
 ignore = "0.4.35"
 

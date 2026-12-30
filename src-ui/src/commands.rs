@@ -228,6 +228,8 @@ pub fn register(app: App) {
         Command::new("help.documentation", "Help", "Search documentation", overlay(Overlay::Documentation))
             .icon("menu_book")
             .keys("Shift+F1"),
+        Command::new("python.environment", "Python", "Python environment", overlay(Overlay::Python))
+            .icon("deployed_code"),
         Command::new("app.about", "Help", "About Quark", overlay(Overlay::About)).icon("info"),
         Command::new("app.fullscreen", "View", "Toggle full screen", || {
             spawn(async {

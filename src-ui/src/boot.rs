@@ -324,6 +324,7 @@ fn on_debug_event(app: App, envelope: DebugEventEnvelope) {
 /// chord wins over whatever has focus; chords nobody bound continue to the
 /// focused element (the editor, a text field, the terminal).
 fn install_keys(app: App) {
+    let browser = expect_context::<crate::panels::browser::BrowserStore>();
     let handler =
         Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
             if event.is_composing() || event.default_prevented() {
@@ -368,9 +369,18 @@ fn install_keys(app: App) {
                 || app.menu.with_untracked(Option::is_some)
                 || matches!(
                     app.overlay.get_untracked(),
-                    Overlay::Settings(_) | Overlay::About | Overlay::Documentation
+                    Overlay::Settings(_)
+                        | Overlay::About
+                        | Overlay::Documentation
+                        | Overlay::Python
                 )
             {
+                return;
+            }
+            // Ctrl+T and its kind mean something else in the browser panel.
+            if browser.handle_key(app, &chord) {
+                event.prevent_default();
+                event.stop_propagation();
                 return;
             }
             if let Some(command) = app.command_for(&chord) {

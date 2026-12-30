@@ -26,6 +26,7 @@ pub struct Settings {
     pub lang: LangSettings,
     pub git: GitSettings,
     pub ai: AiSettings,
+    pub browser: BrowserSettings,
     pub layout: Layout,
     /// Command id → key chord, overriding the built-in keymap.
     /// An empty chord removes the binding.
@@ -258,6 +259,8 @@ pub struct TerminalSettings {
     pub cursor_blink: bool,
     /// Copy the selection to the clipboard as soon as it is made.
     pub copy_on_select: bool,
+    /// Start new terminals in the project's Python environment.
+    pub python_environment: bool,
 }
 
 impl Default for TerminalSettings {
@@ -269,6 +272,7 @@ impl Default for TerminalSettings {
             scrollback: 5000,
             cursor_blink: true,
             copy_on_select: false,
+            python_environment: true,
         }
     }
 }
@@ -463,6 +467,50 @@ impl Default for AiSettings {
             resume: true,
         }
     }
+}
+
+/// Where the browser pane looks up what is typed into its address field and
+/// is not an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchEngine {
+    #[default]
+    DuckDuckGo,
+    Google,
+    Bing,
+    Brave,
+    Startpage,
+    /// Nowhere: only addresses are accepted.
+    Off,
+}
+
+impl SearchEngine {
+    pub const ALL: [SearchEngine; 6] = [
+        SearchEngine::DuckDuckGo,
+        SearchEngine::Google,
+        SearchEngine::Bing,
+        SearchEngine::Brave,
+        SearchEngine::Startpage,
+        SearchEngine::Off,
+    ];
+
+    /// The results page, and the name of the parameter that takes the words.
+    pub fn results(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            SearchEngine::DuckDuckGo => Some(("https://duckduckgo.com/", "q")),
+            SearchEngine::Google => Some(("https://www.google.com/search", "q")),
+            SearchEngine::Bing => Some(("https://www.bing.com/search", "q")),
+            SearchEngine::Brave => Some(("https://search.brave.com/search", "q")),
+            SearchEngine::Startpage => Some(("https://www.startpage.com/sp/search", "query")),
+            SearchEngine::Off => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserSettings {
+    pub search: SearchEngine,
 }
 
 // ---------------------------------------------------------------------------
@@ -754,8 +802,6 @@ pub struct WorkspaceSession {
     /// Identifier of the run target last chosen with the Run button.
     pub last_run: Option<String>,
     pub last_build: Option<String>,
-    /// URL last shown in the browser pane.
-    pub browser_url: Option<String>,
     /// The assistant's conversation that was on show.
     pub conversation: Option<String>,
 }

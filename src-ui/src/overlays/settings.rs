@@ -543,6 +543,13 @@ fn Terminal() -> impl IntoView {
                 |settings| f64::from(settings.terminal.scrollback),
                 |settings, value| settings.terminal.scrollback = value as u32,
             )}
+            {toggle(
+                app,
+                "Use the Python environment",
+                "New terminals start with the project's virtual environment active.",
+                |settings| settings.terminal.python_environment,
+                |settings, value| settings.terminal.python_environment = value,
+            )}
             {toggle(app, "Blinking cursor", "", |settings| settings.terminal.cursor_blink, |settings, value| settings.terminal.cursor_blink = value)}
             {toggle(
                 app,

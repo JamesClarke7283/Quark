@@ -14,6 +14,7 @@ pub mod debug;
 pub mod files;
 pub mod git;
 pub mod lang;
+pub mod python;
 pub mod run;
 pub mod term;
 pub mod workspace;

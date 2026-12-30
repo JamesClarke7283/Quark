@@ -323,7 +323,6 @@ fn snapshot(app: App, session: Session) -> WorkspaceSession {
         breakpoints: app.breakpoints.get(),
         last_run: app.selected_run.get(),
         last_build: app.selected_build.get(),
-        browser_url: None,
         conversation: app.conversation.get(),
     }
 }

@@ -35,6 +35,7 @@ use quark_protocol::{
         Hover, InlayHint, RenameTarget, Runnable, SemanticToken, ServerStatus, SignatureHelp,
         WorkspaceSymbol,
     },
+    python::{PythonAction, PythonPackage, PythonProject, PythonVersion},
     search::{ReplaceSummary, SearchQuery, SearchResults},
     settings::{Settings, WorkspaceSession},
     task::{RunTargets, TaskRun, TaskSpec},
@@ -176,6 +177,16 @@ commands! {
     fn term_kill(id: TermId) -> ();
     fn term_list() -> Vec<TermInfo>;
 
+    // ---- Python environment -------------------------------------------------------------
+    /// The Python project a file belongs to, and its environment.
+    fn python_project(active_file: Option<&str>) -> PythonProject;
+    fn python_versions(active_file: Option<&str>) -> Vec<PythonVersion>;
+    fn python_packages(active_file: Option<&str>) -> Vec<PythonPackage>;
+    /// The task that does this; give it to `task_run`.
+    fn python_task(active_file: Option<&str>, action: &PythonAction) -> TaskSpec;
+    /// The environment in the directory `path` is not what it was.
+    fn python_changed(path: &str) -> ();
+
     // ---- Build, run, test ---------------------------------------------------------------
     fn run_targets(active_file: Option<&str>) -> RunTargets;
     fn task_run(task: &TaskSpec, cols: u16, rows: u16) -> TaskRun;
@@ -290,7 +301,15 @@ commands! {
     fn browser_show(url: Option<&str>, bounds: BrowserBounds) -> BrowserState;
     fn browser_hide() -> ();
     fn browser_set_bounds(bounds: BrowserBounds) -> ();
+    /// Open what was typed: an address, or words to search for.
     fn browser_navigate(url: &str) -> ();
+    /// Open an empty tab in front of the others.
+    fn browser_new_tab() -> ();
+    fn browser_select_tab(id: u64) -> ();
+    fn browser_close_tab(id: u64) -> ();
+    fn browser_stop() -> ();
+    /// Show pages so many steps larger or smaller, or as they are for 0.
+    fn browser_zoom(steps: i32) -> ();
     fn browser_back() -> ();
     fn browser_forward() -> ();
     fn browser_reload() -> ();

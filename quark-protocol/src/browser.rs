@@ -15,7 +15,18 @@ pub struct BrowserBounds {
     pub height: f64,
 }
 
-/// Payload of [`crate::events::BROWSER_STATE`].
+/// One tab of the browser pane.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BrowserTab {
+    pub id: u64,
+    /// Empty until a page has been opened in it.
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+}
+
+/// Payload of [`crate::events::BROWSER_STATE`]: the tabs, and the page in
+/// the one in front.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BrowserState {
     /// False until the pane has been opened once.
@@ -23,6 +34,45 @@ pub struct BrowserState {
     pub url: String,
     pub title: String,
     pub loading: bool,
+    /// In the order they are shown; there is always at least one where the
+    /// pane is available.
+    #[serde(default)]
+    pub tabs: Vec<BrowserTab>,
+    /// The tab in front.
+    #[serde(default)]
+    pub active: u64,
+    #[serde(default)]
+    pub can_go_back: bool,
+    #[serde(default)]
+    pub can_go_forward: bool,
+    /// How large pages are shown, in percent.
+    #[serde(default)]
+    pub zoom: u32,
+    /// The page of the tab in front is not loaded: the tab came with the
+    /// folder, and nobody has asked for it yet.
+    #[serde(default)]
+    pub waiting: bool,
+}
+
+/// What `.quark/browser.json` holds: the tabs that were open in a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTabs {
+    /// Their addresses.
+    pub tabs: Vec<String>,
+    /// Which of `tabs` was in front.
+    pub active: usize,
+}
+
+/// Payload of [`crate::events::BROWSER_DOWNLOAD`]: a file the user is
+/// fetching from a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserDownload {
+    /// Where the file is saved.
+    pub path: String,
+    /// `None` when the download has begun; whether it worked once it ended.
+    #[serde(default)]
+    pub done: Option<bool>,
 }
 
 /// One line captured from the page's console.

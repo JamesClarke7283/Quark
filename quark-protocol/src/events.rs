@@ -67,6 +67,11 @@ pub const AI_PROVIDERS_CHANGED: &str = "ai:providers-changed";
 pub const AI_MCP_CHANGED: &str = "ai:mcp-changed";
 /// Payload: [`crate::browser::BrowserState`].
 pub const BROWSER_STATE: &str = "browser:state";
+/// Payload: [`crate::browser::BrowserDownload`].
+pub const BROWSER_DOWNLOAD: &str = "browser:download";
+/// The user asked for the browser panel's address field from inside a page.
+/// No payload.
+pub const BROWSER_ADDRESS: &str = "browser:address";
 /// The assistant asks the UI to reveal a panel. Payload:
 /// [`crate::settings::PanelId`].
 pub const UI_REVEAL_PANEL: &str = "ui:reveal-panel";

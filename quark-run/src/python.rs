@@ -138,6 +138,10 @@ pub(crate) fn python_for(env: Env<'_>, dir: &Path) -> Option<Command> {
             }
         }
     }
+    // One in a folder between the two, or of a kind not looked for above.
+    if let Some(python) = quark_proc::venv::Venv::find(dir, root).and_then(|venv| venv.python) {
+        return Some((util::path_str(&python), Vec::new()));
+    }
     if let Some(venv) = env.tools.env_var("VIRTUAL_ENV")
         && let Some(python) = venv_python(Path::new(&venv))
     {

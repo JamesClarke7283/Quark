@@ -16,7 +16,7 @@ mod state;
 use quark_protocol::events;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
-use commands::{ai, app, browser as pane, debug, files, git, lang, run, term, workspace};
+use commands::{ai, app, browser as pane, debug, files, git, lang, python, run, term, workspace};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,7 +27,13 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            // Its script would take links that ask for a window away from
+            // the pages in the browser pane, where they open a tab.
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let state = state::AppState::new(app.handle()).map_err(|error| error.to_string())?;
@@ -153,6 +159,11 @@ pub fn run() {
             lang::lang_servers,
             lang::lang_restart_server,
             lang::lang_diagnostics,
+            python::python_project,
+            python::python_versions,
+            python::python_packages,
+            python::python_task,
+            python::python_changed,
             run::run_targets,
             run::task_run,
             run::task_stop,
@@ -224,6 +235,11 @@ pub fn run() {
             pane::browser_hide,
             pane::browser_set_bounds,
             pane::browser_navigate,
+            pane::browser_new_tab,
+            pane::browser_select_tab,
+            pane::browser_close_tab,
+            pane::browser_stop,
+            pane::browser_zoom,
             pane::browser_back,
             pane::browser_forward,
             pane::browser_reload,
@@ -241,6 +257,9 @@ pub fn run() {
             // Leave no shells or tasks running behind a closed window.
             if let Some(state) = app.try_state::<state::AppState>() {
                 state.terminals.kill_all();
+                if let Err(error) = state.browser.save_tabs(app) {
+                    log::warn!("{error}");
+                }
                 tauri::async_runtime::block_on(async {
                     state.debug.shutdown().await;
                     state.lang.shutdown().await;

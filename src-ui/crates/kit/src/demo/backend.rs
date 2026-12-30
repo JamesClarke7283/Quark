@@ -20,6 +20,9 @@ use quark_protocol::{
         CompletionItem, CompletionList, Diagnostic, FileDiagnostics, Hover, ServerState,
         ServerStatus, SymbolKind,
     },
+    python::{
+        PYTHON_TASK, PythonAction, PythonEnvironment, PythonPackage, PythonProject, PythonVersion,
+    },
     search::{SearchFileResult, SearchMatch, SearchQuery, SearchResults},
     settings::{Settings, WorkspaceSession},
     task::{RunTargets, TaskFinished, TaskKind, TaskRun, TaskSpec},
@@ -39,6 +42,10 @@ struct State {
     clipboard: String,
     terminals: Vec<TermInfo>,
     next_id: u32,
+    /// The version of Python in the pretended `.venv`, if there is one, and
+    /// the packages in it.
+    python: Option<String>,
+    packages: Vec<PythonPackage>,
 }
 
 thread_local! {
@@ -59,6 +66,8 @@ impl State {
             clipboard: String::new(),
             terminals: Vec::new(),
             next_id: 1,
+            python: None,
+            packages: Vec::new(),
         };
         state.dirs.insert(data::ROOT.to_owned());
         for (path, content) in data::FILES {
@@ -820,6 +829,83 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             ok(())
         }
         "term_list" => ok(state.terminals.clone()),
+        "python_project" => ok(PythonProject {
+            dir: data::ROOT.to_owned(),
+            name: "hadron".to_owned(),
+            is_python: true,
+            environment: state.python.clone().map(|version| PythonEnvironment {
+                path: absolute(".venv"),
+                name: ".venv".to_owned(),
+                version: Some(version),
+                broken: false,
+            }),
+            system: Some("/usr/bin/python3".to_owned()),
+            requires: Some(">=3.12".to_owned()),
+            manifest: Some("pyproject.toml".to_owned()),
+            can_record: true,
+            has_uv: true,
+            ..PythonProject::default()
+        }),
+        "python_versions" => {
+            let version = |version: &str, installed: bool, fits: bool| PythonVersion {
+                version: version.to_owned(),
+                path: installed.then(|| format!("/usr/bin/python{version}")),
+                prerelease: false,
+                fits,
+            };
+            ok(vec![
+                version("3.15.3", false, true),
+                version("3.14.2", true, true),
+                version("3.13.11", false, true),
+                version("3.12.12", false, true),
+                version("3.11.14", false, false),
+            ])
+        }
+        "python_packages" => ok(state.packages.clone()),
+        "python_task" => {
+            let package = |name: &str, version: &str, declared: bool| PythonPackage {
+                name: name.to_owned(),
+                version: version.to_owned(),
+                declared,
+                editable: false,
+            };
+            let (id, label) = match get!("action") {
+                PythonAction::Create { python, .. } => {
+                    let version = python.trim_start_matches("/usr/bin/python");
+                    state.python = Some(version.to_owned());
+                    state.packages.clear();
+                    ("create", "Create the Python environment".to_owned())
+                }
+                PythonAction::Install => {
+                    state.packages = vec![
+                        package("matplotlib", "3.11.0", true),
+                        package("numpy", "2.5.1", true),
+                        package("packaging", "26.2", false),
+                        package("pillow", "12.4.0", false),
+                    ];
+                    ("install", "Install the dependencies".to_owned())
+                }
+                PythonAction::Add { packages, .. } => {
+                    let label = format!("Add {}", packages.join(", "));
+                    for name in packages {
+                        state.packages.push(package(&name, "1.0.0", true));
+                    }
+                    ("add", label)
+                }
+                PythonAction::Remove { package } => {
+                    state.packages.retain(|known| known.name != package);
+                    ("remove", format!("Remove {package}"))
+                }
+            };
+            ok(TaskSpec {
+                id: format!("{PYTHON_TASK}{id}"),
+                label,
+                kind: TaskKind::Custom,
+                program: "uv".to_owned(),
+                ..TaskSpec::default()
+            })
+        }
+        "python_changed" => ok(()),
         "run_targets" => ok(targets()),
         "task_running" => ok(Vec::<TaskRun>::new()),
         "task_run" => {
@@ -876,10 +962,10 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             ok(quark_protocol::browser::Annotations::default())
         }
         "browser_hide" | "browser_set_bounds" | "browser_navigate" | "browser_back"
-        | "browser_forward" | "browser_reload" | "ai_cancel" | "ai_cancel_sign_in"
-        | "git_stage" | "git_unstage" | "git_stage_all" | "git_unstage_all" | "git_discard" => {
-            ok(())
-        }
+        | "browser_forward" | "browser_reload" | "browser_stop" | "browser_zoom"
+        | "browser_new_tab" | "browser_select_tab" | "browser_close_tab" | "ai_cancel"
+        | "ai_cancel_sign_in" | "git_stage" | "git_unstage" | "git_stage_all"
+        | "git_unstage_all" | "git_discard" => ok(()),
         _ => None,
     }
 }

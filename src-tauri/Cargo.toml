@@ -59,6 +59,7 @@ tauri = { version = "2.12.7", features = ["unstable"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18.2"
 gdk = "0.18.2"
+webkit2gtk = "2.0.2"
 
 [features]
 # By default Tauri runs in production mode. When `tauri dev` runs it is

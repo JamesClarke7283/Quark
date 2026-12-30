@@ -433,6 +433,8 @@ pub enum Overlay {
     Settings(SettingsSection),
     /// Search the official language references.
     Documentation,
+    /// The Python environment of the project in view.
+    Python,
     About,
 }
 

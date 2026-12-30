@@ -50,12 +50,17 @@ pub(super) async fn run_command(ctx: &ToolContext, args: &Value) -> Result<ToolO
         .unwrap_or(DEFAULT_TIMEOUT)
         .clamp(1, MAX_TIMEOUT);
 
+    // As in a terminal of the project: its Python environment is active.
+    let environment = space
+        .resolve(".")
+        .map(|root| quark_proc::venv::activation(&cwd.real, &root.real))?;
     let (program, arguments) = quark_proc::shell_command(&line);
     let mut command = quark_proc::tokio_command(&program);
     command
         .args(&arguments)
         .current_dir(&cwd.real)
         .env("TERM", "dumb")
+        .envs(environment)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

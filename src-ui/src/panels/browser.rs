@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-//! The browser panel: the address bar and console around the native pane
-//! that shows the web application under test.
+//! The browser panel: tabs, the address bar and the console around the
+//! native pane that shows the web application under test, or any other page.
 //!
-//! The page itself is not drawn by this interface. The backend places a
-//! second webview over the area this panel reserves; the panel reports
+//! The page itself is not drawn by this interface. The backend places
+//! another webview over the area this panel reserves; the panel reports
 //! where that area is and hides the pane whenever something of the
 //! interface has to appear above it.
 
@@ -13,11 +13,14 @@ use leptos::{html, prelude::*};
 use quark_protocol::{
     ErrorKind,
     ai::AiAttachment,
-    browser::{Annotations, BrowserBounds, BrowserState, ConsoleEntry},
+    browser::{
+        Annotations, BrowserBounds, BrowserDownload, BrowserState, BrowserTab, ConsoleEntry,
+    },
     events,
 };
 use quark_ui_kit::{
     ipc,
+    keys::Chord,
     prelude::*,
     util::{plural, sleep, spawn, use_element_size},
 };
@@ -37,6 +40,33 @@ pub struct BrowserStore {
     console: RwSignal<Vec<ConsoleEntry>>,
     /// The notes pinned to pages, and whether the page is taking more.
     notes: RwSignal<Annotations>,
+    /// Counts the times the address field was asked for.
+    address_wanted: RwSignal<u32>,
+}
+
+/// Whether the user is typing an address. The field stays the focused one
+/// of this document when a page has the keyboard.
+fn typing_address() -> bool {
+    document().has_focus().unwrap_or(true)
+        && quark_ui_kit::util::active_element().is_some_and(|element| {
+            element.get_attribute("aria-label").as_deref() == Some("Address")
+        })
+}
+
+/// What a tab is called: its page's title, or else where the page is from.
+fn tab_name(tab: &BrowserTab) -> String {
+    let title = tab.title.trim();
+    if !title.is_empty() {
+        return title.to_owned();
+    }
+    if tab.url.is_empty() {
+        return "New tab".to_owned();
+    }
+    let place = tab
+        .url
+        .split_once("://")
+        .map_or(tab.url.as_str(), |(_, rest)| rest);
+    place.split('/').next().unwrap_or(place).to_owned()
 }
 
 impl BrowserStore {
@@ -51,7 +81,77 @@ impl BrowserStore {
         app.reveal_panel(quark_protocol::settings::PanelId::Browser);
     }
 
-    pub fn provide() -> Self {
+    /// Take what the backend says about the tabs. The address follows the
+    /// page, unless the user is typing one; another tab brings its own.
+    fn receive(self, new: BrowserState) {
+        let (turned, moved) = self
+            .state
+            .with_untracked(|old| (old.active != new.active, old.url != new.url));
+        if turned || (moved && !typing_address()) {
+            self.address.set(new.url.clone());
+        }
+        if turned {
+            self.console.set(Vec::new());
+            self.notes.update(|notes| notes.picking = false);
+        }
+        self.state.set(new);
+    }
+
+    fn new_tab(self, app: App) {
+        spawn(async move {
+            match api::browser_new_tab().await {
+                Ok(()) => self.address_wanted.update(|count| *count += 1),
+                Err(error) => app.error("Could not open a tab", &error),
+            }
+        });
+    }
+
+    fn select_tab(self, app: App, id: u64) {
+        spawn(async move {
+            if let Err(error) = api::browser_select_tab(id).await {
+                app.error("Could not show that tab", &error);
+            }
+        });
+    }
+
+    fn close_tab(self, app: App, id: u64) {
+        spawn(async move {
+            if let Err(error) = api::browser_close_tab(id).await {
+                app.error("Could not close the tab", &error);
+            }
+        });
+    }
+
+    /// Do what a key means in a browser when the panel has the keyboard.
+    /// Returns whether it means anything there.
+    pub fn handle_key(self, app: App, chord: &Chord) -> bool {
+        let inside = quark_ui_kit::util::active_element()
+            .and_then(|element| element.closest("[data-browser]").ok().flatten())
+            .is_some();
+        if !inside {
+            return false;
+        }
+        let main = if quark_ui_kit::util::is_mac() {
+            chord.meta && !chord.ctrl
+        } else {
+            chord.ctrl && !chord.meta
+        };
+        let active = self.state.with_untracked(|state| state.active);
+        match chord.key.as_str() {
+            "T" if main && !chord.shift && !chord.alt => self.new_tab(app),
+            "W" if main && !chord.shift && !chord.alt => self.close_tab(app, active),
+            "L" if main && !chord.shift && !chord.alt => {
+                self.address_wanted.update(|count| *count += 1)
+            }
+            "R" if main && !chord.alt => spawn(async {
+                _ = api::browser_reload().await;
+            }),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn provide(app: App) -> Self {
         let store = Self {
             state: RwSignal::new(BrowserState::default()),
             address: RwSignal::new(String::new()),
@@ -60,17 +160,30 @@ impl BrowserStore {
             console_open: RwSignal::new(false),
             console: RwSignal::new(Vec::new()),
             notes: RwSignal::new(Annotations::default()),
+            address_wanted: RwSignal::new(0),
         };
         provide_context(store);
-        ipc::on::<BrowserState>(events::BROWSER_STATE, move |new| {
-            // The address follows the page, unless the user is typing one.
-            let typing = quark_ui_kit::util::active_element().is_some_and(|element| {
-                element.get_attribute("aria-label").as_deref() == Some("Address")
-            });
-            if !typing && store.state.with_untracked(|old| old.url != new.url) {
-                store.address.set(new.url.clone());
+        ipc::on::<BrowserState>(events::BROWSER_STATE, move |new| store.receive(new));
+        ipc::on::<serde_json::Value>(events::BROWSER_ADDRESS, move |_| {
+            store.address_wanted.update(|count| *count += 1);
+        });
+        ipc::on::<BrowserDownload>(events::BROWSER_DOWNLOAD, move |download| {
+            let name = quark_ui_kit::util::file_name(&download.path).to_owned();
+            match download.done {
+                None => app.info(format!("Downloading {name}")),
+                Some(false) => app.toast(Toast::error(format!("{name} could not be downloaded"))),
+                Some(true) => app.toast(Toast::success(format!("Downloaded {name}")).action(
+                    "Show in folder",
+                    move || {
+                        let path = download.path.clone();
+                        spawn(async move {
+                            if let Err(error) = api::reveal_in_file_manager(&path).await {
+                                app.error("Could not show the file", &error);
+                            }
+                        });
+                    },
+                )),
             }
-            store.state.set(new);
         });
         store
     }
@@ -147,17 +260,7 @@ pub fn BrowserPanel() -> impl IntoView {
                     if serial.try_get_value() != Some(ticket) {
                         return;
                     }
-                    let typing = quark_ui_kit::util::active_element().is_some_and(|element| {
-                        element.get_attribute("aria-label").as_deref() == Some("Address")
-                    });
-                    if !typing
-                        && !now.url.is_empty()
-                        && (state.with_untracked(|old| old.url != now.url)
-                            || address.with_untracked(String::is_empty))
-                    {
-                        address.set(now.url.clone());
-                    }
-                    state.set(now);
+                    store.receive(now);
                 }
                 Err(error) if error.kind == ErrorKind::Unsupported => {
                     available.set(false);
@@ -183,7 +286,7 @@ pub fn BrowserPanel() -> impl IntoView {
         spawn(async move {
             while console_open.get_untracked() && visible.try_get_untracked() == Some(true) {
                 if let Ok(entries) = api::browser_console().await
-                    && console.with_untracked(|old| old.len() != entries.len())
+                    && console.with_untracked(|old| *old != entries)
                 {
                     console.set(entries);
                 }
@@ -252,10 +355,27 @@ pub fn BrowserPanel() -> impl IntoView {
         forget(0);
     };
 
+    // Asked for by a new tab, or by the keyboard from inside a page.
+    let field = NodeRef::<html::Input>::new();
+    Effect::new(move |seen: Option<u32>| {
+        let wanted = store.address_wanted.get();
+        if let Some(field) = field.get()
+            && seen.is_some_and(|seen| seen != wanted)
+        {
+            _ = field.focus();
+            field.select();
+        }
+        wanted
+    });
+
     let go = Callback::new(move |typed: String| {
         let typed = typed.trim().to_owned();
         if typed.is_empty() {
             return;
+        }
+        // The address follows the page from here on.
+        if let Some(field) = field.get_untracked() {
+            _ = field.blur();
         }
         spawn(async move {
             if let Err(error) = api::browser_navigate(&typed).await {
@@ -268,6 +388,7 @@ pub fn BrowserPanel() -> impl IntoView {
             let outcome = match what {
                 "back" => api::browser_back().await,
                 "forward" => api::browser_forward().await,
+                "stop" => api::browser_stop().await,
                 _ => api::browser_reload().await,
             };
             if let Err(error) = outcome {
@@ -287,16 +408,43 @@ pub fn BrowserPanel() -> impl IntoView {
     });
     let title = Signal::derive(move || {
         state.with(|state| {
-            if state.title.is_empty() {
+            if state.title.is_empty() || state.tabs.len() > 1 {
                 "Browser".to_owned()
             } else {
                 state.title.clone()
             }
         })
     });
+    let loading = Memo::new(move |_| state.with(|state| state.loading));
+    let waiting = Memo::new(move |_| state.with(|state| state.waiting));
+    let no_way_back = Signal::derive(move || state.with(|state| !state.can_go_back));
+    let no_way_forward = Signal::derive(move || state.with(|state| !state.can_go_forward));
+    let zoom_menu = move |event: web_sys::MouseEvent| {
+        let zoom = |steps: i32| {
+            move || {
+                spawn(async move {
+                    if let Err(error) = api::browser_zoom(steps).await {
+                        app.error("Could not zoom the page", &error);
+                    }
+                });
+            }
+        };
+        let percent = state.with_untracked(|state| state.zoom.max(1));
+        open_menu_for(
+            app,
+            &event,
+            vec![
+                MenuItem::label(format!("Page zoom: {percent}%")),
+                MenuItem::action("Larger", zoom(1)).icon("zoom_in"),
+                MenuItem::action("Smaller", zoom(-1)).icon("zoom_out"),
+                MenuItem::action("Actual size", zoom(0)).icon("fit_screen"),
+            ],
+        );
+    };
 
     view! {
         <PanelHeader title=title>
+            <IconButton icon="add" label="New tab" small=true on_click=move |_| store.new_tab(app) />
             <IconButton icon="menu_book" label="Search documentation" small=true
                 on_click=move |_| app.overlay.set(Overlay::Documentation) />
             <IconButton
@@ -335,17 +483,42 @@ pub fn BrowserPanel() -> impl IntoView {
                 }
             />
         </PanelHeader>
-        <div class="flex flex-none items-center gap-0.5 px-2 pb-2">
-            <IconButton icon="arrow_back" label="Back" small=true disabled=no_page on_click=move |_| act("back") />
-            <IconButton icon="arrow_forward" label="Forward" small=true disabled=no_page on_click=move |_| act("forward") />
-            <IconButton icon="refresh" label="Reload" small=true disabled=no_page on_click=move |_| act("reload") />
-            <div class="ml-1 min-w-0 flex-1">
-                <TextField value=address placeholder="localhost:3000" icon="language" label="Address" on_enter=go />
-            </div>
-        </div>
-        <Show when=move || state.with(|state| state.loading)>
-            <div class="progress-linear mx-2 mb-1 flex-none" data-indeterminate role="progressbar" aria-label="Loading the page"></div>
+        <Show when=move || state.with(|state| state.tabs.len() > 1)>
+            <BrowserTabs store=store />
         </Show>
+        <div class="flex flex-none items-center gap-0.5 px-2 pb-2" data-browser="">
+            <IconButton icon="arrow_back" label="Back" small=true disabled=no_way_back on_click=move |_| act("back") />
+            <IconButton icon="arrow_forward" label="Forward" small=true disabled=no_way_forward on_click=move |_| act("forward") />
+            {move || {
+                if loading.get() {
+                    view! { <IconButton icon="close" label="Stop loading" small=true on_click=move |_| act("stop") /> }
+                } else {
+                    view! { <IconButton icon="refresh" label="Reload" small=true disabled=no_page on_click=move |_| act("reload") /> }
+                }
+            }}
+            <div class="ml-1 min-w-0 flex-1">
+                <TextField
+                    value=address
+                    placeholder="Search or enter an address"
+                    icon="language"
+                    label="Address"
+                    node_ref=field
+                    on_enter=go
+                    on_escape=move |()| {
+                        // Back to where the page is.
+                        address.set(state.with_untracked(|state| state.url.clone()));
+                    }
+                />
+            </div>
+            <IconButton icon="more_vert" label="Page zoom" small=true disabled=no_page on_click=zoom_menu />
+        </div>
+        // The bar has its place also without one: the page must not move
+        // each time another begins to load.
+        <div class="mx-2 mb-1 h-1 flex-none">
+            <Show when=move || loading.get()>
+                <div class="progress-linear" data-indeterminate role="progressbar" aria-label="Loading the page"></div>
+            </Show>
+        </div>
         // The notes pinned so far, and what to do with them.
         <Show when=move || picking.get() || notes.with(|notes| !notes.notes.is_empty())>
             <div class="mx-2 mb-2 flex flex-none flex-col gap-1.5 rounded-xl bg-surface-container-high p-2 text-sm" data-notes="">
@@ -421,9 +594,24 @@ pub fn BrowserPanel() -> impl IntoView {
                         view! {
                             <EmptyState
                                 icon="language"
-                                title="Try out your application"
-                                hint="Enter an address, such as localhost:3000, to open a page here. The assistant can use this pane too: it can click, type and read the page to test your work."
+                                title="Browse from here"
+                                hint="Enter the address of your application, such as localhost:3000, or anything to search the web for. The assistant can click, type and read in the tab in front to test your work."
                             />
+                        }
+                            .into_any()
+                    } else if waiting.get() {
+                        view! {
+                            <EmptyState
+                                icon="language"
+                                title="This tab came with the folder"
+                                hint="It was not opened by you on this computer, so its page is not loaded until you ask for it."
+                            >
+                                <Button
+                                    label="Load the page"
+                                    kind=ButtonKind::Tonal
+                                    on_click=move |_| store.select_tab(app, state.with_untracked(|state| state.active))
+                                />
+                            </EmptyState>
                         }
                             .into_any()
                     } else {
@@ -462,5 +650,155 @@ pub fn BrowserPanel() -> impl IntoView {
                 </div>
             </div>
         </Show>
+    }
+}
+
+/// The open tabs, once there is more than one.
+#[component]
+fn BrowserTabs(store: BrowserStore) -> impl IntoView {
+    let app = use_app();
+    let state = store.state;
+    let ids = Memo::new(move |_| {
+        state.with(|state| state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>())
+    });
+    let strip = NodeRef::<html::Div>::new();
+    Effect::new(move |_| {
+        let id = state.with(|state| state.active);
+        ids.track();
+        quark_ui_kit::util::next_frame(move || {
+            if let Some(strip) = strip.try_get_untracked().flatten()
+                && let Ok(Some(tab)) = strip.query_selector(&format!("[data-browser-tab='{id}']"))
+            {
+                let options = web_sys::ScrollIntoViewOptions::new();
+                options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                options.set_inline(web_sys::ScrollLogicalPosition::Nearest);
+                tab.scroll_into_view_with_scroll_into_view_options(&options);
+            }
+        });
+    });
+    let menu = move |event: &web_sys::MouseEvent, id: u64| {
+        let others: Vec<u64> = ids
+            .get_untracked()
+            .into_iter()
+            .filter(|other| *other != id)
+            .collect();
+        let url = state.with_untracked(|state| {
+            state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.url.clone())
+                .unwrap_or_default()
+        });
+        context_menu(
+            app,
+            event,
+            vec![
+                MenuItem::action("Close", move || store.close_tab(app, id)),
+                MenuItem::action("Close other tabs", move || {
+                    for other in &others {
+                        store.close_tab(app, *other);
+                    }
+                }),
+                MenuItem::Separator,
+                MenuItem::action("Copy address", move || {
+                    let url = url.clone();
+                    spawn(async move {
+                        _ = api::clipboard_write(&url).await;
+                    });
+                })
+                .icon("content_copy"),
+            ],
+        );
+    };
+    view! {
+        <div
+            node_ref=strip
+            class="flex flex-none items-center gap-0.5 overflow-x-auto px-2 pb-1.5 [scrollbar-width:none]"
+            role="tablist"
+            aria-label="Browser tabs"
+            data-browser=""
+            on:wheel=move |event| {
+                // A vertical wheel scrolls the strip sideways.
+                if event.delta_x() == 0.0
+                    && let Some(strip) = strip.get_untracked()
+                {
+                    strip.set_scroll_left(strip.scroll_left() + event.delta_y() as i32);
+                }
+            }
+        >
+            <For each=move || ids.get() key=|id| *id let:id>
+                {
+                    let tab = Memo::new(move |_| {
+                        state.with(|state| state.tabs.iter().find(|tab| tab.id == id).cloned()).unwrap_or_default()
+                    });
+                    let selected = Memo::new(move |_| state.with(|state| state.active == id));
+                    view! {
+                        <div
+                            class="group/tab relative flex h-7 min-w-20 max-w-44 flex-1 basis-32 cursor-pointer items-center gap-1.5 rounded-lg pl-2 pr-0.5 text-xs text-on-surface-variant transition-colors duration-150 aria-selected:bg-surface-container-highest aria-selected:font-[620] aria-selected:text-on-surface"
+                            role="tab"
+                            tabindex="0"
+                            aria-selected=move || if selected.get() { "true" } else { "false" }
+                            data-browser-tab=id
+                            data-tip=move || tab.with(|tab| if tab.url.is_empty() { tab_name(tab) } else { format!("{}\n{}", tab_name(tab), tab.url) })
+                            on:click=move |_| store.select_tab(app, id)
+                            on:auxclick=move |event| {
+                                if event.button() == 1 {
+                                    event.prevent_default();
+                                    store.close_tab(app, id);
+                                }
+                            }
+                            on:contextmenu=move |event| menu(&event, id)
+                            on:keydown=move |event| {
+                                if event.key() == "Enter" || event.key() == " " {
+                                    event.prevent_default();
+                                    store.select_tab(app, id);
+                                }
+                            }
+                        >
+                            <span class="state absolute inset-0 rounded-lg"></span>
+                            {move || {
+                                if tab.with(|tab| tab.loading) {
+                                    view! { <Spinner class="size-3 flex-none" /> }.into_any()
+                                } else {
+                                    view! { <span class="icon flex-none text-[0.9375rem]" aria-hidden="true">"language"</span> }.into_any()
+                                }
+                            }}
+                            <span class="min-w-0 flex-1 truncate">{move || tab.with(tab_name)}</span>
+                            <button
+                                type="button"
+                                class="icon-btn icon-btn-sm relative size-5 flex-none"
+                                aria-label="Close tab"
+                                on:click=move |event| {
+                                    event.stop_propagation();
+                                    store.close_tab(app, id);
+                                }
+                            >
+                                <span class="icon text-[0.875rem]" aria-hidden="true">"close"</span>
+                            </button>
+                        </div>
+                    }
+                }
+            </For>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tab_is_called_what_its_page_is_called() {
+        let name = |title: &str, url: &str| {
+            tab_name(&BrowserTab {
+                title: title.into(),
+                url: url.into(),
+                ..BrowserTab::default()
+            })
+        };
+        assert_eq!(name(" Shop ", "http://localhost:3000/"), "Shop");
+        assert_eq!(name("", "http://localhost:3000/cart?x=1"), "localhost:3000");
+        assert_eq!(name("", ""), "New tab");
     }
 }

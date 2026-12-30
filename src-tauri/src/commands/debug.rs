@@ -3,7 +3,11 @@
 
 //! The debugger: forwards to `quark-debug`.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use quark_protocol::{
     Result,
@@ -17,12 +21,11 @@ use quark_run::RunContext;
 
 use super::App;
 
-/// The workspace's Python interpreter, when it is a single program (and not
-/// a launcher such as `uv run`), for finding debugpy. Looks at the file
-/// system: call it from a blocking thread.
-fn python(ctx: Option<RunContext>) -> Option<PathBuf> {
-    let (program, args) = quark_run::python_command(&ctx?)?;
-    args.is_empty().then(|| PathBuf::from(program))
+/// The Python interpreter for programs in `dir`, or in the workspace, for
+/// finding debugpy and running what is debugged. Looks at the file system:
+/// call it from a blocking thread.
+fn python(ctx: Option<RunContext>, dir: Option<&Path>) -> Option<PathBuf> {
+    quark_run::python_interpreter(&ctx?, dir)
 }
 
 /// Every debugger Quark knows, and whether it is installed. Asking each
@@ -31,14 +34,15 @@ fn python(ctx: Option<RunContext>) -> Option<PathBuf> {
 pub async fn debug_adapters(state: App<'_>) -> Result<Vec<DebugAdapterInfo>> {
     let debug = Arc::clone(&state.debug);
     let ctx = state.run_context(None).ok();
-    super::blocking(move || Ok(debug.adapters(python(ctx).as_deref()))).await
+    super::blocking(move || Ok(debug.adapters(python(ctx, None).as_deref()))).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn debug_start(state: App<'_>, spec: DebugSpec) -> Result<DebugSessionInfo> {
     let root = state.root_opt();
     let ctx = state.run_context(None).ok();
-    let python = super::blocking(move || Ok(python(ctx))).await?;
+    let dir = spec.cwd.clone().map(PathBuf::from);
+    let python = super::blocking(move || Ok(python(ctx, dir.as_deref()))).await?;
     state.debug.start(spec, root, python).await
 }
 

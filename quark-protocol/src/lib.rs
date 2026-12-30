@@ -27,6 +27,7 @@ pub mod events;
 pub mod fs;
 pub mod git;
 pub mod lang;
+pub mod python;
 pub mod search;
 pub mod settings;
 pub mod task;

@@ -5,7 +5,36 @@ All notable changes to Quark are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Versions below 1.0
 are alpha quality.
 
+## 0.5.0 — 2026-12-30
+
+Python projects get an environment of their own from inside Quark, and the
+browser panel becomes a browser.
+
+### Added
+
+- **Python environments.** Click **Python** at the right of the status bar to
+  create a `.venv` with uv, from an installed version of Python or one that uv
+  downloads, or to stay with the system's. The same dialog installs what the
+  project lists, adds and removes packages, and makes the environment again
+  from another version. Once there is one, the status bar says
+  **Python (venv)**.
+- **The environment is active** in new terminals, in the tasks of
+  `.quark/tasks.toml`, in commands the assistant runs and for agents in their
+  own harness, when it was made on this computer. A `.venv` that appears while
+  Quark is open, from a terminal for example, is picked up within seconds.
+- **Browser tabs**, remembered for each folder in `.quark/browser.json`.
+- **Browsing by hand**: search from the address field, links that open in a new
+  tab, downloads, a button to stop loading, zoom, and the usual keys.
+
+### Fixed
+
+- Links that ask for a new window did nothing in the browser panel.
+- The address field did not follow the page after an address had been entered.
+- Debugging a Python project managed by uv used the system's Python.
+
 ## 0.4.0 — 2026-12-30
+
+Tagged without packages: those with these changes start at 0.5.0.
 
 Three more coding agents work in Quark in their own harness, and models on
 Ollama servers can be told how hard to think.

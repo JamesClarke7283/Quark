@@ -12,10 +12,12 @@ use quark_protocol::{
     settings::WorkspaceSession,
 };
 
+use tauri::AppHandle;
+
 use super::App;
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn workspace_open(state: App<'_>, path: String) -> Result<WorkspaceInfo> {
+pub async fn workspace_open(app: AppHandle, state: App<'_>, path: String) -> Result<WorkspaceInfo> {
     // The folder that is open already stays as it is: its file watcher and
     // its language servers, with everything they have indexed, keep
     // running. An interface that was reloaded asks for exactly this.
@@ -42,6 +44,9 @@ pub async fn workspace_open(state: App<'_>, path: String) -> Result<WorkspaceInf
     // Replacing the previous workspace stops its watcher.
     *state.workspace.write() = Some(workspace);
     state.test_tree.lock().clear();
+    if let Err(error) = state.browser.folder_changed(&app, Some(root.clone())) {
+        log::warn!("Could not bring the browser's tabs back: {error}");
+    }
     let settings = state.settings.read().lang.clone();
     state.lang.set_workspace(Some(root), settings).await;
     // The folder's MCP servers replace those of the folder before.
@@ -50,8 +55,11 @@ pub async fn workspace_open(state: App<'_>, path: String) -> Result<WorkspaceInf
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn workspace_close(state: App<'_>) -> Result<()> {
+pub async fn workspace_close(app: AppHandle, state: App<'_>) -> Result<()> {
     *state.workspace.write() = None;
+    if let Err(error) = state.browser.folder_changed(&app, None) {
+        log::warn!("Could not put the browser's tabs away: {error}");
+    }
     state.test_tree.lock().clear();
     let settings = state.settings.read().lang.clone();
     state.lang.set_workspace(None, settings).await;

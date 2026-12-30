@@ -15,8 +15,11 @@
 //!   child-process command with a repaired environment.
 //! * [`child_env`] gives the same environment to code that spawns through
 //!   another API, such as a pseudo-terminal.
+//! * [`venv`] finds a project's Python environment and activates it.
 //!
 //! Every Quark crate that starts a process goes through these functions.
+
+pub mod venv;
 
 use std::{
     collections::BTreeMap,

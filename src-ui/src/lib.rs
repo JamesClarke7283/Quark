@@ -21,6 +21,7 @@ mod editor;
 mod markdown;
 mod overlays;
 mod panels;
+mod python;
 mod shell;
 mod term_grid;
 mod terminal;
@@ -50,8 +51,9 @@ pub fn Root() -> impl IntoView {
     editor::docs::Docs::provide(app);
     terminal::Terms::provide(app);
     panels::testing::Tests::provide(app);
-    panels::browser::BrowserStore::provide();
+    panels::browser::BrowserStore::provide(app);
     debugger::Debugger::provide(app);
+    python::Python::provide(app);
     assistant::Assistant::provide(app);
     boot::start(app);
 

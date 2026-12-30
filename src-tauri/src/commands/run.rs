@@ -19,10 +19,12 @@ pub fn run_targets(state: App<'_>, active_file: Option<String>) -> Result<RunTar
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-pub fn task_run(state: App<'_>, task: TaskSpec, cols: u16, rows: u16) -> Result<TaskRun> {
-    state
-        .tasks
-        .run(task, cols, rows, state.root_opt().as_deref())
+pub fn task_run(state: App<'_>, mut task: TaskSpec, cols: u16, rows: u16) -> Result<TaskRun> {
+    let root = state.root_opt();
+    if let Some(root) = &root {
+        quark_run::activate_environment(&mut task, root);
+    }
+    state.tasks.run(task, cols, rows, root.as_deref())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]

@@ -79,7 +79,11 @@ only) and refuses to load the IDE's own origin: keep both true.
   the bundled Material Symbols subset; add new names to
   `src-ui/assets/icons.txt` and run `cargo xtask icons`.
 - **Do not commit secrets**, signing keys or anything under `keys/`.
-- **A folder never runs anything on its own.** MCP servers that the open
+- **A folder never runs anything on its own.** A project's Python environment
+  goes on `PATH` only when it was made where it is (`Venv::made_here` in
+  `quark-proc/src/venv.rs`): one that came with a repository could stand in for
+  any program. Changing an environment is a `uv` task the user starts
+  (`quark-run/src/environment.rs`). MCP servers that the open
   folder defines (`.quark/mcp.json`, `.mcp.json`) start only after the user
   has allowed that exact definition (`quark-ai/src/mcp`); a changed definition
   asks again. What the assistant may do unasked is the approval policy's
@@ -102,10 +106,10 @@ only) and refuses to load the IDE's own origin: keep both true.
 | `quark-syntax`   | `quark-syntax`   | Incremental highlighting (lexers; parsers for TOML, YAML and JSON) and per-language editing config |
 | `quark-editor`   | `quark-editor`   | Editing model: rope buffer, multi-cursor, undo, find, snippets        |
 | `quark-theme`    | `quark-theme`    | Material Design 3 colour tokens from an accent colour                |
-| `quark-proc`     | `quark-proc`     | Tool lookup and child-process environment                            |
+| `quark-proc`     | `quark-proc`     | Tool lookup, child-process environment, Python environments          |
 | `quark-core`     | `quark-core`     | Files, project detection, file watching, search, settings            |
 | `quark-term`     | `quark-term`     | Pseudo-terminals                                                     |
-| `quark-run`      | `quark-run`      | Build/run task detection, `.quark/tasks.toml`, test explorer         |
+| `quark-run`      | `quark-run`      | Build/run task detection, `.quark/tasks.toml`, test explorer, making and filling Python environments |
 | `quark-git`      | `quark-git`      | Source control                                                       |
 | `quark-analysis` | `quark-analysis` | Native Python (Ruff) and JavaScript/TypeScript (oxc) analysis; JSON, TOML and YAML checks |
 | `quark-lang`     | `quark-lang`     | Document store, LSP client (rust-analyzer, gopls, optional Python and TypeScript servers), facade over native analysis |
@@ -179,6 +183,13 @@ arithmetic overflow panics as it would in a debug build of the interface:
   second webview below the first, so `src-tauri/src/browser.rs` moves the
   pane into a `GtkOverlay` and places it with margins; elsewhere Tauri's own
   bounds do the job.
+- **The browser has tabs, each a webview of its own** labelled
+  `browser-<number>`; no capability names them, and none may. Their addresses
+  are saved in `.quark/browser.json`, which comes with a folder like any other
+  file: tabs load by themselves only when the copy in Quark's data directory
+  says that this Quark wrote them (`Store::load_tabs`). Plugins must not add
+  scripts to pages: the opener plugin's is switched off in
+  `src-tauri/src/lib.rs`, since it swallows links that open a window.
 - **Icons** are ligatures of the bundled subset font: a name that is not in
   `src-ui/assets/icons.txt` renders as text.
 - **Timers belong to the scope that sets them.** Leptos's `set_timeout` and

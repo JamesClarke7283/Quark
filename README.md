@@ -11,7 +11,7 @@
 
 ![Quark editing a Rust project, with the assistant open](assets/screenshots/editor.png)
 
-> **Alpha software.** This is version 0.4.0. It is usable, and it is young:
+> **Alpha software.** This is version 0.5.0. It is usable, and it is young:
 > expect rough edges, keep your work under version control, and please report
 > what breaks. See [What has been tested](#what-has-been-tested).
 
@@ -119,10 +119,15 @@ not an editor component, not a single npm package.
   assistant: the agent runs as it does in your terminal, with its own tools, sign-in and
   settings, and Quark shows what it does, asks you what it asks, and lets you
   undo its edits. They are spoken to through the [Agent Client Protocol].
-- **An embedded browser pane** for trying out the web application you are
-  working on. The assistant can drive it too: open a page, click, type, read
-  the console. Pin notes to what you see on the page and hand them to the
-  assistant.
+- **Python environments.** A project's `.venv` is found and used without
+  asking for it: for imports, running, tests, debugging, the assistant and new
+  terminals. Click **Python** at the right of the status bar to make one with
+  uv, from a Python you have or one it downloads, and to add and remove
+  packages.
+- **An embedded browser** with tabs, for the web application you are working on
+  and for everything else. The assistant can drive it too: open a page, click,
+  type, read the console. Pin notes to what you see on the page and hand them
+  to the assistant.
 - **Material Design 3 Expressive**, light and dark (following your system),
   with an accent colour of your choice: six "flavours" or any colour from the
   picker. Every panel can be dragged to another side; Settings has a button to
@@ -174,6 +179,7 @@ missing:
 | `go`, `gopls`                | Go intelligence, linting, formatting, building, running, tests | [go.dev/dl], then `go install golang.org/x/tools/gopls@latest`. Quark also looks where `go install` puts programs (`GOBIN`, `GOPATH/bin`, `~/go/bin`) |
 | `dlv` ([Delve]) 1.7.3 or newer | Debugging Go                            | `go install github.com/go-delve/delve/cmd/dlv@latest`   |
 | `python3`                    | Running and testing Python                | Your package manager, or [uv]                           |
+| `uv`                         | Creating Python environments, downloading versions of Python, adding packages | [uv]; your package manager may have it |
 | `debugpy`                    | Debugging Python                          | `pip install debugpy` in the project's environment      |
 | `node` and/or `bun`          | Running, testing and debugging JavaScript and TypeScript. Node.js runs TypeScript from version 22.18; `.jsx` and `.tsx` files are debugged with Bun | [nodejs.org], [bun.sh] |
 | `pgrep` (Linux, macOS)       | Ending everything a debugged program started when a debug session stops | Part of procps, which most systems have |
@@ -249,6 +255,53 @@ adapter = "delve"
 program = "./cmd/server"
 args = ["--port", "8080"]
 ```
+
+## Python environments
+
+Quark uses the environment nearest to the file you are in: a folder called
+`.venv`, `venv` or `env` beside it or further up, as far as the folder that is
+open. The status bar then says **Python (venv)**. An interpreter named in
+**Settings → Languages** goes before any environment.
+
+Click **Python** in the status bar, or run **Python environment** from the
+command palette, to
+
+- create `.venv` with [uv], from any version of Python that is installed or
+  that uv can download, and install what `pyproject.toml` or
+  `requirements.txt` lists;
+- keep using the system's Python: just close the dialog;
+- add and remove packages. In a project with a `pyproject.toml` they are
+  written to it as well, unless you say otherwise or Poetry, PDM or Pipenv
+  looks after it. A `requirements.txt` is left as it is;
+- make the environment again from another version of Python.
+
+Each of these is a `uv` command that runs in the Run log, where you can read
+what it says and stop it.
+
+New terminals, your own tasks in `.quark/tasks.toml`, the commands the
+assistant runs and agents in their own harness start with the environment
+active. That puts its programs before all others, so it is done only for an
+environment that was made where it is now, never for one that came with a
+repository. **Settings → Terminal** switches it off for terminals.
+
+## The browser
+
+The browser panel works like any browser: click links, go back and forward,
+and type an address or something to search for. Links that ask for a new window
+open in a tab; a click with the middle button or with Ctrl does that for any
+link. Downloads go to your downloads folder. With the keyboard in the panel,
+Ctrl+T opens a tab, Ctrl+W closes it, Ctrl+Tab goes to the next, Ctrl+L goes to
+the address and Ctrl+R loads the page again. (While the page itself has the
+keyboard, these work on Linux; Windows and macOS keep their own.)
+
+The addresses of the open tabs are kept in `.quark/browser.json` and come back
+with the folder. The file is yours: Quark lists it in `.quark/.gitignore`. When
+it was not written by Quark on your computer, its tabs are shown but their
+pages load only when you ask for them.
+
+Searches go to DuckDuckGo. To use another, set `"browser": {"search": "google"}`
+in Quark's `settings.json`; it can be `google`, `bing`, `brave`, `startpage` or
+`off`.
 
 ## The assistant and your data
 

@@ -42,7 +42,7 @@ pub(crate) struct PyEnv {
 /// An environment and when it was detected.
 type Detected = (Instant, Arc<PyEnv>);
 
-/// Detected environments by workspace root.
+/// Detected environments by the directory they were looked for from.
 #[derive(Debug, Default)]
 pub(crate) struct EnvCache {
     entries: Mutex<HashMap<Option<PathBuf>, Detected>>,
@@ -53,15 +53,27 @@ impl EnvCache {
         self.entries.lock().clear();
     }
 
-    /// The environment of the workspace at `root`.
-    pub fn get(&self, root: Option<&Path>) -> Arc<PyEnv> {
-        let key = root.map(Path::to_path_buf);
+    /// The environment for the document at `path` in the workspace at
+    /// `root`: that of `interpreter` when one was chosen.
+    pub fn get(
+        &self,
+        root: Option<&Path>,
+        path: Option<&Path>,
+        interpreter: Option<&Path>,
+    ) -> Arc<PyEnv> {
+        // A workspace can hold several projects, each with an environment:
+        // what counts is where the document is.
+        let from = path
+            .and_then(Path::parent)
+            .filter(|dir| root.is_some_and(|root| dir.starts_with(root)))
+            .or(root);
+        let key = from.map(Path::to_path_buf);
         if let Some((at, env)) = self.entries.lock().get(&key)
             && at.elapsed() < ENV_TTL
         {
             return env.clone();
         }
-        let env = Arc::new(detect(root));
+        let env = Arc::new(detect(root, from, interpreter));
         self.entries
             .lock()
             .insert(key, (Instant::now(), env.clone()));
@@ -75,12 +87,52 @@ impl EnvCache {
 /// off so that they never depend on what is installed.
 static AMBIENT_ENABLED: AtomicBool = AtomicBool::new(!cfg!(test));
 
-/// Find the environment of the workspace at `root`.
-fn detect(root: Option<&Path>) -> PyEnv {
+/// The virtual environments directly in `dir`, the likeliest first.
+fn environments_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = [".venv", "venv", "env"]
+        .iter()
+        .map(|name| dir.join(name))
+        .collect();
+    // Whatever else it is called, this file is in it.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut others: Vec<PathBuf> = entries
+            .flatten()
+            .take(2000)
+            .map(|entry| entry.path())
+            .filter(|path| !out.contains(path) && path.join("pyvenv.cfg").is_file())
+            .collect();
+        others.sort();
+        out.extend(others);
+    }
+    out
+}
+
+/// Find the environment for what is in the directory `from` of the
+/// workspace at `root`: that of `interpreter`, else the nearest one on the
+/// way up to the root.
+fn detect(root: Option<&Path>, from: Option<&Path>, interpreter: Option<&Path>) -> PyEnv {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(root) = root {
-        candidates.push(root.join(".venv"));
-        candidates.push(root.join("venv"));
+    // `<prefix>/bin/python`, or `<prefix>\Scripts\python.exe`; an
+    // interpreter that is not in an environment on Windows is in the prefix.
+    if let Some(interpreter) = interpreter {
+        let interpreter = match root {
+            Some(root) if interpreter.components().count() > 1 => root.join(interpreter),
+            _ => interpreter.to_path_buf(),
+        };
+        candidates.extend(
+            interpreter
+                .ancestors()
+                .skip(1)
+                .take(2)
+                .filter(|dir| dir.is_absolute())
+                .map(Path::to_path_buf),
+        );
+        candidates.reverse();
+    }
+    if let (Some(root), Some(from)) = (root, from) {
+        for dir in from.ancestors().take_while(|dir| dir.starts_with(root)) {
+            candidates.extend(environments_in(dir));
+        }
     }
     let ambient = AMBIENT_ENABLED.load(Ordering::Relaxed);
     if ambient {
@@ -627,21 +679,33 @@ mod tests {
             &site.join("_editable.pth"),
             &format!("# comment\nimport sys\n{}\n", editable.display()),
         );
-        let env = detect(Some(root));
+        let env = detect(Some(root), Some(root), None);
         assert_eq!(env.prefix.as_deref(), Some(root.join(".venv").as_path()));
         assert_eq!(env.site, [site.clone(), editable.clone()]);
+
+        // The nearest environment is the one that counts, whatever its
+        // name, and an interpreter from the settings beats them all.
+        let nested = root.join("service/python-3/lib/python3.12/site-packages");
+        touch(&nested.join("flask/__init__.py"), "");
+        touch(&root.join("service/python-3/pyvenv.cfg"), "");
+        let inside = root.join("service/app");
+        let env = detect(Some(root), Some(&inside), None);
+        assert_eq!(env.site, [nested]);
+        let python = root.join(".venv/bin/python");
+        let env = detect(Some(root), Some(&inside), Some(&python));
+        assert_eq!(env.site[0], site);
 
         // The Windows layout is recognised too.
         let other = tempfile::tempdir().unwrap();
         let win_site = other.path().join("venv/Lib/site-packages");
         touch(&win_site.join("six.py"), "");
-        let env = detect(Some(other.path()));
+        let env = detect(Some(other.path()), Some(other.path()), None);
         assert_eq!(env.site, [win_site]);
 
         // No environment and no probing: nothing third-party.
         let bare = tempfile::tempdir().unwrap();
         let cache = EnvCache::default();
-        assert_eq!(*cache.get(Some(bare.path())), PyEnv::default());
+        assert_eq!(*cache.get(Some(bare.path()), None, None), PyEnv::default());
     }
 
     #[test]
@@ -661,7 +725,7 @@ mod tests {
         touch(&site.join("numpy/linalg.py"), "");
         touch(&site.join("six.py"), "");
         touch(&site.join("json/__init__.py"), "# not the real one");
-        let env = detect(Some(root));
+        let env = detect(Some(root), Some(root), None);
         let roots = first_party_roots(Some(&root.join("app/sub/leaf.py")), Some(root));
         assert_eq!(roots, [root.to_path_buf()]);
 
@@ -759,7 +823,7 @@ mod tests {
         touch(&site.join("requests/__init__.py"), "");
         touch(&site.join("requests-2.0.dist-info/METADATA"), "");
         touch(&site.join("types_stuff-stubs/__init__.pyi"), "");
-        let env = detect(Some(root));
+        let env = detect(Some(root), Some(root), None);
         let listed = top_level_modules(&[root.to_path_buf()], &env);
         let of = |source: ModuleSource| -> Vec<&str> {
             listed

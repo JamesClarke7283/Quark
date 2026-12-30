@@ -181,6 +181,21 @@
     font-style: italic;
     pointer-events: none;
   }
+  .ed-note {
+    /* What is wrong on the cursor's line, after its text. */
+    position: absolute;
+    overflow: hidden;
+    white-space: pre;
+    text-overflow: ellipsis;
+    color: color-mix(in oklab, var(--color-error) 82%, transparent);
+    pointer-events: none;
+  }
+  .ed-note[data-severity="warning"] {
+    color: color-mix(in oklab, var(--color-warning) 82%, transparent);
+  }
+  .ed-note[data-severity="info"] {
+    color: color-mix(in oklab, var(--color-info) 82%, transparent);
+  }
   .ed-guide {
     /* An indentation guide. */
     position: absolute;
@@ -720,6 +735,28 @@
     background: color-mix(in oklab, var(--color-on-surface) 8%, transparent);
 }
 
+.ed-suggest-hit {
+    /* The letters of an entry that were typed. */
+    font-weight: 700;
+    color: var(--color-primary);
+}
+
+.ed-suggest-row[data-selected] .ed-suggest-hit {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.1875rem;
+}
+
+.ed-suggest-signature {
+    font-family: var(--font-mono);
+    font-variation-settings: var(--font-mono--font-variation-settings);
+    overflow-wrap: anywhere;
+}
+
+.ed-suggest-signature + .prose {
+    margin-top: 0.375rem;
+}
+
 .ed-suggest-doc {
     flex: 0 1 auto;
     min-height: 0;
@@ -750,11 +787,11 @@
 }
 
 .ed-hover .prose > :first-child,
-.ed-suggest-doc > :first-child {
+.ed-suggest-doc .prose > :first-child {
     margin-top: 0;
 }
 
 .ed-hover .prose > :last-child,
-.ed-suggest-doc > :last-child {
+.ed-suggest-doc .prose > :last-child {
     margin-bottom: 0;
 }

@@ -21,9 +21,13 @@ use ruff_python_ast::PySourceType;
 use ruff_text_size::Ranged;
 use ruff_workspace::resolver::match_any_exclusion;
 
-use super::settings::{self, Resolved};
+use super::{
+    auto_import,
+    settings::{self, Resolved},
+};
 use crate::{
     Options, Source,
+    index::Inner,
     util::{Doc, single_file_edit},
 };
 
@@ -43,19 +47,13 @@ struct Job<'a> {
 
 impl<'a> Job<'a> {
     fn new(source: &'a Source<'a>, options: &Options) -> Self {
-        let resolved = settings::resolve(source.path, source.root, &options.ruff_select);
+        let resolved = settings::resolve(source.path, source.root, options);
         let source_type = PySourceType::from(source.path);
         let kind = SourceKind::Python {
             code: source.text.to_string(),
             is_stub: source_type.is_stub(),
         };
-        let excluded = match_any_exclusion(
-            source.path,
-            &resolved.settings.file_resolver,
-            Some(&resolved.settings.linter.exclude),
-            None,
-        )
-        .is_some();
+        let excluded = excludes(&resolved, source.path);
         Self {
             source,
             resolved,
@@ -103,6 +101,25 @@ impl<'a> Job<'a> {
         let fixed = result.transformed.source_code();
         (fixed != self.source.text).then(|| fixed.to_string())
     }
+}
+
+/// Whether the project keeps `path` from being linted.
+fn excludes(resolved: &Resolved, path: &std::path::Path) -> bool {
+    match_any_exclusion(
+        path,
+        &resolved.settings.file_resolver,
+        Some(&resolved.settings.linter.exclude),
+        None,
+    )
+    .is_some()
+}
+
+/// Whether the project keeps this file from being linted.
+pub(crate) fn is_excluded(source: &Source<'_>, options: &Options) -> bool {
+    excludes(
+        &settings::resolve(source.path, source.root, options),
+        source.path,
+    )
 }
 
 /// Settings that report syntax errors and nothing else.
@@ -185,8 +202,9 @@ fn convert(doc: &Doc<'_>, diagnostic: &RuffDiagnostic) -> Diagnostic {
     }
 }
 
-/// Findings that mean the program is broken are errors; style and likely
-/// mistakes are warnings.
+/// Findings that mean the program is broken are errors, likely mistakes are
+/// warnings; what is only about style, or about a better way to write
+/// something, is mentioned as information.
 fn severity(diagnostic: &RuffDiagnostic, code: Option<&str>) -> Severity {
     if diagnostic.is_invalid_syntax() {
         return Severity::Error;
@@ -199,7 +217,15 @@ fn severity(diagnostic: &RuffDiagnostic, code: Option<&str>) -> Severity {
         {
             Severity::Error
         }
-        _ => Severity::Warning,
+        Some(code) => {
+            let group = code.trim_end_matches(|c: char| c.is_ascii_digit());
+            if matches!(group, "F" | "B" | "S" | "PLE" | "ASYNC") || code == "W605" {
+                Severity::Warning
+            } else {
+                Severity::Info
+            }
+        }
+        None => Severity::Warning,
     }
 }
 
@@ -273,6 +299,7 @@ pub(crate) fn code_actions(
     source: &Source<'_>,
     range: Range,
     options: &Options,
+    index: &Inner,
 ) -> Vec<CodeAction> {
     let job = Job::new(source, options);
     if job.excluded {
@@ -283,6 +310,15 @@ pub(crate) fn code_actions(
     let mut out = Vec::new();
 
     for diagnostic in job.lint(linter) {
+        if diagnostic.secondary_code().is_some_and(|c| *c == "F821")
+            && let Some(found) = diagnostic.range()
+        {
+            let at = doc.visible_range(found.start().to_usize(), found.end().to_usize());
+            if ranges_touch(at, range) {
+                out.extend(auto_import::fixes(source, found, index));
+            }
+            continue;
+        }
         let Some(fix) = diagnostic.fix() else {
             continue;
         };
@@ -459,6 +495,32 @@ def open_things():
     }
 
     #[test]
+    fn suggestions_are_reported_as_information() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.py");
+        let options = Options {
+            suggestions: true,
+            ..Options::default()
+        };
+        let text = "import sys\nimport os\n\n\ndef doIt(x):\n    if x == None:\n        return \\\n            True\n    else:\n        return os.sep, sys.argv, \"\\d\"\n";
+        let found = diagnostics(&source(&path, text, Some(dir.path())), &options);
+        let severity = |code: &str| {
+            found
+                .iter()
+                .find(|d| d.code.as_deref() == Some(code))
+                .unwrap_or_else(|| panic!("{code} is missing from {found:?}"))
+                .severity
+        };
+        for code in ["I001", "N802", "E711", "RET505"] {
+            assert_eq!(severity(code), Severity::Info, "{code}");
+        }
+        assert_eq!(severity("W605"), Severity::Warning);
+        // Without them only the usual rules apply.
+        let quiet = diagnostics(&source(&path, text, Some(dir.path())), &Options::default());
+        assert!(quiet.iter().all(|d| d.code.as_deref() != Some("N802")));
+    }
+
+    #[test]
     fn syntax_errors_are_errors_with_precise_ranges() {
         let found = lint("x = (1 +\nprint(x)\n");
         assert!(!found.is_empty());
@@ -523,6 +585,7 @@ def open_things():
         let path = other.path().join("a.py");
         let options = Options {
             ruff_select: vec!["I".to_string()],
+            ..Options::default()
         };
         let found = diagnostics(
             &source(
@@ -572,7 +635,12 @@ def open_things():
         let path = dir.path().join("a.py");
         let text = "import os\nimport sys\n\nprint(sys.argv)\n";
         let src = source(&path, text, Some(dir.path()));
-        let actions = code_actions(&src, Range::on_line(0, 7, 9), &Options::default());
+        let actions = code_actions(
+            &src,
+            Range::on_line(0, 7, 9),
+            &Options::default(),
+            &Inner::default(),
+        );
         let fix = actions
             .iter()
             .find(|a| a.kind.as_deref() == Some("quickfix"))
@@ -584,7 +652,12 @@ def open_things():
             "import sys\n\nprint(sys.argv)\n"
         );
         // Nothing to fix on a line without findings.
-        let elsewhere = code_actions(&src, Range::point(Pos::new(3, 2)), &Options::default());
+        let elsewhere = code_actions(
+            &src,
+            Range::point(Pos::new(3, 2)),
+            &Options::default(),
+            &Inner::default(),
+        );
         assert!(
             elsewhere
                 .iter()
@@ -598,7 +671,12 @@ def open_things():
         let path = dir.path().join("a.py");
         let text = "import sys\nimport os\nimport json\n\nprint(sys.argv, os.sep)\n";
         let src = source(&path, text, Some(dir.path()));
-        let actions = code_actions(&src, Range::point(Pos::ZERO), &Options::default());
+        let actions = code_actions(
+            &src,
+            Range::point(Pos::ZERO),
+            &Options::default(),
+            &Inner::default(),
+        );
         let fix_all = actions
             .iter()
             .find(|a| a.kind.as_deref() == Some("source.fixAll"))
@@ -623,6 +701,7 @@ def open_things():
             &source(&path, tidy, Some(dir.path())),
             Range::point(Pos::ZERO),
             &Options::default(),
+            &Inner::default(),
         );
         assert_eq!(actions, Vec::new());
     }

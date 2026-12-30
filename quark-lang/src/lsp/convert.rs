@@ -359,9 +359,31 @@ pub(crate) fn diagnostic(
     if message.trim().is_empty() {
         return None;
     }
+    // For every place a finding of the compiler mentions, rust-analyzer
+    // adds a hint that points back at the finding, which lists those places
+    // itself.
+    const BACK: &str = "original diagnostic";
+    if diagnostic.severity == Some(4)
+        && (message == BACK
+            || diagnostic
+                .related_information
+                .iter()
+                .any(|related| related.message == BACK))
+    {
+        return None;
+    }
+    let advice = diagnostic.source.as_deref() == Some("clippy");
+    let message = if advice || diagnostic.source.as_deref() == Some("rustc") {
+        without_boilerplate(&message)
+    } else {
+        message
+    };
     Some(Diagnostic {
         range: texts.mapper(uri).range(diagnostic.range),
         severity: match diagnostic.severity {
+            // What Clippy warns about is advice: the program works. The
+            // lints it is sure about come as errors and stay that.
+            Some(2) if advice => Severity::Info,
             Some(2) => Severity::Warning,
             Some(3) => Severity::Info,
             Some(4) => Severity::Hint,
@@ -406,6 +428,24 @@ pub(crate) fn diagnostic(
             })
             .collect(),
     })
+}
+
+/// A message of the Rust compiler without the lines that say which attribute
+/// turned the lint on and where its page is: the code links there.
+fn without_boilerplate(message: &str) -> String {
+    let kept: Vec<&str> = message
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            !(line.starts_with("for further information visit http")
+                || (line.starts_with("`#[") && line.contains(" on by default"))
+                || (line.starts_with("`#[") && line.contains("(part of `#[")))
+        })
+        .collect();
+    if kept.iter().all(|line| line.trim().is_empty()) {
+        return message.to_owned();
+    }
+    kept.join("\n").trim_end().to_owned()
 }
 
 /// The URIs of other documents that the raw diagnostics refer to.
@@ -2134,6 +2174,55 @@ mod tests {
             });
             let converted = diagnostic(&finding, &main_uri, &texts, "gopls").unwrap();
             assert_eq!((converted.source.as_str(), converted.code), (source, None));
+        }
+
+        // What Clippy advises ranks below the compiler's warnings, what it
+        // rejects does not.
+        for (source, severity, expected) in [
+            ("clippy", 2, Severity::Info),
+            ("clippy", 1, Severity::Error),
+            ("rustc", 2, Severity::Warning),
+        ] {
+            let finding = json!({
+                "range": lsp_range_json(0, 3, 0, 7), "severity": severity, "source": source,
+                "code": "needless_return", "message": "unneeded `return` statement"
+            });
+            let converted = diagnostic(&finding, &main_uri, &texts, "rust-analyzer").unwrap();
+            assert_eq!(converted.severity, expected, "{source} {severity}");
+        }
+        let back = json!({
+            "range": lsp_range_json(0, 3, 0, 7), "severity": 4, "source": "rustc",
+            "message": "original diagnostic"
+        });
+        assert_eq!(diagnostic(&back, &main_uri, &texts, "rust-analyzer"), None);
+        let help = json!({
+            "range": lsp_range_json(0, 3, 0, 7), "severity": 4, "source": "clippy",
+            "message": "remove `return`: `sum`",
+            "relatedInformation": [{
+                "location": { "uri": main_uri, "range": lsp_range_json(0, 3, 0, 7) },
+                "message": "original diagnostic"
+            }]
+        });
+        assert_eq!(diagnostic(&help, &main_uri, &texts, "rust-analyzer"), None);
+        for (message, shown) in [
+            (
+                "unused variable: `a`\n`#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default",
+                "unused variable: `a`",
+            ),
+            (
+                "unneeded `return` statement\nfor further information visit https://rust-lang.github.io/\n`#[warn(clippy::needless_return)]` on by default",
+                "unneeded `return` statement",
+            ),
+            (
+                "mismatched types\nexpected `u8`",
+                "mismatched types\nexpected `u8`",
+            ),
+        ] {
+            let finding = json!({
+                "range": lsp_range_json(0, 3, 0, 7), "source": "rustc", "message": message
+            });
+            let converted = diagnostic(&finding, &main_uri, &texts, "rust-analyzer").unwrap();
+            assert_eq!(converted.message, shown);
         }
 
         // Severity left out: an error. Positions past the end: clamped.

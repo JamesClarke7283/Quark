@@ -1083,7 +1083,12 @@ async fn shutting_down_is_polite() {
 #[tokio::test]
 async fn settings_restart_or_reconfigure_servers() {
     let bench = Bench::new(
-        &["rust-analyzer", "pyright-langserver", "pylsp"],
+        &[
+            "rust-analyzer",
+            "cargo-clippy",
+            "pyright-langserver",
+            "pylsp",
+        ],
         rust_caps(),
     )
     .await;
@@ -1095,9 +1100,9 @@ async fn settings_restart_or_reconfigure_servers() {
         .status("rust-analyzer", ServerState::Ready)
         .await;
 
-    // Clippy is a matter of configuration: same process, new settings.
+    // The linter is a matter of configuration: same process, new settings.
     let settings = LangSettings {
-        rust_clippy: true,
+        rust_lint: false,
         ..LangSettings::default()
     };
     bench.service.update_settings(settings.clone()).await;
@@ -1113,7 +1118,7 @@ async fn settings_restart_or_reconfigure_servers() {
         .script
         .nth(0, |m| m["id"] == 1 && m.get("method").is_none())
         .await;
-    assert_eq!(answer["result"][0]["check"]["command"], "clippy");
+    assert_eq!(answer["result"][0]["check"]["command"], "check");
     assert_eq!(bench.script.launches.lock().len(), 1);
 
     // Turning the Python server off and on again.
@@ -1345,6 +1350,13 @@ fn merging_keeps_the_servers_items_first() {
     let late = merge_completions(None, true, Some(native));
     assert!(late.incomplete);
     assert_eq!(late.items.len(), 2);
+    // The built-in items have ranks of their own.
+    let native = CompletionList {
+        items: vec![ranked("_hidden", "03_hidden"), ranked("shown", "00shown")],
+        incomplete: false,
+    };
+    let alone = merge_completions(None, false, Some(native));
+    assert_eq!(alone.items[0].label, "shown");
     assert_eq!(
         merge_completions(None, false, None),
         CompletionList::default()

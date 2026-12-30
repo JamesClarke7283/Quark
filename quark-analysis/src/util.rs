@@ -431,6 +431,25 @@ impl Completions {
         self.items.is_empty()
     }
 
+    /// Whether a name (rather than a snippet) with this label was added.
+    pub fn has(&self, label: &str) -> bool {
+        self.seen.contains(label)
+    }
+
+    /// Add `item` in `tier` as what `origin` has to offer under its label:
+    /// several origins may offer the same label.
+    pub fn push_from(&mut self, tier: u8, origin: &str, mut item: CompletionItem) {
+        if !self
+            .seen
+            .insert(format!("{}\u{0}from {origin}", item.label))
+        {
+            return;
+        }
+        item.sort_text = Some(sort_key(tier, &item.label));
+        item.source = COMPLETION_SOURCE.to_string();
+        self.items.push(item);
+    }
+
     /// Add `item` in `tier` unless an item with the same label exists.
     /// Returns whether it was added.
     pub fn push(&mut self, tier: u8, mut item: CompletionItem) -> bool {

@@ -39,6 +39,7 @@ mod buffer;
 mod chars;
 mod editor;
 mod find;
+mod fuzzy;
 mod layout;
 mod snippet;
 
@@ -46,6 +47,7 @@ mod snippet;
 mod tests;
 
 pub use editor::Editor;
+pub use fuzzy::{Match, fuzzy_match};
 pub use layout::{
     Cluster, block_end, block_start, clusters, col_at_visual, detect_indentation, guide_levels,
     heads_block, indentation_of, visual_col, visual_width, wrap_rows,
@@ -216,6 +218,11 @@ pub enum Command {
     /// Escape: leave a snippet, keep only the primary cursor and collapse its
     /// selection to the caret.
     CollapseSelections,
+    /// Select the next larger thing around each selection: word, quoted
+    /// text, brackets, line, paragraph, document.
+    GrowSelection,
+    /// Take back the last [`Command::GrowSelection`].
+    ShrinkSelection,
 
     // ---- Editing ----
     /// Typed text: replaces each selection, with automatic brackets and

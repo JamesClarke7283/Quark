@@ -27,6 +27,7 @@ mod js_style;
 mod python;
 mod util;
 
+pub use python::files::python_files;
 use quark_protocol::{
     Language, Location, Pos, Range, Result, WorkspaceEdit,
     lang::{
@@ -54,6 +55,11 @@ pub struct Options {
     /// Ruff rule selectors to use when the project has no Ruff configuration
     /// of its own, e.g. `["E", "F", "W"]`.
     pub ruff_select: Vec<String>,
+    /// Beside `ruff_select`, check the rules whose findings are suggestions
+    /// rather than problems (again only without a Ruff configuration).
+    pub suggestions: bool,
+    /// Complete the name of a function as a call, parentheses included.
+    pub complete_calls: bool,
 }
 
 /// A thread-safe cache of what other files in the project define, used for
@@ -75,6 +81,19 @@ impl ProjectIndex {
     /// Set (or clear) the workspace root. Changing it drops everything cached.
     pub fn set_root(&self, root: Option<PathBuf>) {
         self.inner.set_root(root);
+    }
+
+    /// The interpreter chosen in the settings, whose environment is where
+    /// packages are looked for; `None` finds the project's own.
+    pub fn set_python(&self, interpreter: Option<PathBuf>) {
+        self.inner.set_python(interpreter);
+    }
+
+    /// Read what the packages of the project at `root` offer, so that the
+    /// first completion does not have to wait for it. Takes a moment: call
+    /// it from a thread of its own.
+    pub fn warm(&self, root: &Path) {
+        python::auto_import::warm(root, &self.inner);
     }
 
     /// Supply the unsaved text of an open document, or `None` to go back to
@@ -113,10 +132,25 @@ pub fn diagnostics(source: &Source<'_>, options: &Options) -> Vec<Diagnostic> {
     }
 }
 
-/// Completions at `pos`.
-pub fn completions(source: &Source<'_>, pos: Pos, index: &ProjectIndex) -> CompletionList {
+/// The diagnostics of a file that is looked at because it is part of the
+/// project, not because it is open: none at all when the project's
+/// configuration excludes it.
+pub fn project_diagnostics(source: &Source<'_>, options: &Options) -> Vec<Diagnostic> {
     match source.language {
-        Language::Python => python::complete::completions(source, pos, &index.inner),
+        Language::Python if python::lint::is_excluded(source, options) => Vec::new(),
+        _ => diagnostics(source, options),
+    }
+}
+
+/// Completions at `pos`.
+pub fn completions(
+    source: &Source<'_>,
+    pos: Pos,
+    index: &ProjectIndex,
+    options: &Options,
+) -> CompletionList {
+    match source.language {
+        Language::Python => python::complete::completions(source, pos, &index.inner, options),
         language if is_js(language) => js::completions(source, pos),
         _ => CompletionList::default(),
     }
@@ -207,10 +241,10 @@ pub fn code_actions(
     source: &Source<'_>,
     range: Range,
     options: &Options,
-    _index: &ProjectIndex,
+    index: &ProjectIndex,
 ) -> Vec<CodeAction> {
     match source.language {
-        Language::Python => python::lint::code_actions(source, range, options),
+        Language::Python => python::lint::code_actions(source, range, options, &index.inner),
         _ => Vec::new(),
     }
 }
@@ -255,6 +289,7 @@ class Quark:
             &src,
             &Options {
                 ruff_select: vec!["E".into(), "F".into()],
+                ..Options::default()
             },
         );
         let codes: Vec<&str> = found
@@ -304,7 +339,7 @@ q.sp
 ";
         let src = source("/w/c.py", text);
         let index = ProjectIndex::new();
-        let list = completions(&src, Pos::new(6, 4), &index);
+        let list = completions(&src, Pos::new(6, 4), &index, &Options::default());
         assert!(
             list.items.iter().any(|item| item.label == "spin"),
             "{:?}",

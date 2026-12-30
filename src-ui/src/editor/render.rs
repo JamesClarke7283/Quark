@@ -413,9 +413,44 @@ pub fn place(grid: &dyn Grid, line: usize, col: u32) -> (u32, u32) {
     }
 }
 
+/// Where `sought` stands in `line`, as columns: only where nothing of a
+/// name continues on either side when `whole` words are asked for.
+pub fn occurrences(line: &str, sought: &str, whole: bool) -> Vec<(u32, u32)> {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let length = sought.chars().count() as u32;
+    if length == 0 {
+        return Vec::new();
+    }
+    // Columns are counted along with the search, once over the line.
+    let (mut col, mut counted) = (0u32, 0usize);
+    line.match_indices(sought)
+        .filter_map(|(at, found)| {
+            col += line[counted..at].chars().count() as u32;
+            counted = at;
+            let apart = !whole
+                || (!line[..at].ends_with(is_name)
+                    && !line[at + found.len()..].starts_with(is_name));
+            apart.then_some((col, col + length))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occurrences_are_found_by_column() {
+        assert_eq!(
+            occurrences("é = up(up_to, up)", "up", true),
+            [(4, 6), (14, 16)]
+        );
+        assert_eq!(
+            occurrences("é = up(up_to, up)", "up", false),
+            [(4, 6), (7, 9), (14, 16)]
+        );
+        assert!(occurrences("anything", "", false).is_empty());
+    }
     use quark_syntax::{Language, highlight};
 
     fn html(text: &str, show_whitespace: bool) -> String {

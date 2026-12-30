@@ -14,7 +14,7 @@ use quark_protocol::{
     git::{BlameLine, LineChange},
     lang::{DocChange, DocOpen},
 };
-use quark_syntax::Highlighter;
+use quark_syntax::{Highlighter, TokenKind};
 use quark_ui_kit::{prelude::*, state::ActiveDocument, util::sleep};
 
 use super::{
@@ -86,6 +86,91 @@ fn units(text: &str, tab: u32, inlays: &[Inlay]) -> Vec<(u32, bool)> {
 }
 
 impl Doc {
+    /// What the character before `pos` is, as far as highlighting knows.
+    fn kind_before(&mut self, pos: Pos) -> Option<TokenKind> {
+        let Doc {
+            editor,
+            highlighter,
+            ..
+        } = self;
+        let text_of = |line: usize| (line < editor.len_lines()).then(|| editor.line(line));
+        // Tokens count bytes, positions characters.
+        let at: usize = editor
+            .line(pos.line as usize)
+            .chars()
+            .take(pos.col as usize)
+            .map(char::len_utf8)
+            .sum();
+        let at = at as u32;
+        highlighter
+            .tokens(pos.line as usize, &text_of)
+            .into_iter()
+            .find(|token| token.start < at && at <= token.end)
+            .map(|token| token.kind)
+    }
+
+    /// Whether the text at `pos` is a comment, where nothing should be
+    /// suggested while a sentence is typed.
+    pub fn in_comment(&mut self, pos: Pos) -> bool {
+        matches!(
+            self.kind_before(pos),
+            Some(TokenKind::Comment | TokenKind::DocComment)
+        )
+    }
+
+    /// Whether the space just typed before `pos` follows the word after
+    /// which only the name of a module or of something in one can come.
+    pub fn wants_import(&self, pos: Pos) -> bool {
+        let line = self.editor.line(pos.line as usize);
+        let before: String = line.chars().take(pos.col as usize).collect();
+        let words = before.trim();
+        match self.language {
+            Language::Rust => {
+                words == "use" || (words.starts_with("pub") && words.ends_with(" use"))
+            }
+            Language::Python => {
+                matches!(words, "from" | "import")
+                    || (words.starts_with("from ")
+                        && (words.ends_with(" import")
+                            || (words.ends_with(',') && words.contains(" import "))))
+            }
+            _ => false,
+        }
+    }
+
+    /// The text whose other occurrences are worth marking: what is selected
+    /// within a line, or the name the cursor is on. With it, whether only
+    /// whole words count.
+    pub fn sought(&mut self) -> Option<(String, bool)> {
+        if self.editor.has_multiple_cursors() {
+            return None;
+        }
+        let primary = self.editor.primary();
+        if !primary.is_empty() {
+            let text = self.editor.slice(primary.range());
+            return (text.trim().chars().count() >= 2 && !text.contains('\n'))
+                .then_some((text, false));
+        }
+        let word = self.editor.word_at(primary.head)?;
+        // Keywords are everywhere and the words of a sentence mean nothing.
+        if matches!(
+            self.kind_before(word.end),
+            Some(
+                TokenKind::Comment
+                    | TokenKind::DocComment
+                    | TokenKind::Keyword
+                    | TokenKind::ControlKeyword
+                    | TokenKind::String
+                    | TokenKind::Number
+            )
+        ) {
+            return None;
+        }
+        let text = self.editor.slice(word);
+        text.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            .then_some((text, true))
+    }
+
     fn tab(&self) -> u32 {
         u32::from(self.options.tab_size)
     }

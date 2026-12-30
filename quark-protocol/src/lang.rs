@@ -342,6 +342,10 @@ pub struct ServerStatus {
     /// The resolved executable, when found.
     #[serde(default)]
     pub command: Option<String>,
+    /// While the server is missing: the command that installs it here, for
+    /// the user to run or not.
+    #[serde(default)]
+    pub install: Option<String>,
     /// True for analysers compiled into Quark (they are always ready).
     #[serde(default)]
     pub native: bool,

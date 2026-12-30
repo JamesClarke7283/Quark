@@ -12,10 +12,14 @@ use ruff_text_size::{TextRange, TextSize};
 
 use crate::{Source, util::Doc};
 
+pub(crate) mod auto_import;
 pub(crate) mod complete;
 pub(crate) mod env;
+pub(crate) mod files;
 pub(crate) mod format;
 pub(crate) mod infer;
+#[cfg(test)]
+mod libraries;
 pub(crate) mod lint;
 pub(crate) mod model;
 pub(crate) mod navigate;

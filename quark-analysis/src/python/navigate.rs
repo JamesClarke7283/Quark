@@ -66,7 +66,7 @@ struct Found<'a> {
 fn with_cx<T>(source: &Source<'_>, index: &Inner, body: impl FnOnce(&Cx<'_>) -> T) -> T {
     let file = Analysis::new(source);
     let scopes = Scopes::build(file.parsed.syntax());
-    let engine = Engine::new(index, source.root);
+    let engine = Engine::new(index, source.root, source.path);
     body(&Cx {
         file: &file,
         scopes: &scopes,

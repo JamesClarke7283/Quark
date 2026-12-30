@@ -204,6 +204,11 @@ pub struct EditorSettings {
     /// Run and Debug links above runnable code.
     pub code_lens: bool,
     pub hover_delay_ms: u32,
+    /// Write the worst problem of the cursor's line after its text.
+    pub inline_problems: bool,
+    /// Mark the other places in view where the name at the cursor, or the
+    /// selected text, occurs.
+    pub highlight_occurrences: bool,
 }
 
 impl Default for EditorSettings {
@@ -236,6 +241,8 @@ impl Default for EditorSettings {
             inlay_hints: true,
             code_lens: true,
             hover_delay_ms: 350,
+            inline_problems: true,
+            highlight_occurrences: true,
         }
     }
 }
@@ -301,8 +308,10 @@ impl Default for FileSettings {
 pub struct LangSettings {
     /// Path to `rust-analyzer`; empty searches `PATH` and rustup.
     pub rust_analyzer: String,
-    /// Run `cargo clippy` instead of `cargo check` for Rust diagnostics.
-    pub rust_clippy: bool,
+    /// Check Rust with `cargo clippy`, where it is installed, instead of
+    /// `cargo check`. What Clippy merely advises is reported as a
+    /// suggestion, below the compiler's errors and warnings.
+    pub rust_lint: bool,
     /// Look up public dependencies on the crates.io sparse index on hover.
     pub crate_version_lookup: bool,
     /// External Python language server command for type-aware features, e.g.
@@ -311,6 +320,12 @@ pub struct LangSettings {
     pub python_server: String,
     /// Ruff rule selectors used when the project has no Ruff configuration.
     pub ruff_select: Vec<String>,
+    /// Beside those, check Ruff's rules on style, naming, import order and
+    /// simpler ways to write something, reported as suggestions. Projects
+    /// with a Ruff configuration decide for themselves.
+    pub python_suggestions: bool,
+    /// Lint every Python file of the open folder, not only the open ones.
+    pub python_lint_workspace: bool,
     /// External JavaScript/TypeScript language server command, `auto` or
     /// `off` (see `python_server`).
     pub typescript_server: String,
@@ -323,21 +338,27 @@ pub struct LangSettings {
     pub go_server: String,
     /// Have gopls run staticcheck's analyses beside those of `go vet`.
     pub go_staticcheck: bool,
+    /// Accepting a function from the completion list also writes the
+    /// parentheses of the call and puts the cursor between them.
+    pub complete_calls: bool,
 }
 
 impl Default for LangSettings {
     fn default() -> Self {
         Self {
             rust_analyzer: String::new(),
-            rust_clippy: false,
+            rust_lint: true,
             crate_version_lookup: true,
             python_server: "auto".into(),
             ruff_select: vec!["E".into(), "F".into(), "W".into(), "B".into(), "UP".into()],
+            python_suggestions: true,
+            python_lint_workspace: true,
             typescript_server: "auto".into(),
             python: String::new(),
             js_runtime: "auto".into(),
             go_server: "auto".into(),
             go_staticcheck: true,
+            complete_calls: true,
         }
     }
 }

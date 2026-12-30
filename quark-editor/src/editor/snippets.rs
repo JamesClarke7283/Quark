@@ -6,7 +6,7 @@
 use quark_protocol::{Range, TextEdit, lang::DocChange};
 
 use super::{
-    Edit, Editor,
+    Edit, Editor, Mark, Place,
     history::Group,
     transact::{Bias, Mapper, Tx},
 };
@@ -56,6 +56,10 @@ impl Editor {
     /// Accept a completion: replace `range` with `text` and apply
     /// `additional` edits (such as an added import), as one undo step. When
     /// `is_snippet`, `text` is a snippet and its first tab stop is selected.
+    ///
+    /// `range` is on the line of the primary cursor. With several cursors
+    /// that all follow the same word, every one of them gets the text (and,
+    /// for a snippet, goes to its first tab stop).
     pub fn apply_completion(
         &mut self,
         range: Range,
@@ -66,6 +70,9 @@ impl Editor {
         self.interrupt();
         let (start, end) = (self.buf.offset(range.start), self.buf.offset(range.end));
         let (start, end) = (start.min(end), start.max(end));
+        if let Some(places) = self.same_at_every_cursor(start, end) {
+            return self.complete_everywhere(&places, text, is_snippet, additional);
+        }
         let mut tx = self.begin();
         // The extra edits first; they must not touch the completed range.
         let extra: Vec<Edit> = additional
@@ -98,6 +105,87 @@ impl Editor {
             self.set_offsets(vec![(start + length, start + length)], 0);
         }
         self.commit(tx, Group::Alone)
+    }
+
+    /// What replacing `start..end` at the primary cursor means at each
+    /// cursor, when there are several and the text in front of them is the
+    /// same.
+    fn same_at_every_cursor(&self, start: usize, end: usize) -> Option<Vec<(usize, usize)>> {
+        let head = self.buf.offset(self.primary().head);
+        if self.selections().len() < 2 || start > head || end < head {
+            return None;
+        }
+        let (before, after) = (head - start, end - head);
+        let typed = self.buf.string(start, head);
+        self.selections()
+            .iter()
+            .map(|sel| {
+                let at = self.buf.offset(sel.head);
+                let from = at.checked_sub(before)?;
+                // What is right of the other cursors stays unless it is the
+                // same as at the primary one.
+                let to = if after > 0
+                    && self.buf.string(at, (at + after).min(self.buf.len_chars()))
+                        == self.buf.string(head, end)
+                {
+                    at + after
+                } else {
+                    at
+                };
+                (sel.is_empty() && self.buf.string(from, at) == typed).then_some((from, to))
+            })
+            .collect()
+    }
+
+    fn complete_everywhere(
+        &mut self,
+        places: &[(usize, usize)],
+        text: &str,
+        is_snippet: bool,
+        additional: &[TextEdit],
+    ) -> Vec<DocChange> {
+        let (text, (from, to)) = if is_snippet {
+            let parsed = snippet::parse(text, "", &self.unit());
+            let first = parsed
+                .stops
+                .iter()
+                .min_by_key(|stop| {
+                    if stop.number == 0 {
+                        u32::MAX
+                    } else {
+                        stop.number
+                    }
+                })
+                .map_or((0, 0), |stop| (stop.start, stop.end));
+            (parsed.text, first)
+        } else {
+            let end = text.chars().count();
+            (text.to_owned(), (end, end))
+        };
+        let mut edits: Vec<Edit> = additional
+            .iter()
+            .map(|edit| {
+                let (from, to) = (
+                    self.buf.offset(edit.range.start),
+                    self.buf.offset(edit.range.end),
+                );
+                Edit::new(from.min(to), from.max(to), edit.text.clone())
+            })
+            .filter(|edit| {
+                places
+                    .iter()
+                    .all(|&(start, end)| edit.end <= start || edit.start >= end)
+            })
+            .collect();
+        let mut carets = Vec::with_capacity(places.len());
+        for &(start, end) in places {
+            edits.push(Edit::new(start, end, text.clone()));
+            carets.push(Place::marks(
+                Mark::before(start).plus(from),
+                Mark::before(start).plus(to),
+            ));
+        }
+        self.edit(edits, &carets, Group::Alone)
     }
 
     /// Replace `start..end` with the expansion of `snippet` and start a

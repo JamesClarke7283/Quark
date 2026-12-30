@@ -13,16 +13,24 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use quark_protocol::{Range, lang::SymbolKind};
+use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{
     self as ast, Expr, ModModule, Parameters, PySourceType, Stmt, StmtClassDef, StmtFunctionDef,
 };
 use ruff_python_parser::parse_unchecked_source;
 use ruff_text_size::Ranged;
 
+use super::scope::Part;
 use crate::util::{Doc, clean_doc};
 
 /// Longest expression kept verbatim for lazy evaluation.
-const MAX_VALUE_LEN: usize = 240;
+const MAX_VALUE_LEN: usize = 320;
+/// The same for the list of values a `Literal` alias stands for.
+const MAX_LITERAL_LEN: usize = 4000;
+/// How much of an unannotated function is kept for finding out what it
+/// returns: expressions it returns, and variables those are made of.
+const MAX_RETURNED: usize = 6;
+const MAX_LOCALS: usize = 12;
 /// Longest default value shown in a signature.
 const MAX_DEFAULT_LEN: usize = 40;
 
@@ -178,6 +186,36 @@ pub(crate) struct FunctionInfo {
     pub is_async: bool,
     /// Dotted names of the decorators (`property`, `functools.wraps`).
     pub decorators: Vec<String>,
+    /// Whether calling it gives a generator.
+    pub is_generator: bool,
+    /// For a function that does not say what it returns: what can be read
+    /// from its body and its documentation.
+    pub body: Option<Box<Body>>,
+}
+
+/// How a local variable of a function gets its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Local {
+    /// `name: annotation = …`
+    Annotated(String),
+    /// `name = value`
+    Value(String),
+    /// `with value as name`
+    Entered(String),
+    /// `for name in value`
+    Item(String),
+}
+
+/// What an unannotated function has to say about its result.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Body {
+    /// The expressions it returns; for a context manager made of a
+    /// generator, those it yields.
+    pub returned: Vec<String>,
+    /// The variables these are made of, in the order they are assigned.
+    pub locals: Vec<(String, Local, Part)>,
+    /// The type its documentation names.
+    pub documented: Option<String>,
 }
 
 impl FunctionInfo {
@@ -202,6 +240,11 @@ impl FunctionInfo {
 
     pub fn is_classmethod(&self) -> bool {
         self.has_decorator(&["classmethod"])
+    }
+
+    /// Made a context manager by `contextlib`.
+    pub fn is_context_manager(&self) -> bool {
+        self.has_decorator(&["contextmanager", "asynccontextmanager"])
     }
 
     pub fn is_overload(&self) -> bool {
@@ -380,6 +423,37 @@ impl Module {
     }
 }
 
+impl Module {
+    /// Take over the documentation of `source`, the module this one is a
+    /// stub of: stubs rarely carry any.
+    pub fn document_from(&mut self, source: &Module) {
+        if self.doc.is_none() {
+            self.doc = source.doc.clone();
+        }
+        document(&mut self.symbols, &|name| source.get(name));
+    }
+}
+
+/// Give the `symbols` without documentation that of their namesakes.
+fn document<'s>(symbols: &mut [Arc<Symbol>], of: &dyn Fn(&str) -> Option<&'s Arc<Symbol>>) {
+    for symbol in symbols {
+        let Some(source) = of(&symbol.name) else {
+            continue;
+        };
+        let members = symbol.as_class().is_some() && source.as_class().is_some();
+        if (symbol.doc.is_some() || source.doc.is_none()) && !members {
+            continue;
+        }
+        let symbol = Arc::make_mut(symbol);
+        if symbol.doc.is_none() {
+            symbol.doc = source.doc.clone();
+        }
+        if let (Detail::Class(class), Some(other)) = (&mut symbol.detail, source.as_class()) {
+            document(&mut class.members, &|name| other.member(name));
+        }
+    }
+}
+
 /// Parse `text` and summarise it.
 pub(crate) fn summarise(text: &str, name: &str, origin: Origin) -> Module {
     let source_type = if origin.is_stub() {
@@ -490,7 +564,8 @@ impl ScopeOut {
                     }
                     self.symbols[at] = Arc::new(merged);
                 } else if existing.doc.is_none() && symbol.doc.is_some() {
-                    // The implementation carries the documentation.
+                    // The implementation carries the documentation (what it
+                    // returns, the overloads say).
                     let mut merged = (**existing).clone();
                     merged.doc = symbol.doc.clone();
                     merged.range = symbol.range;
@@ -535,7 +610,19 @@ impl Builder<'_> {
     /// Source of an expression kept for lazy evaluation, when short enough.
     fn value_text(&self, expr: &Expr) -> Option<String> {
         let text = self.text(expr);
-        (!text.is_empty() && text.len() <= MAX_VALUE_LEN).then(|| compact(text))
+        // The modes of `open` are an alias for a long `Literal`, which is
+        // needed to tell its overloads apart.
+        let limit = if text.starts_with("Literal[") {
+            MAX_LITERAL_LEN
+        } else {
+            MAX_VALUE_LEN
+        };
+        // Layout does not count, but nothing huge is worth looking at.
+        if text.is_empty() || text.len() > limit.saturating_mul(4) {
+            return None;
+        }
+        let text = compact(text);
+        (text.len() <= limit).then_some(text)
     }
 
     fn annotation_text(&self, expr: &Expr) -> Option<String> {
@@ -786,20 +873,91 @@ impl Builder<'_> {
 
     /// The summary of a function definition.
     pub fn function(&self, function: &StmtFunctionDef) -> Symbol {
+        let doc = docstring(&function.body);
+        let mut info = FunctionInfo {
+            signatures: vec![self.signature(&function.parameters, function.returns.as_deref())],
+            is_async: function.is_async,
+            decorators: function
+                .decorator_list
+                .iter()
+                .filter_map(|d| decorator_name(&d.expression))
+                .collect(),
+            is_generator: false,
+            body: None,
+        };
+        if !self.is_stub {
+            let mut reader = BodyReader::default();
+            reader.visit_body(&function.body);
+            info.is_generator = reader.is_generator;
+            if function.returns.is_none() {
+                let body = self.body(&reader, info.is_context_manager(), doc.as_deref());
+                info.body = (body != Body::default()).then(|| Box::new(body));
+            }
+        }
         Symbol {
             name: function.name.to_string(),
-            detail: Detail::Function(FunctionInfo {
-                signatures: vec![self.signature(&function.parameters, function.returns.as_deref())],
-                is_async: function.is_async,
-                decorators: function
-                    .decorator_list
-                    .iter()
-                    .filter_map(|d| decorator_name(&d.expression))
-                    .collect(),
-            }),
-            doc: docstring(&function.body),
+            detail: Detail::Function(info),
+            doc,
             range: self.range(function),
             selection: self.range(&function.name),
+        }
+    }
+
+    /// What is kept of a function's body: the returned expressions, and the
+    /// variables they need.
+    fn body(&self, reader: &BodyReader<'_>, yields: bool, doc: Option<&str>) -> Body {
+        let results = if yields {
+            &reader.yielded
+        } else if reader.is_generator {
+            // What it returns is not what a call gives.
+            return Body::default();
+        } else {
+            &reader.returned
+        };
+        let mut wanted: Vec<&str> = Vec::new();
+        let mut returned: Vec<String> = Vec::new();
+        for expr in results {
+            if returned.len() >= MAX_RETURNED {
+                break;
+            }
+            if expr.is_none_literal_expr() {
+                continue;
+            }
+            if let Some(text) = self.value_text(expr)
+                && !returned.contains(&text)
+            {
+                returned.push(text);
+                names_in(expr, &mut wanted);
+            }
+        }
+        // Later assignments can need variables assigned earlier.
+        let mut locals: Vec<(String, Local, Part)> = Vec::new();
+        for (name, how, expr, part) in reader.assigned.iter().rev() {
+            if locals.len() >= MAX_LOCALS || !wanted.contains(name) {
+                continue;
+            }
+            let text = match how {
+                How::Annotated => self.annotation_text(expr),
+                _ => self.value_text(expr),
+            };
+            let Some(text) = text else { continue };
+            locals.push((
+                (*name).to_owned(),
+                match how {
+                    How::Annotated => Local::Annotated(text),
+                    How::Value => Local::Value(text),
+                    How::Entered => Local::Entered(text),
+                    How::Item => Local::Item(text),
+                },
+                *part,
+            ));
+            names_in(expr, &mut wanted);
+        }
+        locals.reverse();
+        Body {
+            returned,
+            locals,
+            documented: doc.and_then(documented_type),
         }
     }
 
@@ -1113,6 +1271,155 @@ fn receiver_assignments<'a>(
             _ => {}
         }
     }
+}
+
+/// How a variable is assigned; see [`Local`].
+#[derive(Debug, Clone, Copy)]
+enum How {
+    Annotated,
+    Value,
+    Entered,
+    Item,
+}
+
+/// Reads what a function returns, yields and assigns, leaving out the
+/// functions and classes inside it.
+#[derive(Default)]
+struct BodyReader<'a> {
+    returned: Vec<&'a Expr>,
+    yielded: Vec<&'a Expr>,
+    assigned: Vec<(&'a str, How, &'a Expr, Part)>,
+    is_generator: bool,
+}
+
+impl<'a> Visitor<'a> for BodyReader<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        let mut assign = |target: &'a Expr, how: How, value: &'a Expr| {
+            match (target, value) {
+                (Expr::Name(name), _) => {
+                    self.assigned
+                        .push((name.id.as_str(), how, value, Part::Whole));
+                }
+                // `a, b = x, y`
+                (Expr::Tuple(names), Expr::Tuple(values))
+                    if matches!(how, How::Value) && names.elts.len() == values.elts.len() =>
+                {
+                    for (name, value) in names.elts.iter().zip(&values.elts) {
+                        if let Expr::Name(name) = name {
+                            self.assigned
+                                .push((name.id.as_str(), how, value, Part::Whole));
+                        }
+                    }
+                }
+                (Expr::Tuple(names), _) => {
+                    let names = names.elts.iter().take_while(|name| !name.is_starred_expr());
+                    for (index, name) in names.enumerate() {
+                        if let Expr::Name(name) = name {
+                            self.assigned
+                                .push((name.id.as_str(), how, value, Part::Item(index)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        };
+        match stmt {
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
+            Stmt::Return(returned) => self.returned.extend(returned.value.as_deref()),
+            Stmt::Assign(assignment) => {
+                for target in &assignment.targets {
+                    assign(target, How::Value, &assignment.value);
+                }
+            }
+            Stmt::AnnAssign(assignment) => {
+                assign(&assignment.target, How::Annotated, &assignment.annotation);
+            }
+            Stmt::With(with) => {
+                for item in &with.items {
+                    if let Some(target) = item.optional_vars.as_deref() {
+                        assign(target, How::Entered, &item.context_expr);
+                    }
+                }
+            }
+            Stmt::For(looped) => assign(&looped.target, How::Item, &looped.iter),
+            _ => {}
+        }
+        visitor::walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Lambda(_) => return,
+            Expr::Yield(yielded) => {
+                self.is_generator = true;
+                self.yielded.extend(yielded.value.as_deref());
+            }
+            Expr::YieldFrom(_) => self.is_generator = true,
+            _ => {}
+        }
+        visitor::walk_expr(self, expr);
+    }
+}
+
+/// Add the names read in `expr` to `out`.
+fn names_in<'a>(expr: &'a Expr, out: &mut Vec<&'a str>) {
+    struct Names<'o, 'a>(&'o mut Vec<&'a str>);
+    impl<'a> Visitor<'a> for Names<'_, 'a> {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Name(name) = expr
+                && !self.0.contains(&name.id.as_str())
+            {
+                self.0.push(name.id.as_str());
+            }
+            visitor::walk_expr(self, expr);
+        }
+    }
+    Names(out).visit_expr(expr);
+}
+
+/// The type a docstring says is returned, in the notations of Sphinx
+/// (`:rtype: Response`), Google (`Returns:` with `Response: …` below it) and
+/// NumPy (`Returns` underlined, with `out : Response` or `Response` below).
+/// Only what reads like a type is taken for one.
+fn documented_type(doc: &str) -> Option<String> {
+    let type_name = |text: &str| -> Option<String> {
+        let text = text.trim().trim_end_matches('.');
+        // `:class:`~pkg.Response``, `` `Response` ``
+        let text = text
+            .strip_prefix(":class:")
+            .unwrap_or(text)
+            .trim_matches('`')
+            .trim_start_matches('~');
+        let text = text.strip_suffix(" or None").unwrap_or(text);
+        let name = text.split('[').next().unwrap_or(text);
+        let dotted = !name.is_empty()
+            && name.split('.').all(|part| {
+                part.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    && part.chars().all(|c| c.is_alphanumeric() || c == '_')
+            });
+        // Whatever follows has to be the arguments of a generic.
+        (dotted && (name.len() == text.len() || text.ends_with(']'))).then(|| text.to_owned())
+    };
+    let lines: Vec<&str> = doc.lines().collect();
+    for (at, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(":rtype:") {
+            return type_name(rest);
+        }
+        let below = |skip: usize| lines.get(at + skip).map(|line| line.trim());
+        match trimmed {
+            "Returns:" => return type_name(below(1)?.split_once(':')?.0),
+            "Returns" if below(1)?.starts_with("---") => {
+                let first = below(2)?;
+                return match first.split_once(" : ") {
+                    Some((_, named)) => type_name(named.split(',').next()?),
+                    None => type_name(first),
+                };
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The dotted name a decorator refers to, ignoring call arguments.

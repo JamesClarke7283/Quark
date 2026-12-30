@@ -427,6 +427,13 @@ fn Editor() -> impl IntoView {
                 |settings| settings.editor.bracket_matching,
                 |settings, value| settings.editor.bracket_matching = value,
             )}
+            {toggle(
+                app,
+                "Highlight occurrences",
+                "Mark where else the name at the cursor or the selected text stands.",
+                |settings| settings.editor.highlight_occurrences,
+                |settings, value| settings.editor.highlight_occurrences = value,
+            )}
             {toggle(app, "Blinking cursor", "", |settings| settings.editor.cursor_blink, |settings, value| settings.editor.cursor_blink = value)}
             {toggle(
                 app,
@@ -443,6 +450,20 @@ fn Editor() -> impl IntoView {
                 "Show completions without pressing a key.",
                 |settings| settings.editor.suggest_on_type,
                 |settings, value| settings.editor.suggest_on_type = value,
+            )}
+            {toggle(
+                app,
+                "Complete calls",
+                "Accepting a function adds its parentheses, with the cursor where the first argument goes.",
+                |settings| settings.lang.complete_calls,
+                |settings, value| settings.lang.complete_calls = value,
+            )}
+            {toggle(
+                app,
+                "Problems beside the code",
+                "Say what is wrong on the line the cursor is on, after its text.",
+                |settings| settings.editor.inline_problems,
+                |settings, value| settings.editor.inline_problems = value,
             )}
             {toggle(
                 app,
@@ -668,6 +689,25 @@ fn Languages() -> impl IntoView {
                                         {if detail.is_empty() { languages } else { format!("{languages}. {detail}") }}
                                     </p>
                                 </div>
+                                {server
+                                    .install
+                                    .is_some()
+                                    .then(|| {
+                                        let server = server.clone();
+                                        view! {
+                                            <Button
+                                                label="Install"
+                                                icon="download"
+                                                kind=ButtonKind::Tonal
+                                                small=true
+                                                tip=server.install.clone().unwrap_or_default()
+                                                on_click=move |_| {
+                                                    app.overlay.set(Overlay::None);
+                                                    app.install_server(&server);
+                                                }
+                                            />
+                                        }
+                                    })}
                                 {can_restart
                                     .then(|| {
                                         view! {
@@ -726,10 +766,10 @@ fn Languages() -> impl IntoView {
             )}
             {toggle(
                 app,
-                "Check with Clippy",
-                "rust-analyzer checks the workspace on save. Use cargo clippy instead of cargo check.",
-                |settings| settings.lang.rust_clippy,
-                |settings, value| settings.lang.rust_clippy = value,
+                "Lint with Clippy",
+                "List what Clippy suggests beside the compiler's errors, each time a file is saved. Without Clippy (rustup component add clippy), only cargo check runs.",
+                |settings| settings.lang.rust_lint,
+                |settings, value| settings.lang.rust_lint = value,
             )}
             {toggle(
                 app,
@@ -775,6 +815,20 @@ fn Languages() -> impl IntoView {
                     settings.lang.ruff_select =
                         value.split(',').map(str::trim).filter(|rule| !rule.is_empty()).map(str::to_owned).collect();
                 },
+            )}
+            {toggle(
+                app,
+                "Suggest improvements",
+                "Also check Ruff's rules about simpler, faster and more usual code. They are listed as suggestions, below errors and warnings.",
+                |settings| settings.lang.python_suggestions,
+                |settings, value| settings.lang.python_suggestions = value,
+            )}
+            {toggle(
+                app,
+                "Check every file in the folder",
+                "List the problems of Python files that are not open as well.",
+                |settings| settings.lang.python_lint_workspace,
+                |settings, value| settings.lang.python_lint_workspace = value,
             )}
             {text(
                 app,

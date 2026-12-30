@@ -202,6 +202,8 @@ pub(crate) enum Resolution {
     Missing {
         name: String,
         hint: String,
+        /// The command that installs one, with what is on this machine.
+        install: Option<String>,
     },
     /// Turned off in the settings.
     Off {
@@ -236,6 +238,7 @@ fn discover_rust(
             None => {
                 return Resolution::Missing {
                     name: Slot::Rust.description().into(),
+                    install: None,
                     hint: format!(
                         "`{configured}` was not found. Check the rust-analyzer path in Settings."
                     ),
@@ -253,6 +256,9 @@ fn discover_rust(
             None => {
                 return Resolution::Missing {
                     name: Slot::Rust.description().into(),
+                    install: platform
+                        .find("rustup", &[])
+                        .map(|_| "rustup component add rust-analyzer".into()),
                     hint: "rust-analyzer is not installed. Install it with \
                            `rustup component add rust-analyzer`."
                         .into(),
@@ -260,7 +266,8 @@ fn discover_rust(
             }
         }
     };
-    let config = rust_analyzer_config(settings);
+    let clippy = settings.rust_lint && has_clippy(platform, root);
+    let config = rust_analyzer_config(settings, clippy);
     Resolution::Found(Arc::new(ServerSpec {
         slot: Slot::Rust,
         kind: ServerKind::RustAnalyzer,
@@ -273,18 +280,32 @@ fn discover_rust(
     }))
 }
 
+/// Whether `cargo clippy` would run. Without Clippy it fails, and takes the
+/// compiler's own findings with it: `cargo check` is what is left then.
+fn has_clippy(platform: &dyn Platform, root: Option<&Path>) -> bool {
+    platform
+        .find("cargo-clippy", &[])
+        .is_some_and(|path| !platform.is_rustup_proxy(&path))
+        || platform.rustup_which("cargo-clippy", root).is_some()
+}
+
 /// rust-analyzer's configuration, in the shape it takes both as
 /// initialization options and as the `rust-analyzer` settings section.
-fn rust_analyzer_config(settings: &LangSettings) -> Value {
+fn rust_analyzer_config(settings: &LangSettings, clippy: bool) -> Value {
     json!({
         "checkOnSave": true,
         "check": {
-            "command": if settings.rust_clippy { "clippy" } else { "check" },
+            "command": if clippy { "clippy" } else { "check" },
             "workspace": true,
             "allTargets": true,
         },
         "cargo": { "buildScripts": { "enable": true } },
         "procMacro": { "enable": true },
+        "completion": {
+            "callable": {
+                "snippets": if settings.complete_calls { "fill_arguments" } else { "none" },
+            },
+        },
     })
 }
 
@@ -398,7 +419,6 @@ fn discover_go(
         "Go is not installed. Install it from https://go.dev/dl, then gopls with \
          `go install golang.org/x/tools/gopls@latest`."
     };
-    let staticcheck = settings.go_staticcheck;
     resolve_slot(
         platform,
         Slot::Go,
@@ -407,7 +427,7 @@ fn discover_go(
         &extra,
         &candidates,
         hint,
-        &|kind| go_settings(kind, staticcheck),
+        &|kind| go_settings(kind, settings),
     )
 }
 
@@ -415,7 +435,7 @@ fn discover_go(
 /// as the `gopls` settings section. Its analysers are Go's linter here: the
 /// ones `go vet` runs are on by default, and `staticcheck` adds those of
 /// staticcheck.io.
-fn go_settings(kind: ServerKind, staticcheck: bool) -> KindSettings {
+fn go_settings(kind: ServerKind, settings: &LangSettings) -> KindSettings {
     if kind != ServerKind::Gopls {
         return KindSettings {
             initialization_options: Value::Null,
@@ -424,7 +444,8 @@ fn go_settings(kind: ServerKind, staticcheck: bool) -> KindSettings {
         };
     }
     let config = json!({
-        "staticcheck": staticcheck,
+        "staticcheck": settings.go_staticcheck,
+        "completeFunctionCalls": settings.complete_calls,
         "analyses": {
             "unusedparams": true,
             "unusedwrite": true,
@@ -458,6 +479,32 @@ struct KindSettings {
     initialization_options: Value,
     settings: Value,
     push_settings: bool,
+}
+
+/// The command that installs a server for `slot`, using what this machine
+/// has. It is offered to the user, never run unasked.
+fn install_command(platform: &dyn Platform, slot: Slot) -> Option<String> {
+    let has = |program: &str| platform.find(program, &[]).is_some();
+    let command = match slot {
+        Slot::Rust if has("rustup") => "rustup component add rust-analyzer",
+        Slot::Python if has("uv") => "uv tool install ty",
+        Slot::Python if has("pipx") => "pipx install ty",
+        // The server runs on Node, whoever installs it. Bun and pnpm
+        // install into the home directory; npm often may not write to where
+        // it installs, so it comes last.
+        Slot::TypeScript if has("node") && has("bun") => {
+            "bun add --global typescript-language-server typescript"
+        }
+        Slot::TypeScript if has("node") && has("pnpm") => {
+            "pnpm add --global typescript-language-server typescript"
+        }
+        Slot::TypeScript if has("npm") => {
+            "npm install --global typescript-language-server typescript"
+        }
+        Slot::Go if has("go") => "go install golang.org/x/tools/gopls@latest",
+        _ => return None,
+    };
+    Some(command.to_owned())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -507,6 +554,7 @@ fn resolve_slot(
         }
         return Resolution::Missing {
             name: name(),
+            install: install_command(platform, slot),
             hint: install_hint.to_owned(),
         };
     }
@@ -516,12 +564,14 @@ fn resolve_slot(
         Ok(_) => {
             return Resolution::Missing {
                 name: name(),
+                install: None,
                 hint: install_hint.to_owned(),
             };
         }
         Err(problem) => {
             return Resolution::Missing {
                 name: name(),
+                install: None,
                 hint: format!(
                     "The {} command in Settings cannot be read: {problem}.",
                     slot.description()
@@ -533,6 +583,7 @@ fn resolve_slot(
     let Some(path) = locate(platform, &program, root, extra) else {
         return Resolution::Missing {
             name: name(),
+            install: None,
             hint: format!(
                 "`{program}` was not found. Check the {} command in Settings.",
                 slot.description()
@@ -607,7 +658,7 @@ fn python_interpreter(root: Option<&Path>, settings: &LangSettings) -> Option<St
         return Some(configured.to_owned());
     }
     let root = root?;
-    [".venv", "venv"].into_iter().find_map(|env| {
+    [".venv", "venv", "env"].into_iter().find_map(|env| {
         let python = if cfg!(windows) {
             root.join(env).join("Scripts").join("python.exe")
         } else {
@@ -947,18 +998,34 @@ mod tests {
             programs: vec![
                 ("rust-analyzer", "/usr/bin/rust-analyzer"),
                 ("ra-nightly", "/usr/bin/ra-nightly"),
+                ("cargo-clippy", "/usr/bin/cargo-clippy"),
             ],
             ..Machine::default()
         };
         let settings = LangSettings {
             rust_analyzer: " ra-nightly ".into(),
-            rust_clippy: true,
             ..LangSettings::default()
         };
         let found = discover(&machine, None, &settings);
         let rust = spec(&found[0]);
         assert_eq!(rust.program, Path::new("/usr/bin/ra-nightly"));
-        assert_eq!(rust.initialization_options["check"]["command"], "clippy");
+        let command = |machine: &Machine, rust_lint: bool| {
+            let settings = LangSettings {
+                rust_lint,
+                ..settings.clone()
+            };
+            let found = discover(machine, None, &settings);
+            spec(&found[0]).initialization_options["check"]["command"].clone()
+        };
+        assert_eq!(command(&machine, true), "clippy");
+        assert_eq!(command(&machine, false), "check");
+        // A proxy is no proof that the component is installed.
+        let proxied = Machine {
+            proxies: vec!["/usr/bin/cargo-clippy"],
+            programs: machine.programs.clone(),
+            ..Machine::default()
+        };
+        assert_eq!(command(&proxied, true), "check");
 
         let settings = LangSettings {
             rust_analyzer: "/opt/nowhere/rust-analyzer".into(),
@@ -1030,6 +1097,32 @@ mod tests {
         let found = discover(&machine, None, &settings);
         assert!(matches!(found[1], Resolution::Missing { .. }));
         assert!(matches!(found[2], Resolution::Missing { .. }));
+    }
+
+    #[test]
+    fn a_missing_server_can_be_installed_with_what_is_there() {
+        let install = |programs: &[(&'static str, &'static str)], slot: Slot| {
+            install_command(
+                &Machine {
+                    programs: programs.to_vec(),
+                    ..Machine::default()
+                },
+                slot,
+            )
+        };
+        let node = ("node", "/usr/bin/node");
+        let npm = ("npm", "/usr/bin/npm");
+        let bun = ("bun", "/usr/bin/bun");
+        let uv = ("uv", "/usr/bin/uv");
+        assert_eq!(
+            install(&[uv], Slot::Python).as_deref(),
+            Some("uv tool install ty")
+        );
+        assert!(install(&[node, npm, bun], Slot::TypeScript).is_some_and(|c| c.starts_with("bun")));
+        assert!(install(&[node, npm], Slot::TypeScript).is_some_and(|c| c.starts_with("npm")));
+        // Bun alone could install the server but not run it.
+        assert_eq!(install(&[bun], Slot::TypeScript), None);
+        assert_eq!(install(&[], Slot::Go), None);
     }
 
     #[test]
@@ -1150,15 +1243,18 @@ mod tests {
     #[test]
     fn specs_tell_a_restart_from_a_settings_change() {
         let machine = Machine {
-            programs: vec![("rust-analyzer", "/usr/bin/rust-analyzer")],
+            programs: vec![
+                ("rust-analyzer", "/usr/bin/rust-analyzer"),
+                ("cargo-clippy", "/usr/bin/cargo-clippy"),
+            ],
             ..Machine::default()
         };
-        let check = discover(&machine, None, &LangSettings::default());
-        let clippy = discover(
+        let clippy = discover(&machine, None, &LangSettings::default());
+        let check = discover(
             &machine,
             None,
             &LangSettings {
-                rust_clippy: true,
+                rust_lint: false,
                 ..LangSettings::default()
             },
         );

@@ -9,12 +9,12 @@ use ruff_python_ast::PySourceType;
 use ruff_python_formatter::{FormatModuleError, format_module_source};
 
 use super::settings;
-use crate::{Source, util::Doc};
+use crate::{Options, Source, util::Doc};
 
 /// The formatted document, honouring `line-length` and `[format]` from the
 /// project's Ruff configuration.
 pub(crate) fn format(source: &Source<'_>) -> Result<Option<String>> {
-    let resolved = settings::resolve(source.path, source.root, &[]);
+    let resolved = settings::resolve(source.path, source.root, &Options::default());
     let source_type = PySourceType::from(source.path);
     let options = resolved
         .settings

@@ -186,6 +186,15 @@ fn subscribe(app: App) {
             ),
             None => app.toast(Toast::error(format!("“{}” was terminated", task.label))),
         }
+        if finished.exit_code == Some(0)
+            && let Some(server) = quark_ui_kit::state::installs_server(&task).map(str::to_owned)
+        {
+            spawn(async move {
+                if let Err(error) = api::lang_restart_server(&server).await {
+                    app.error("Could not start the language server", &error);
+                }
+            });
+        }
         // A build may have changed what can be run.
         app.refresh_git();
     });

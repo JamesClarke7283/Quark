@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use leptos::{html, prelude::*};
-use quark_editor::{Command, Granularity};
+use quark_editor::{Command, Granularity, Selection};
 use quark_protocol::{
     Pos, Range, Severity,
     debug::SourceBreakpoint,
@@ -60,6 +60,46 @@ enum Hit {
         run: bool,
         fold: bool,
     },
+}
+
+/// The first line of what a problem says, short enough to stand beside
+/// the code.
+fn first_line(problem: &Diagnostic) -> String {
+    const MOST: usize = 140;
+    let line = problem.message.lines().next().unwrap_or_default().trim();
+    if line.chars().count() > MOST {
+        let start: String = line.chars().take(MOST - 1).collect();
+        format!("{}\u{2026}", start.trim_end())
+    } else {
+        line.to_owned()
+    }
+}
+
+/// Whether a problem is about blank space, which comes and goes on a line
+/// that is being written: underlined and listed, but not spelled out there.
+fn is_layout(problem: &Diagnostic) -> bool {
+    problem.source == "ruff"
+        && problem
+            .code
+            .as_deref()
+            .is_some_and(|code| code.starts_with("W29") || code.starts_with("W39"))
+}
+
+/// An item's label in pieces, with whether each was typed: the letters
+/// that were stand out in the list.
+fn marked(label: &str, typed: &str) -> Vec<(String, bool)> {
+    let positions = quark_editor::fuzzy_match(label, typed)
+        .map(|found| found.positions)
+        .unwrap_or_default();
+    let mut pieces: Vec<(String, bool)> = Vec::new();
+    for (at, c) in label.chars().enumerate() {
+        let hit = positions.contains(&(at as u32));
+        match pieces.last_mut() {
+            Some((piece, marked)) if *marked == hit => piece.push(c),
+            _ => pieces.push((c.to_string(), hit)),
+        }
+    }
+    pieces
 }
 
 #[component]
@@ -584,6 +624,41 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 }
             }
         };
+        // To the next problem of the file or the one before, and say what
+        // it is.
+        let go_problem = move |forward: bool| {
+            if !is_me() {
+                return;
+            }
+            let Some(before) = handle.with(|doc| doc.editor.primary().head) else {
+                return;
+            };
+            let problems = app
+                .diagnostics
+                .with_untracked(|store| store.of(&path.get_value()));
+            let Some(problem) = intel::neighbour_problem(&problems, before, forward).cloned()
+            else {
+                return app.info("There are no problems in this file.");
+            };
+            intel.dismiss();
+            let at = problem.range.start;
+            handle.update(|doc| {
+                doc.editor.set_selections(vec![Selection::caret(at)]);
+                doc.reveal_cursors();
+            });
+            handle.touch();
+            reveal_cursor(false);
+            jumped_from(before);
+            poke();
+            // Scrolling closes what floats over the text: let it happen
+            // first.
+            later(90, move || {
+                let there = handle.with(|doc| doc.editor.primary().head) == Some(at);
+                if there && intel.hover.try_with_untracked(Option::is_none) == Some(true) {
+                    intel.show_problem(&problem);
+                }
+            });
+        };
         // Fold the block the cursor is in, or show it again.
         let fold_at_cursor = move |fold: bool| {
             if !is_me() {
@@ -810,6 +885,39 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             })
             .icon("format_indent_increase")
             .keys("Shift+Alt+F")
+            .when(When::EditorOpen),
+            edit(
+                "editor.growSelection",
+                "Expand selection",
+                if is_mac() {
+                    "Mod+Ctrl+Shift+Right"
+                } else {
+                    "Shift+Alt+Right"
+                },
+                || Command::GrowSelection,
+            ),
+            edit(
+                "editor.shrinkSelection",
+                "Shrink selection",
+                if is_mac() {
+                    "Mod+Ctrl+Shift+Left"
+                } else {
+                    "Shift+Alt+Left"
+                },
+                || Command::ShrinkSelection,
+            ),
+            UiCommand::new("editor.nextProblem", "Go", "Next problem", move || {
+                go_problem(true)
+            })
+            .keys("F8")
+            .when(When::EditorOpen),
+            UiCommand::new(
+                "editor.previousProblem",
+                "Go",
+                "Previous problem",
+                move || go_problem(false),
+            )
+            .keys("Shift+F8")
             .when(When::EditorOpen),
             UiCommand::new(
                 "editor.goToDefinition",
@@ -1204,7 +1312,16 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             intel.dismiss();
             intel.signature.set(None);
         }
+        // The selection by syntax: more of what is around it, or less.
+        let by_syntax = shift
+            && if is_mac() {
+                command_key && event.ctrl_key() && !alt
+            } else {
+                alt && !command_key
+            };
         let command = match key.as_str() {
+            "ArrowRight" if by_syntax => Some(Command::GrowSelection),
+            "ArrowLeft" if by_syntax => Some(Command::ShrinkSelection),
             "ArrowLeft" if is_mac() && command_key => {
                 Some(Command::MoveLineStart { extend: shift })
             }
@@ -1294,6 +1411,19 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         }
     };
 
+    // The parameters shown are those of the call the cursor is in: they
+    // follow it to the next one, and go when it leaves the call.
+    let head = Memo::new(move |_| {
+        handle.rev.track();
+        handle.with(|doc| doc.editor.primary().head)
+    });
+    Effect::new(move |_| {
+        head.get();
+        if intel.signature.with_untracked(Option::is_some) {
+            intel.signature_help(path.get_value(), handle);
+        }
+    });
+
     // What typing sets off: completion while a word grows, on the
     // characters that open a namespace or member list, and signature help
     // inside a call.
@@ -1303,12 +1433,26 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             intel.dismiss();
             return;
         };
+        // What a card said was about the text before it changed.
+        if intel.hover.with_untracked(Option::is_some) {
+            intel.hover.set(None);
+        }
         if !app
             .settings
             .with_untracked(|settings| settings.editor.suggest_on_type)
         {
             return;
         }
+        // A sentence in a comment is not helped by the names of the code.
+        let head = handle.with(|doc| doc.editor.primary().head);
+        let prose =
+            head.is_some_and(|head| handle.update(|doc| doc.in_comment(head)).unwrap_or(false));
+        if prose {
+            intel.dismiss();
+            return;
+        }
+        let import = typed == ' '
+            && head.is_some_and(|head| handle.with(|doc| doc.wants_import(head)).unwrap_or(false));
         if typed.is_alphanumeric() || typed == '_' {
             match intel
                 .completion
@@ -1326,6 +1470,8 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
             }
         } else if matches!(typed, '.' | ':' | '/' | '<' | '@' | '"' | '\'') {
             intel.complete(path.get_value(), handle, Some(typed.to_string()));
+        } else if import {
+            intel.complete(path.get_value(), handle, None);
         } else {
             intel.dismiss();
         }
@@ -1466,6 +1612,15 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
         app.settings
             .with(|settings| settings.editor.bracket_matching)
     });
+    let highlight_occurrences = Memo::new(move |_| {
+        app.settings
+            .with(|settings| settings.editor.highlight_occurrences)
+    });
+    let suggesting = Memo::new(move |_| intel.completion.with(Option::is_some));
+    let inline_problems = Memo::new(move |_| {
+        app.settings
+            .with(|settings| settings.editor.inline_problems)
+    });
     let indent_guides =
         Memo::new(move |_| app.settings.with(|settings| settings.editor.indent_guides));
 
@@ -1515,6 +1670,34 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 &m,
                 &mut out,
             );
+        }
+        // Where else the name at the cursor stands. A search shows matches
+        // of its own.
+        if highlight_occurrences.get()
+            && !find.open.get()
+            && let Some((sought, whole)) = handle.update(Doc::sought).flatten()
+        {
+            let found: Vec<Range> = handle
+                .with(|doc| {
+                    (first..last.min(doc.editor.len_lines()))
+                        .filter(|line| !doc.rows.hidden(*line))
+                        .flat_map(|line| {
+                            render::occurrences(&doc.editor.line(line), &sought, whole)
+                                .into_iter()
+                                .map(move |(start, end)| Range::on_line(line as u32, start, end))
+                        })
+                        .take(500)
+                        .collect()
+                })
+                .unwrap_or_default();
+            // The one at the cursor alone says nothing.
+            if found.len() > 1 {
+                for range in found {
+                    render::range_boxes(
+                        "ed-word", "", range, false, first, last, &m, &handle, &mut out,
+                    );
+                }
+            }
         }
         let current = primary.range();
         find.matches.with(|matches| {
@@ -1635,8 +1818,70 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                 ));
             }
         });
+        // A note after the text of `line`.
+        let note_after = |line: usize, class: &str, note: &str, out: &mut String| {
+            if line < first || line >= last {
+                return;
+            }
+            let Some((row, end, folded, wrap)) = handle.with(|doc| {
+                let end = Pos::new(line as u32, doc.editor.line_len(line));
+                let (row, cell) = doc.place(end);
+                (row, cell, doc.is_folded(line), doc.rows.wrap())
+            }) else {
+                return;
+            };
+            // After the text, and after the mark of a folded block.
+            let at = end + if folded { 8 } else { 3 };
+            // A wrapped line leaves the note what is left of its last row.
+            let room = wrap.map(|width| width.saturating_sub(at));
+            if room.is_none_or(|cells| cells >= 16) {
+                _ = write!(
+                    out,
+                    "<div {class} style=\"top:{:.1}px;left:{:.1}px{}\">",
+                    m.y(row),
+                    m.x(at),
+                    room.map(|cells| format!(";max-width:{cells}ch"))
+                        .unwrap_or_default()
+                );
+                quark_syntax::escape_html(note, out);
+                out.push_str("</div>");
+            }
+        };
+        // What is wrong on the line the cursor is on, the worst of it. Not
+        // while a name is being completed: half of it is always wrong.
+        let problem = (inline_problems.get() && !suggesting.get())
+            .then(|| {
+                let line = handle.with(|doc| {
+                    (!doc.editor.has_multiple_cursors()).then(|| doc.editor.primary().head.line)
+                })??;
+                diagnostics.with(|list| {
+                    list.iter()
+                        .filter(|problem| {
+                            problem.range.start.line == line
+                                && problem.severity != Severity::Hint
+                                && !is_layout(problem)
+                        })
+                        .min_by_key(|problem| problem.severity)
+                        .map(|problem| (line as usize, problem.severity, first_line(problem)))
+                })
+            })
+            .flatten();
+        if let Some((line, severity, note)) = &problem {
+            let severity = match severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                Severity::Info | Severity::Hint => "info",
+            };
+            note_after(
+                *line,
+                &format!("class=\"ed-note\" data-severity=\"{severity}\""),
+                note,
+                &mut out,
+            );
+        }
         // Who last changed the line the cursor is on, after its text.
-        if inline_blame.get()
+        if problem.is_none()
+            && inline_blame.get()
             && let Some((line, note)) = handle
                 .with(|doc| {
                     let primary = doc.editor.primary();
@@ -1656,30 +1901,8 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     Some((line, note))
                 })
                 .flatten()
-            && line >= first
-            && line < last
-            && let Some((row, end, folded, wrap)) = handle.with(|doc| {
-                let end = Pos::new(line as u32, doc.editor.line_len(line));
-                let (row, cell) = doc.place(end);
-                (row, cell, doc.is_folded(line), doc.rows.wrap())
-            })
         {
-            // After the text, and after the mark of a folded block.
-            let at = end + if folded { 8 } else { 3 };
-            // A wrapped line leaves the note what is left of its last row.
-            let room = wrap.map(|width| width.saturating_sub(at));
-            if room.is_none_or(|cells| cells >= 16) {
-                _ = write!(
-                    out,
-                    "<div class=\"ed-blame\" style=\"top:{:.1}px;left:{:.1}px{}\">",
-                    m.y(row),
-                    m.x(at),
-                    room.map(|cells| format!(";max-width:{cells}ch"))
-                        .unwrap_or_default()
-                );
-                quark_syntax::escape_html(&note, &mut out);
-                out.push_str("</div>");
-            }
+            note_after(line, "class=\"ed-blame\"", &note, &mut out);
         }
         if let Some(selections) = handle.with(|doc| doc.editor.selections().to_vec()) {
             let blinking =
@@ -2121,19 +2344,31 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                     ></textarea>
                     {move || {
                         let open = intel.completion.get()?;
-                        let documentation = open
+                        let chosen = open
                             .shown
                             .get(open.selected)
-                            .and_then(|index| open.items.get(*index))
+                            .and_then(|index| open.items.get(*index));
+                        // A signature too long for its row is given in full below.
+                        let signature = chosen
+                            .and_then(|item| item.detail.clone())
+                            .filter(|detail| detail.chars().count() > 26);
+                        let documentation = chosen
                             .and_then(|item| item.documentation.clone())
                             .filter(|text| !text.trim().is_empty());
                         // Row and documentation heights as the style sheet sets them.
                         let row = 1.625 * f64::from(app.settings.with(|settings| settings.theme.zoom.clamp(0.7, 1.6))) * 16.0;
-                        let notes = if documentation.is_some() { 9.0 * 16.0 } else { 0.0 };
+                        let notes = match (&documentation, &signature) {
+                            (Some(_), _) => 9.0 * 16.0,
+                            (None, Some(_)) => 3.75 * 16.0,
+                            (None, None) => 0.0,
+                        };
                         let wanted = open.shown.len().clamp(1, 9) as f64 * row + 10.0 + notes;
                         let (style, room) = popup_place(open.anchor, wanted, false);
                         // As many rows as the room allows, the chosen one among them.
-                        let fit = (((room - 10.0 - notes) / row).floor() as usize).clamp(3, 9);
+                        // Where there is little, the documentation gives way first:
+                        // it scrolls.
+                        let rows_beside = |notes: f64| ((room - 10.0 - notes) / row).floor() as usize;
+                        let fit = rows_beside(notes).max(rows_beside(notes.min(72.0)).min(6)).clamp(3, 9);
                         let rows = open
                             .shown
                             .iter()
@@ -2144,6 +2379,16 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                             .map(|(row, item)| {
                                 let selected = row == open.selected;
                                 let detail = item.detail.clone().unwrap_or_default();
+                                let label = marked(&item.label, &open.typed)
+                                    .into_iter()
+                                    .map(|(piece, hit)| {
+                                        if hit {
+                                            view! { <b class="ed-suggest-hit">{piece}</b> }.into_any()
+                                        } else {
+                                            piece.into_any()
+                                        }
+                                    })
+                                    .collect_view();
                                 view! {
                                     <div
                                         class="ed-suggest-row"
@@ -2161,7 +2406,7 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                                         }
                                     >
                                         {item.kind.map(|kind| view! { <SymbolBadge kind=kind /> })}
-                                        <span class="min-w-0 flex-none truncate">{item.label.clone()}</span>
+                                        <span class="min-w-0 flex-none truncate">{label}</span>
                                         <span class="min-w-0 flex-1 truncate text-right text-on-surface-variant">{detail}</span>
                                     </div>
                                 }
@@ -2171,9 +2416,17 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                             view! {
                                 <div class="ed-popup ed-suggest" style=style>
                                     {rows}
-                                    {documentation
-                                        .map(|text| {
-                                            view! { <div class="prose prose-compact ed-suggest-doc" inner_html=crate::markdown::render(&text)></div> }
+                                    {(signature.is_some() || documentation.is_some())
+                                        .then(|| {
+                                            view! {
+                                                <div class="ed-suggest-doc">
+                                                    {signature.map(|text| view! { <p class="ed-suggest-signature">{text}</p> })}
+                                                    {documentation
+                                                        .map(|text| {
+                                                            view! { <div class="prose prose-compact" inner_html=crate::markdown::render(&text)></div> }
+                                                        })}
+                                                </div>
+                                            }
                                         })}
                                 </div>
                             },
@@ -2225,6 +2478,30 @@ pub fn CodeEditor(path: String, handle: DocHandle) -> impl IntoView {
                                     on:pointermove=|event: web_sys::PointerEvent| event.stop_propagation()
                                 >
                                     {problems}
+                                    {(!card.problems.is_empty())
+                                        .then(|| {
+                                            let pos = card.pos;
+                                            view! {
+                                                <Button
+                                                    label="Show fixes"
+                                                    icon="lightbulb"
+                                                    kind=ButtonKind::Tonal
+                                                    small=true
+                                                    class="self-start font-sans"
+                                                    on_click=move |event: web_sys::MouseEvent| {
+                                                        intel.dismiss();
+                                                        intel::code_actions_for(
+                                                            app,
+                                                            docs,
+                                                            path.get_value(),
+                                                            Range::point(pos),
+                                                            f64::from(event.client_x()),
+                                                            f64::from(event.client_y()),
+                                                        );
+                                                    }
+                                                />
+                                            }
+                                        })}
                                     {(!card.html.is_empty()).then(|| view! { <div class="prose prose-compact" inner_html=card.html.clone()></div> })}
                                     {card.crate_update.map(|update| {
                                         let label = format!("Set requirement to {}", update.edit.text);

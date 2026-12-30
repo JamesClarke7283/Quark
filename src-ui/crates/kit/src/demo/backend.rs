@@ -254,6 +254,17 @@ fn diagnostics_for(path: &str) -> Vec<Diagnostic> {
             "mismatched types: expected `usize`, found `i32`",
             "E0308",
         ),
+        Diagnostic {
+            source: "clippy".to_owned(),
+            ..diagnostic(
+                26,
+                8,
+                24,
+                Severity::Info,
+                "this function could be a `const fn`",
+                "missing_const_for_fn",
+            )
+        },
     ]
 }
 
@@ -683,6 +694,7 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                 message: None,
                 progress: None,
                 command: Some("/home/ada/.cargo/bin/rust-analyzer".to_owned()),
+                install: None,
                 native: false,
             },
             ServerStatus {
@@ -693,6 +705,7 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                 message: None,
                 progress: None,
                 command: None,
+                install: Some("bun add -g typescript-language-server typescript".to_owned()),
                 native: true,
             },
             ServerStatus {
@@ -705,6 +718,7 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
                 ),
                 progress: None,
                 command: None,
+                install: None,
                 native: false,
             },
         ]),
@@ -718,11 +732,16 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             };
             ok(CompletionList {
                 items: vec![
-                    item(
-                        "census",
-                        SymbolKind::Method,
-                        "fn(&self) -> HashMap<Flavor, usize>",
-                    ),
+                    CompletionItem {
+                        documentation: Some(
+                            "How many quarks of each flavour there are.".to_owned(),
+                        ),
+                        ..item(
+                            "census",
+                            SymbolKind::Method,
+                            "fn(&self) -> HashMap<Flavor, usize>",
+                        )
+                    },
                     item("charge_thirds", SymbolKind::Method, "fn(&self) -> i32"),
                     item("clone", SymbolKind::Method, "fn(&self) -> Hadron"),
                     item("name", SymbolKind::Field, "&'static str"),

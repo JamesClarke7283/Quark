@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use super::{
     Inner, LangService, Snapshot, Stored,
     server::{Server, describe},
+    words,
 };
 use crate::{
     diff,
@@ -119,9 +120,10 @@ pub(crate) fn merge_completions(
     // A server sends its items in no particular order and says in
     // `sortText` how they rank (the label where it gives none): putting
     // them in that order is the client's job.
-    list.items
-        .sort_by_cached_key(|item| item.sort_text.clone().unwrap_or_else(|| item.label.clone()));
-    if let Some(native) = native {
+    let rank = |item: &CompletionItem| item.sort_text.clone().unwrap_or_else(|| item.label.clone());
+    list.items.sort_by_cached_key(rank);
+    if let Some(mut native) = native {
+        native.items.sort_by_cached_key(rank);
         list.incomplete |= native.incomplete;
         let known: std::collections::HashSet<String> =
             list.items.iter().map(|item| item.label.clone()).collect();
@@ -345,16 +347,28 @@ impl LangService {
         };
         let server = inner.server_completions(&target, pos, trigger);
         if !quark_analysis::supports(target.doc.language) {
-            return Ok(merge_completions(server.await, false, None));
+            let list = merge_completions(server.await, false, None);
+            return Ok(words::or_words(
+                list,
+                &target.doc,
+                pos,
+                target.server.is_some(),
+            ));
         }
-        let native = inner.native(&target.doc, move |source, index, _| {
-            quark_analysis::completions(source, pos, index)
+        let native = inner.native(&target.doc, move |source, index, options| {
+            quark_analysis::completions(source, pos, index, options)
         });
         // The native list is there in a moment; a server that takes longer
         // is left behind and the list marked as unfinished.
         let (native, server) = tokio::join!(native, tokio::time::timeout(SERVER_PATIENCE, server));
         let late = server.is_err() && target.server.is_some();
-        Ok(merge_completions(server.ok().flatten(), late, native))
+        let list = merge_completions(server.ok().flatten(), late, native);
+        Ok(words::or_words(
+            list,
+            &target.doc,
+            pos,
+            target.server.is_some(),
+        ))
     }
 
     /// Fill in what the server left out of a completion item (its

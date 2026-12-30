@@ -11,7 +11,7 @@
 
 ![Quark editing a Rust project, with the assistant open](assets/screenshots/editor.png)
 
-> **Alpha software.** This is version 0.2.0. It is usable, and it is young:
+> **Alpha software.** This is version 0.3.0. It is usable, and it is young:
 > expect rough edges, keep your work under version control, and please report
 > what breaks. See [What has been tested](#what-has-been-tested).
 
@@ -52,8 +52,30 @@ not an editor component, not a single npm package.
   Path, Git and alternate-registry entries stay local.
 - **Automatic Rust checks** start when you open a Rust file or `Cargo.toml`.
   On save, rust-analyzer checks the workspace, including tests and examples.
-  Look in Problems for results. Enable **Check with Clippy** in the Rust
-  settings to use `cargo clippy` instead of `cargo check`.
+  Look in Problems for results. Where Clippy is installed
+  (`rustup component add clippy`), its lints are listed too, as suggestions
+  below the compiler's errors and warnings; turn off **Lint with Clippy** in
+  the Rust settings to run only `cargo check`.
+- **Python linting for the whole folder.** Ruff's rules are checked in every
+  Python file, open or not. Likely mistakes are errors and warnings; simpler,
+  faster or more usual ways to write something are suggestions. A project's
+  own Ruff configuration decides which rules apply. The Problems panel
+  filters by errors, warnings and suggestions.
+- **Libraries are known too.** Quark reads the packages of the project's
+  Python environment (the interpreter from the settings, or the nearest
+  virtual environment) and works out what their functions return, also where
+  they carry no type annotations. rust-analyzer and gopls do the same for
+  crates and modules. When the language server for the open file is missing,
+  the status bar and the settings offer to install it: for TypeScript and Go
+  it is what knows the libraries.
+- **Made for typing.** Completion finds a name by any of its letters (`gtd`
+  finds `go_to_definition`), prefers what you used last, shows documentation
+  beside the list, completes calls with their parentheses, and in Python adds
+  the missing `import`, also for names from installed packages. F8 and
+  Shift+F8 go from problem to problem, Shift+Alt+Right and Shift+Alt+Left grow
+  and shrink the selection by syntax, the problem of the current line is
+  written after its text, and other occurrences of the name at the cursor are
+  marked.
 - **Search documentation** (Shift+F1) starts with the selection or word at
   the cursor. Switch between Rust, Python, Bun and Go, then press Enter to
   open a result in the Browser panel. Quark loads official indexes online

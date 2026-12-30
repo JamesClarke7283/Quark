@@ -32,6 +32,10 @@ fn StatusItem(
 pub fn StatusBar() -> impl IntoView {
     let app = use_app();
     let counts = Memo::new(move |_| app.diagnostics.with(|diagnostics| diagnostics.counts()));
+    let suggestions = Memo::new(move |_| {
+        app.diagnostics
+            .with(|diagnostics| diagnostics.suggestions())
+    });
     let git = Memo::new(move |_| {
         app.git.with(|git| {
             git.is_repo.then(|| {
@@ -62,6 +66,33 @@ pub fn StatusBar() -> impl IntoView {
                 .iter()
                 .find(|server| server.state == ServerState::Failed)
                 .map(|server| server.name.clone())
+        })
+    });
+    // The server for the file in view, when it is not there but could be:
+    // without it, little is known about the libraries the file uses.
+    let missing = Memo::new(move |_| {
+        let language = app
+            .cursor
+            .with(|cursor| cursor.as_ref().map(|cursor| cursor.language.clone()))?;
+        app.servers.with(|servers| {
+            servers
+                .iter()
+                .find(|server| {
+                    server.state == ServerState::Missing
+                        && server.install.is_some()
+                        && server
+                            .languages
+                            .iter()
+                            .any(|served| served.display_name() == language)
+                })
+                .cloned()
+        })
+    });
+    let installing = Memo::new(move |_| {
+        app.tasks.with(|tasks| {
+            tasks
+                .iter()
+                .any(|run| quark_ui_kit::state::installs_server(&run.task).is_some())
         })
     });
     let running = Memo::new(move |_| {
@@ -96,11 +127,17 @@ pub fn StatusBar() -> impl IntoView {
             <StatusItem
                 tip=Signal::derive(move || {
                     let (errors, warnings) = counts.get();
-                    format!(
+                    let mut tip = format!(
                         "{}, {}",
                         quark_ui_kit::util::plural(errors, "error", "errors"),
                         quark_ui_kit::util::plural(warnings, "warning", "warnings"),
-                    )
+                    );
+                    let more = suggestions.get();
+                    if more > 0 {
+                        tip.push_str(", ");
+                        tip.push_str(&quark_ui_kit::util::plural(more, "suggestion", "suggestions"));
+                    }
+                    tip
                 })
                 on_click=move |_| app.toggle_panel(PanelId::Problems)
             >
@@ -122,6 +159,16 @@ pub fn StatusBar() -> impl IntoView {
                     "warning"
                 </span>
                 <span>{move || counts.get().1}</span>
+                {move || {
+                    let more = suggestions.get();
+                    (more > 0)
+                        .then(|| {
+                            view! {
+                                <span class="icon ml-1 text-[0.9375rem] text-info" aria-hidden="true">"info"</span>
+                                <span>{more}</span>
+                            }
+                        })
+                }}
             </StatusItem>
             {move || {
                 running
@@ -163,6 +210,24 @@ pub fn StatusBar() -> impl IntoView {
                             >
                                 <span class="icon icon-fill text-[0.9375rem] text-error" aria-hidden="true">"error"</span>
                                 <span>{format!("{name} stopped")}</span>
+                            </StatusItem>
+                        }
+                    })
+            }}
+            {move || {
+                missing
+                    .get()
+                    .filter(|_| !installing.get())
+                    .map(|server| {
+                        let tip = format!(
+                            "For completion and documentation of libraries. Runs: {}",
+                            server.install.clone().unwrap_or_default(),
+                        );
+                        let label = format!("Install the {}", server.name);
+                        view! {
+                            <StatusItem tip=tip on_click=move |_| app.install_server(&server)>
+                                <span class="icon text-[0.9375rem]" aria-hidden="true">"download"</span>
+                                <span class="max-w-64 truncate">{label}</span>
                             </StatusItem>
                         }
                     })

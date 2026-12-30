@@ -10,7 +10,7 @@ use quark_protocol::lang::{CompletionItem, CompletionList, SymbolKind};
 use ruff_text_size::Ranged;
 
 use super::{
-    Analysis, Cx, KEYWORDS,
+    Analysis, Cx, KEYWORDS, auto_import,
     env::{self, ModuleSource},
     infer::{Engine, Member, Ty},
     model::{self, Detail, Module, ParamKind, Symbol},
@@ -19,7 +19,7 @@ use super::{
     text_size,
 };
 use crate::{
-    Source,
+    Options, Source,
     index::Inner,
     util::{Completions, ellipsize, ident_start_before, primary_before},
 };
@@ -34,6 +34,8 @@ mod tier {
     pub const KEYWORD: u8 = 8;
     pub const SNIPPET: u8 = 9;
     pub const TEXT: u8 = 10;
+    /// Names that would have to be imported; `auto_import` adds a rank.
+    pub const IMPORT: u8 = 11;
 }
 
 /// Names of `builtins.pyi` that exist for the type checker only.
@@ -95,6 +97,7 @@ pub(crate) fn completions(
     source: &Source<'_>,
     pos: quark_protocol::Pos,
     index: &Inner,
+    options: &Options,
 ) -> CompletionList {
     let file = Analysis::new(source);
     let text = source.text;
@@ -111,7 +114,7 @@ pub(crate) fn completions(
         return CompletionList::default();
     }
     let scopes = Scopes::build(file.parsed.syntax());
-    let engine = Engine::new(index, source.root);
+    let engine = Engine::new(index, source.root, source.path);
     let cx = Cx {
         file: &file,
         scopes: &scopes,
@@ -141,7 +144,7 @@ pub(crate) fn completions(
             return CompletionList::default();
         }
         let ty = cx.ty_of(receiver, offset);
-        member_items(&engine, &ty, &mut out);
+        member_items(&cx, &ty, &mut out);
         if out.is_empty() {
             // Nothing is known about the receiver: offer the attribute names
             // this document already uses, which is never wrong to insert.
@@ -152,7 +155,7 @@ pub(crate) fn completions(
                 out.name(tier::TEXT, attribute.name, SymbolKind::Text, None, None);
             }
         }
-        return finish(out);
+        return calls(finish(out), &file, offset, word_start, options);
     }
 
     if syntax::declares_name(tokens, at) {
@@ -176,7 +179,64 @@ pub(crate) fn completions(
             out.snippet(tier::SNIPPET, label, detail, body);
         }
     }
-    finish(out)
+    // What is not imported yet. One letter would match nearly everything,
+    // so that is left for when there are two: the list says there is more.
+    let complete = match word.chars().count() {
+        0 => true,
+        1 => false,
+        _ => auto_import::complete(&file, &engine, index, word, tier::IMPORT, &mut out),
+    };
+    let mut list = calls(finish(out), &file, offset, word_start, options);
+    list.incomplete = !complete;
+    list
+}
+
+/// Turn the functions of the list into calls where a call is likely meant:
+/// accepting `print` gives `print()` with the cursor between the
+/// parentheses.
+fn calls(
+    mut list: CompletionList,
+    file: &Analysis<'_>,
+    offset: usize,
+    word_start: usize,
+    options: &Options,
+) -> CompletionList {
+    let text = file.source.text;
+    let line_start = text[..word_start].rfind('\n').map_or(0, |at| at + 1);
+    // A decorator names a function, and so does an argument such as `key=`.
+    let names_a_function = text[line_start..word_start].trim_start().starts_with('@')
+        || syntax::call_site(file.tokens(), text, text_size(offset))
+            .is_some_and(|site| site.keyword.is_some())
+            && text[..word_start].trim_end().ends_with('=');
+    // Within a word, or with the parentheses there already, only the name
+    // is wanted.
+    let continues = text[offset..]
+        .chars()
+        .next()
+        .is_some_and(|c| c == '(' || c == '_' || c.is_alphanumeric());
+    if !options.complete_calls || names_a_function || continues {
+        return list;
+    }
+    for item in &mut list.items {
+        if !matches!(
+            item.kind,
+            Some(SymbolKind::Function | SymbolKind::Method | SymbolKind::Constructor)
+        ) || item.insert_text.is_some()
+        {
+            continue;
+        }
+        let nothing_to_pass = item
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.starts_with("()") && !detail.contains("overloads"));
+        if nothing_to_pass {
+            item.insert_text = Some(format!("{}()", item.label));
+        } else {
+            item.insert_text = Some(format!("{}($0)", item.label));
+            item.is_snippet = true;
+        }
+    }
+    list
 }
 
 fn finish(out: Completions) -> CompletionList {
@@ -195,8 +255,20 @@ pub(crate) fn symbol_detail(symbol: &Symbol, skip_first: bool) -> Option<String>
             if function.is_property() {
                 return signature.returns.clone();
             }
-            if function.signatures.len() > 1 {
-                label.push_str(&format!(" (+{} overloads)", function.signatures.len() - 1));
+            // The strings of typeshed have two of everything, which differ in
+            // the type of `self` alone: one to whoever reads this.
+            let from = usize::from(skip_first && !function.is_static());
+            let taken = |signature: &'_ model::Signature| {
+                signature.params.get(from..).unwrap_or(&[]).to_vec()
+            };
+            let first = taken(signature);
+            let others = function
+                .signatures
+                .iter()
+                .filter(|other| taken(other) != first)
+                .count();
+            if others > 0 {
+                label.push_str(&format!(" (+{others} overloads)"));
             }
             Some(label)
         }
@@ -243,7 +315,7 @@ fn symbol_item(
 }
 
 /// The members of a value of type `ty`.
-fn member_items(engine: &Engine<'_>, ty: &Ty, out: &mut Completions) {
+fn member_items(cx: &Cx<'_>, ty: &Ty, out: &mut Completions) {
     let receiver = match ty {
         Ty::Class(class) | Ty::Instance(class) => Some(class),
         _ => None,
@@ -252,8 +324,8 @@ fn member_items(engine: &Engine<'_>, ty: &Ty, out: &mut Completions) {
         symbol,
         owner,
         submodule,
-        ..
-    } in engine.members(ty)
+        module,
+    } in cx.engine.members(ty)
     {
         if submodule.is_some() {
             out.push(
@@ -269,6 +341,8 @@ fn member_items(engine: &Engine<'_>, ty: &Ty, out: &mut Completions) {
             continue;
         }
         // Own members first, inherited ones next, the universal ones last.
+        // Below them all what others keep to themselves.
+        let foreign = symbol.name.starts_with('_') && !Arc::ptr_eq(&module, &cx.file.module);
         let tier = match (&owner, receiver) {
             (Some(owner), Some(receiver)) if owner.same_class(receiver) => 0,
             (Some(owner), _)
@@ -279,7 +353,7 @@ fn member_items(engine: &Engine<'_>, ty: &Ty, out: &mut Completions) {
             }
             (Some(_), _) => 1,
             (None, _) => 0,
-        };
+        } + if foreign { 3 } else { 0 };
         let bound = match (ty, symbol.as_function()) {
             (Ty::Instance(_), Some(function)) => !function.is_static(),
             (Ty::Class(_), Some(function)) => function.is_classmethod(),
@@ -502,7 +576,8 @@ fn binding_item(
         ),
         BindingKind::TypeParam => (SymbolKind::TypeParameter, None, None),
         BindingKind::TypeAlias { .. } => (SymbolKind::Class, Some("type alias".to_string()), None),
-        BindingKind::Loop { .. }
+        BindingKind::Unpacked { .. }
+        | BindingKind::Loop { .. }
         | BindingKind::With { .. }
         | BindingKind::Except { .. }
         | BindingKind::Capture => (SymbolKind::Variable, None, None),
@@ -580,5 +655,60 @@ fn import_items(cx: &Cx<'_>, context: &ImportContext, out: &mut Completions) {
                 symbol_item(0, &member.symbol, kind, false, out);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::Doc;
+    use quark_protocol::Language;
+    use std::path::Path;
+
+    /// What accepting `label` at `|` inserts.
+    fn inserted(marked: &str, label: &str, complete_calls: bool) -> (String, bool) {
+        let offset = marked.find('|').expect("a cursor");
+        let text = marked.replacen('|', "", 1);
+        let source = Source {
+            path: Path::new("/nowhere/a.py"),
+            text: &text,
+            language: Language::Python,
+            root: None,
+        };
+        let options = Options {
+            complete_calls,
+            ..Options::default()
+        };
+        let list = completions(
+            &source,
+            Doc::new(&text).pos(offset),
+            &Inner::default(),
+            &options,
+        );
+        let item = list
+            .items
+            .into_iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("{label} is not offered"));
+        (item.insert_text.unwrap_or(item.label), item.is_snippet)
+    }
+
+    #[test]
+    fn functions_are_completed_as_calls() {
+        let text = "def ready(): ...\ndef add(a, b): ...\n";
+        let at = |rest: &str, label: &str| inserted(&format!("{text}{rest}"), label, true);
+        assert_eq!(at("ad|", "add"), ("add($0)".into(), true));
+        assert_eq!(at("rea|", "ready"), ("ready()".into(), false));
+        assert_eq!(at("\"x\".upp|", "upper"), ("upper()".into(), false));
+        // Not where the function itself is meant, or the call is there.
+        for rest in ["ad|(1, 2)", "@ad|", "sorted([], key=ad|", "ad|dition"] {
+            assert_eq!(at(rest, "add"), ("add".into(), false), "{rest}");
+        }
+        // Classes are used as types as often as they are called.
+        assert_eq!(at("ValueErr|", "ValueError"), ("ValueError".into(), false));
+        assert_eq!(
+            inserted(&format!("{text}ad|"), "add", false),
+            ("add".into(), false)
+        );
     }
 }

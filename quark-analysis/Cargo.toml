@@ -21,6 +21,8 @@ toml = { workspace = true }
 parking_lot = { workspace = true }
 anyhow = { workspace = true }
 dirs = { workspace = true }
+# Finding the Python files of a project the way ripgrep would.
+ignore = "0.4.35"
 
 # Python: Astral's Ruff crates. They are internal component crates with
 # unstable APIs, so every one of them is pinned exactly.

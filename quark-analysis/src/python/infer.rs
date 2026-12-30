@@ -12,6 +12,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    cmp::Reverse,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
@@ -25,15 +26,15 @@ use ruff_text_size::TextSize;
 use super::{
     env::{self, PyEnv},
     model::{
-        self, ClassInfo, Detail, FunctionInfo, ImportRef, Module, Origin, ParamKind, Signature,
-        Symbol,
+        self, Body, ClassInfo, Detail, FunctionInfo, ImportRef, Local, Module, Origin, ParamKind,
+        Signature, Symbol,
     },
-    scope::{Binding, BindingKind, Owner, ScopeKind, Scopes},
+    scope::{Binding, BindingKind, Owner, Part, ScopeKind, Scopes},
 };
 use crate::{index::Inner, util::Doc};
 
 /// How deep evaluation may recurse before giving up.
-const MAX_DEPTH: u8 = 24;
+const MAX_DEPTH: u8 = 48;
 /// How many evaluation steps one request may spend.
 const MAX_STEPS: u32 = 40_000;
 /// How many classes a method resolution order may list.
@@ -139,6 +140,12 @@ pub(crate) trait Names {
         depth: u8,
     ) -> Option<(Arc<Module>, Arc<Symbol>)>;
 
+    /// Whether `name` is a type parameter that stands for its argument here,
+    /// so that its value is the type of an instance already.
+    fn is_substituted(&self, _engine: &Engine<'_>, _name: &str) -> bool {
+        false
+    }
+
     /// The class `Self` stands for.
     fn self_class(&self, _engine: &Engine<'_>) -> Option<ClassRef> {
         None
@@ -154,6 +161,11 @@ pub(crate) trait Names {
 /// parameters and `Self`).
 pub(crate) struct ModuleEnv<'e> {
     pub module: &'e Arc<Module>,
+    /// Whether `self` stands for an instance of the class: in what methods
+    /// assign to attributes.
+    pub in_method: bool,
+    /// Type variables whose value is known from the arguments of a call.
+    pub solved: Option<&'e HashMap<String, Ty>>,
     /// The class whose member is being evaluated.
     pub owner: Option<&'e ClassRef>,
     /// The class of the object the member was reached through.
@@ -164,6 +176,8 @@ impl<'e> ModuleEnv<'e> {
     pub fn new(module: &'e Arc<Module>) -> Self {
         Self {
             module,
+            in_method: false,
+            solved: None,
             owner: None,
             receiver: None,
         }
@@ -172,6 +186,15 @@ impl<'e> ModuleEnv<'e> {
 
 impl Names for ModuleEnv<'_> {
     fn lookup(&self, engine: &Engine<'_>, name: &str, depth: u8) -> Ty {
+        if let Some(ty) = self.solved.and_then(|solved| solved.get(name)) {
+            return ty.clone();
+        }
+        if self.in_method
+            && name == "self"
+            && let Some(class) = self.receiver.or(self.owner)
+        {
+            return Ty::Instance(class.clone());
+        }
         if let Some(owner) = self.owner {
             // A type parameter of the class stands for its argument.
             let params = engine.type_params(owner);
@@ -199,18 +222,303 @@ impl Names for ModuleEnv<'_> {
         name: &str,
         depth: u8,
     ) -> Option<(Arc<Module>, Arc<Symbol>)> {
-        if let Some(owner) = self.owner
-            && engine.type_params(owner).iter().any(|p| p == name)
-        {
+        if self.is_substituted(engine, name) {
             return None;
         }
         engine.global_symbol(self.module, name, depth)
     }
 
+    fn is_substituted(&self, engine: &Engine<'_>, name: &str) -> bool {
+        self.solved.is_some_and(|solved| solved.contains_key(name))
+            || self
+                .owner
+                .is_some_and(|owner| engine.type_params(owner).iter().any(|p| p == name))
+    }
+
     fn self_class(&self, _engine: &Engine<'_>) -> Option<ClassRef> {
         self.receiver.or(self.owner).cloned()
     }
+
+    fn super_class(&self, engine: &Engine<'_>) -> Option<ClassRef> {
+        engine.bases(self.owner?, 0).into_iter().next()
+    }
 }
+
+/// Name lookup in the body of a function that is known by its summary.
+struct BodyEnv<'e> {
+    outer: ModuleEnv<'e>,
+    function: &'e FuncRef,
+    info: &'e FunctionInfo,
+    body: &'e Body,
+    /// What the call passes, by the name of the parameter.
+    given: Vec<(&'e str, &'e Expr, &'e dyn Names)>,
+    /// The variables being evaluated: one made of itself ends there.
+    busy: RefCell<Vec<String>>,
+}
+
+impl BodyEnv<'_> {
+    /// The receiver a method calls its first parameter.
+    fn receiver(&self, name: &str) -> Option<Ty> {
+        let class = self.outer.receiver.or(self.outer.owner)?;
+        let first = self.info.signature()?.params.first()?;
+        if self.info.is_static() || first.name != name {
+            return None;
+        }
+        let of_class = self.info.is_classmethod() || self.function.symbol.name == "__new__";
+        Some(if of_class {
+            Ty::Class(class.clone())
+        } else {
+            Ty::Instance(class.clone())
+        })
+    }
+}
+
+impl Names for BodyEnv<'_> {
+    fn lookup(&self, engine: &Engine<'_>, name: &str, depth: u8) -> Ty {
+        let busy = self.busy.borrow().iter().any(|known| known == name);
+        if !busy {
+            self.busy.borrow_mut().push(name.to_owned());
+            // The last assignment is the one a `return` at the end sees.
+            let found = self
+                .body
+                .locals
+                .iter()
+                .rev()
+                .filter(|(local, ..)| local == name)
+                .map(|(_, how, part)| {
+                    let whole = match how {
+                        Local::Annotated(text) => {
+                            engine.annotation_text(text, &self.outer, depth + 1)
+                        }
+                        Local::Value(text) => engine.eval_text(text, self, depth + 1),
+                        Local::Entered(text) => {
+                            let manager = engine.eval_text(text, self, depth + 1);
+                            engine.entered(&manager, depth + 1)
+                        }
+                        Local::Item(text) => {
+                            let items = engine.eval_text(text, self, depth + 1);
+                            engine.element(&items, depth + 1)
+                        }
+                    };
+                    engine.part(whole, *part, depth + 1)
+                })
+                .find(|ty| !ty.is_unknown());
+            self.busy.borrow_mut().pop();
+            if let Some(found) = found {
+                return found;
+            }
+        }
+        if let Some(receiver) = self.receiver(name) {
+            return receiver;
+        }
+        let parameter = self
+            .info
+            .signature()
+            .and_then(|signature| signature.params.iter().find(|param| param.name == name));
+        if let Some(parameter) = parameter {
+            // What is passed says more than `Series | DataFrame` does.
+            let is_open = parameter
+                .annotation
+                .as_deref()
+                .is_none_or(|text| text.contains('|') || text.contains("Union["));
+            if is_open
+                && let Some((_, argument, env)) = self.given.iter().find(|(to, ..)| *to == name)
+                && !argument.is_none_literal_expr()
+            {
+                let ty = engine.eval(argument, *env, depth + 1);
+                if !ty.is_unknown() {
+                    return ty;
+                }
+            }
+            return match &parameter.annotation {
+                Some(annotation)
+                    if !matches!(parameter.kind, ParamKind::VarArgs | ParamKind::KwArgs) =>
+                {
+                    engine.annotation_text(annotation, &self.outer, depth + 1)
+                }
+                _ => Ty::Unknown,
+            };
+        }
+        // A variable nothing is known about hides the global of its name.
+        if self.body.locals.iter().any(|(local, ..)| local == name) {
+            return Ty::Unknown;
+        }
+        self.outer.lookup(engine, name, depth)
+    }
+
+    fn symbol(
+        &self,
+        engine: &Engine<'_>,
+        name: &str,
+        depth: u8,
+    ) -> Option<(Arc<Module>, Arc<Symbol>)> {
+        self.outer.symbol(engine, name, depth)
+    }
+
+    fn is_substituted(&self, engine: &Engine<'_>, name: &str) -> bool {
+        self.outer.is_substituted(engine, name)
+    }
+
+    fn self_class(&self, engine: &Engine<'_>) -> Option<ClassRef> {
+        self.outer.self_class(engine)
+    }
+
+    fn super_class(&self, engine: &Engine<'_>) -> Option<ClassRef> {
+        self.outer.super_class(engine)
+    }
+}
+
+/// The arguments of a call, for choosing between overloads and finding out
+/// what type variables stand for.
+struct Passed<'c> {
+    positional: Vec<&'c Expr>,
+    keywords: Vec<(&'c str, &'c Expr)>,
+    /// `*args` or `**kwargs` are passed on: anything can be among them.
+    open: bool,
+    env: &'c dyn Names,
+}
+
+impl<'c> Passed<'c> {
+    fn of(arguments: &'c ast::Arguments, env: &'c dyn Names) -> Self {
+        let mut open = false;
+        let mut positional = Vec::new();
+        for argument in &arguments.args {
+            if argument.is_starred_expr() {
+                open = true;
+                break;
+            }
+            positional.push(argument);
+        }
+        let mut keywords = Vec::new();
+        for keyword in &arguments.keywords {
+            match &keyword.arg {
+                Some(name) => keywords.push((name.as_str(), &keyword.value)),
+                None => open = true,
+            }
+        }
+        Self {
+            positional,
+            keywords,
+            open,
+            env,
+        }
+    }
+
+    fn one(argument: &'c Expr, env: &'c dyn Names) -> Self {
+        Self {
+            positional: vec![argument],
+            keywords: Vec::new(),
+            open: false,
+            env,
+        }
+    }
+
+    /// Which parameter of `signature` takes which argument; `None` when the
+    /// call does not fit it. `bound` leaves out the receiver.
+    fn pair<'s>(
+        &self,
+        signature: &'s Signature,
+        bound: bool,
+    ) -> Option<Vec<(&'s model::Param, &'c Expr)>> {
+        let params = signature.params.get(usize::from(bound)..).unwrap_or(&[]);
+        let mut pairs = Vec::new();
+        let mut given = vec![false; params.len()];
+        let mut next = 0;
+        for argument in &self.positional {
+            let param = params.get(next)?;
+            match param.kind {
+                ParamKind::Positional | ParamKind::PositionalOnly => {
+                    given[next] = true;
+                    next += 1;
+                }
+                // Takes all the rest.
+                ParamKind::VarArgs => {}
+                ParamKind::KeywordOnly | ParamKind::KwArgs => return None,
+            }
+            pairs.push((param, *argument));
+        }
+        for (name, argument) in &self.keywords {
+            let at = params
+                .iter()
+                .position(|param| {
+                    param.name == *name
+                        && matches!(param.kind, ParamKind::Positional | ParamKind::KeywordOnly)
+                })
+                .or_else(|| {
+                    params
+                        .iter()
+                        .position(|param| param.kind == ParamKind::KwArgs)
+                })?;
+            given[at] = true;
+            pairs.push((&params[at], *argument));
+        }
+        let complete = params.iter().zip(&given).all(|(param, given)| {
+            *given
+                || param.default.is_some()
+                || matches!(param.kind, ParamKind::VarArgs | ParamKind::KwArgs)
+        });
+        (complete || self.open).then_some(pairs)
+    }
+}
+
+/// How well the arguments of a call fit an overload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    No,
+    /// Not everything about the arguments is known.
+    Perhaps,
+    Exactly,
+}
+
+/// Names bound inside an expression, by the `for` of a comprehension.
+struct ItemEnv<'e> {
+    outer: &'e dyn Names,
+    items: Vec<(&'e str, Ty)>,
+}
+
+impl ItemEnv<'_> {
+    fn is_bound(&self, name: &str) -> bool {
+        self.items.iter().any(|(known, _)| *known == name)
+    }
+}
+
+impl Names for ItemEnv<'_> {
+    fn lookup(&self, engine: &Engine<'_>, name: &str, depth: u8) -> Ty {
+        match self.items.iter().rev().find(|(known, _)| *known == name) {
+            Some((_, ty)) => ty.clone(),
+            None => self.outer.lookup(engine, name, depth),
+        }
+    }
+
+    fn symbol(
+        &self,
+        engine: &Engine<'_>,
+        name: &str,
+        depth: u8,
+    ) -> Option<(Arc<Module>, Arc<Symbol>)> {
+        if self.is_bound(name) {
+            return None;
+        }
+        self.outer.symbol(engine, name, depth)
+    }
+
+    fn is_substituted(&self, engine: &Engine<'_>, name: &str) -> bool {
+        !self.is_bound(name) && self.outer.is_substituted(engine, name)
+    }
+
+    fn self_class(&self, engine: &Engine<'_>) -> Option<ClassRef> {
+        self.outer.self_class(engine)
+    }
+
+    fn super_class(&self, engine: &Engine<'_>) -> Option<ClassRef> {
+        self.outer.super_class(engine)
+    }
+}
+
+/// Builtin classes no value of which can stand in for another's.
+const DISTINCT: &[&str] = &[
+    "str", "bytes", "int", "float", "bool", "list", "dict", "set", "tuple",
+];
 
 /// Name lookup at a position of the document being edited.
 #[derive(Clone, Copy)]
@@ -330,19 +638,17 @@ impl<'e, 'a> LocalEnv<'e, 'a> {
                     None => Ty::Unknown,
                 })
             }
-            BindingKind::Loop { iter, direct } => {
-                if !direct {
-                    return Ty::Unknown;
-                }
-                let iterable = engine.eval(iter, &env, depth + 1);
-                engine.element(&iterable, depth + 1)
+            BindingKind::Unpacked { value, part } => {
+                let value = engine.eval(value, &env, depth + 1);
+                engine.part(value, part, depth + 1)
             }
-            BindingKind::With { context, direct } => {
-                if !direct {
-                    return Ty::Unknown;
-                }
+            BindingKind::Loop { iter, part } => {
+                let iterable = engine.eval(iter, &env, depth + 1);
+                engine.part(engine.element(&iterable, depth + 1), part, depth + 1)
+            }
+            BindingKind::With { context, part } => {
                 let manager = engine.eval(context, &env, depth + 1);
-                engine.entered(&manager, depth + 1)
+                engine.part(engine.entered(&manager, depth + 1), part, depth + 1)
             }
             BindingKind::Except { type_ } => {
                 let Some(mut type_) = type_ else {
@@ -445,11 +751,17 @@ impl Names for LocalEnv<'_, '_> {
         if binding.scope == 0
             && !matches!(
                 binding.kind,
-                BindingKind::Loop { .. } | BindingKind::With { .. } | BindingKind::Except { .. }
+                BindingKind::Unpacked { .. }
+                    | BindingKind::Loop { .. }
+                    | BindingKind::With { .. }
+                    | BindingKind::Except { .. }
             )
             && self.module.get(name).is_some()
         {
-            return engine.global(self.module, name, depth);
+            // The summary leaves out long expressions; here they are at hand.
+            return engine
+                .global(self.module, name, depth)
+                .or_else(|| self.binding_ty(engine, binding, depth));
         }
         self.binding_ty(engine, binding, depth)
     }
@@ -501,9 +813,13 @@ pub(crate) struct Engine<'i> {
 }
 
 impl<'i> Engine<'i> {
-    pub fn new(index: &'i Inner, root: Option<&Path>) -> Self {
+    /// An engine for requests about the document at `path`.
+    pub fn new(index: &'i Inner, root: Option<&Path>, path: &Path) -> Self {
         let root = root.map(Path::to_path_buf).or_else(|| index.root());
-        let env = index.python_envs.get(root.as_deref());
+        let env =
+            index
+                .python_envs
+                .get(root.as_deref(), Some(path), index.interpreter().as_deref());
         Self {
             index,
             root,
@@ -551,7 +867,16 @@ impl<'i> Engine<'i> {
             Origin::File(path) => {
                 self.index
                     .derive(&self.index.python, path.clone(), path, |text| {
-                        Some(model::summarise(text, name, origin.clone()))
+                        let mut module = model::summarise(text, name, origin.clone());
+                        // A stub beside its module: that has the documentation.
+                        let source = path.with_extension("py");
+                        if origin.is_stub()
+                            && let Some(text) = self.index.read(&source)
+                        {
+                            let source = Origin::File(source);
+                            module.document_from(&model::summarise(&text, name, source));
+                        }
+                        Some(module)
                     })
             }
             Origin::Bundled(path) => env::bundled_module(path),
@@ -807,6 +1132,8 @@ impl<'i> Engine<'i> {
             Detail::Variable(variable) => {
                 let env = ModuleEnv {
                     module,
+                    in_method: variable.is_instance,
+                    solved: None,
                     owner,
                     receiver,
                 };
@@ -904,6 +1231,8 @@ impl<'i> Engine<'i> {
         }
         let env = ModuleEnv {
             module: &class.module,
+            in_method: false,
+            solved: None,
             owner: Some(class),
             receiver: None,
         };
@@ -1057,6 +1386,36 @@ impl<'i> Engine<'i> {
         }
     }
 
+    /// What `module` makes public, including what it takes over from others
+    /// with `from … import *`, each with the module it was found in.
+    pub fn public_symbols(&self, module: &Arc<Module>) -> Vec<(Arc<Module>, Arc<Symbol>)> {
+        let mut out = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut visited = vec![module.clone()];
+        let mut queue = vec![module.clone()];
+        while let Some(current) = queue.pop() {
+            for symbol in &current.symbols {
+                let listed = match &current.all {
+                    Some(all) => all.iter().any(|name| *name == symbol.name),
+                    None => current.exports(symbol),
+                };
+                if listed && !symbol.is_private() && seen.insert(symbol.name.clone()) {
+                    out.push((current.clone(), symbol.clone()));
+                }
+            }
+            for star in &current.star_imports {
+                if let Some(target) = self.import_module(&current, star.level, &star.module)
+                    && !visited.iter().any(|known| Arc::ptr_eq(known, &target))
+                    && visited.len() < 32
+                {
+                    visited.push(target.clone());
+                    queue.push(target);
+                }
+            }
+        }
+        out
+    }
+
     /// Every member of a value of type `ty`, nearest definition first and
     /// one per name.
     pub fn members(&self, ty: &Ty) -> Vec<Member> {
@@ -1169,13 +1528,17 @@ impl<'i> Engine<'i> {
                 {
                     return Ty::Instance(class.clone());
                 }
-                self.symbol_ty(
+                let held = self.symbol_ty(
                     &member.module,
                     &member.symbol,
                     member.owner.as_ref(),
                     receiver_class,
                     depth + 1,
-                )
+                );
+                if variable.is_instance {
+                    return held;
+                }
+                self.described(held, member, receiver, depth + 1)
             }
             _ => self.symbol_ty(
                 &member.module,
@@ -1197,8 +1560,14 @@ impl<'i> Engine<'i> {
 
     // ----- calls --------------------------------------------------------
 
-    /// What calling a function returns, from its annotation.
+    /// What calling a function returns, whatever it is called with.
     pub fn returns(&self, function: &FuncRef, depth: u8) -> Ty {
+        self.returns_for(function, None, depth)
+    }
+
+    /// What calling a function with the arguments `passed` returns: from its
+    /// annotation, else from what its body and documentation say.
+    fn returns_for(&self, function: &FuncRef, passed: Option<&Passed<'_>>, depth: u8) -> Ty {
         if !self.enter(depth) {
             return Ty::Unknown;
         }
@@ -1207,18 +1576,75 @@ impl<'i> Engine<'i> {
         };
         let env = ModuleEnv {
             module: &function.module,
+            in_method: false,
+            solved: None,
             owner: function.owner.as_ref(),
             receiver: function.receiver.as_ref(),
         };
-        // The first overload that says something wins.
-        let result = info
-            .signatures
-            .iter()
-            .filter_map(|s| s.returns.as_deref())
-            .map(|returns| self.annotation_text(returns, &env, depth + 1))
-            .find(|ty| !ty.is_unknown())
-            .unwrap_or(Ty::Unknown);
-        if info.is_async {
+        // The first overload the call fits wins; when it fits none (it is
+        // being typed), the first that says something.
+        let evaluate = |signature: &Signature| -> Option<Ty> {
+            let returns = signature.returns.as_deref()?;
+            let mut solved = passed
+                .map(|passed| self.solve(signature, returns, function, passed, &env, depth + 1))
+                .unwrap_or_default();
+            // `def __enter__(self: T) -> T`, from before there was `Self`.
+            if function.bound
+                && let Some(receiver) = &function.receiver
+                && let Some(annotation) = signature
+                    .params
+                    .first()
+                    .and_then(|param| param.annotation.as_deref())
+            {
+                let name = annotation
+                    .strip_prefix("type[")
+                    .or_else(|| annotation.strip_prefix("Type["))
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    .unwrap_or(annotation);
+                if returns.contains(name) && self.is_type_variable(&function.module, name) {
+                    solved.insert(name.to_owned(), Ty::Instance(receiver.clone()));
+                }
+            }
+            let env = ModuleEnv {
+                solved: Some(&solved),
+                ..env
+            };
+            let ty = self.annotation_text(returns, &env, depth + 1);
+            (!ty.is_unknown()).then_some(ty)
+        };
+        // One that takes exactly this comes before one that might.
+        let mut chosen: Vec<&Signature> = info.signatures.iter().collect();
+        if let Some(passed) = passed
+            && chosen.len() > 1
+        {
+            chosen.sort_by_cached_key(|signature| {
+                Reverse(self.fit(signature, function, passed, &env, depth + 1))
+            });
+        }
+        let mut result = chosen.into_iter().find_map(evaluate).unwrap_or(Ty::Unknown);
+        if result.is_unknown()
+            && let Some(body) = &info.body
+        {
+            result = self.returned(function, info, body, passed, env, depth + 1);
+        }
+        if info.is_context_manager() {
+            // Annotated as the generator it is written as. A type read from
+            // the body is that of the value already.
+            let value = match (&result, &info.body) {
+                (Ty::Instance(class), None) => class.args.first().cloned().unwrap_or(Ty::Unknown),
+                _ => result,
+            };
+            let name = if info.is_async {
+                "AbstractAsyncContextManager"
+            } else {
+                "AbstractContextManager"
+            };
+            return self
+                .stdlib_class("contextlib", name, vec![value])
+                .map(Ty::Instance)
+                .unwrap_or(Ty::Unknown);
+        }
+        if info.is_async && !info.is_generator {
             return self
                 .stdlib_class(
                     "typing",
@@ -1229,6 +1655,379 @@ impl<'i> Engine<'i> {
                 .unwrap_or(Ty::Unknown);
         }
         result
+    }
+
+    /// What the body of an unannotated function shows it returns.
+    fn returned(
+        &self,
+        function: &FuncRef,
+        info: &FunctionInfo,
+        body: &Body,
+        passed: Option<&Passed<'_>>,
+        outer: ModuleEnv<'_>,
+        depth: u8,
+    ) -> Ty {
+        // A function that calls another that calls another: a few steps are
+        // worth following, not a whole program.
+        if depth > MAX_DEPTH - 6 {
+            return Ty::Unknown;
+        }
+        let given = passed
+            .zip(info.signature())
+            .and_then(|(passed, signature)| {
+                let pairs = passed.pair(signature, function.bound)?;
+                Some(
+                    pairs
+                        .into_iter()
+                        .filter(|(param, _)| {
+                            !matches!(param.kind, ParamKind::VarArgs | ParamKind::KwArgs)
+                        })
+                        .map(|(param, argument)| (param.name.as_str(), argument, passed.env))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        let env = BodyEnv {
+            outer,
+            function,
+            info,
+            body,
+            given,
+            busy: RefCell::default(),
+        };
+        // `return False` on the way to the real result says little.
+        let mut fallback = Ty::Unknown;
+        for text in &body.returned {
+            match self.eval_text(text, &env, depth) {
+                Ty::Unknown => {}
+                Ty::Instance(class) if class.is_builtin("bool") => {
+                    fallback = fallback.or_else(|| Ty::Instance(class));
+                }
+                found => return found,
+            }
+        }
+        let documented = || {
+            let text = body.documented.as_deref()?;
+            let found = self.annotation_text(text, &env.outer, depth);
+            if !found.is_unknown() {
+                return Some(found);
+            }
+            // `requests.Response`, in a module that does not import itself.
+            let (module, name) = text.rsplit_once('.')?;
+            let module = self.import_module(&function.module, 0, module)?;
+            match self.global(&module, name, depth) {
+                Ty::Class(class) => Some(Ty::Instance(class)),
+                _ => None,
+            }
+        };
+        documented().unwrap_or(fallback)
+    }
+
+    /// How well a call with `passed` fits this overload.
+    fn fit(
+        &self,
+        signature: &Signature,
+        function: &FuncRef,
+        passed: &Passed<'_>,
+        env: &ModuleEnv<'_>,
+        depth: u8,
+    ) -> Fit {
+        let Some(pairs) = passed.pair(signature, function.bound) else {
+            return Fit::No;
+        };
+        let mut fit = Fit::Exactly;
+        for (param, argument) in pairs {
+            let Some(parsed) = param
+                .annotation
+                .as_deref()
+                .and_then(|text| self.parse(text))
+            else {
+                continue;
+            };
+            match self.admits(parsed.expr(), env, argument, passed.env, depth) {
+                Some(true) => {}
+                Some(false) => return Fit::No,
+                None => fit = Fit::Perhaps,
+            }
+        }
+        fit
+    }
+
+    /// Whether a parameter annotated with `annotation` takes `argument`, as
+    /// far as that is certain.
+    fn admits(
+        &self,
+        annotation: &Expr,
+        env: &ModuleEnv<'_>,
+        argument: &Expr,
+        argument_env: &dyn Names,
+        depth: u8,
+    ) -> Option<bool> {
+        if !self.enter(depth) {
+            return None;
+        }
+        let depth = depth + 1;
+        // One alternative that fits is enough, all have to be ruled out.
+        let any = |alternatives: &[&Expr]| {
+            let mut certain = true;
+            for alternative in alternatives {
+                match self.admits(alternative, env, argument, argument_env, depth) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => certain = false,
+                }
+            }
+            certain.then_some(false)
+        };
+        let is_none = argument.is_none_literal_expr();
+        match annotation {
+            Expr::NoneLiteral(_) => {
+                if is_none {
+                    return Some(true);
+                }
+                let known = !self.eval(argument, argument_env, depth).is_unknown();
+                known.then_some(false)
+            }
+            Expr::StringLiteral(literal) => {
+                let parsed = self.parse(literal.value.to_str())?;
+                self.admits(parsed.expr(), env, argument, argument_env, depth)
+            }
+            Expr::BinOp(binary) if binary.op == Operator::BitOr => {
+                any(&[&binary.left, &binary.right])
+            }
+            Expr::Subscript(subscript) => {
+                let head = model::dotted_name(&subscript.value).unwrap_or_default();
+                let inner: Vec<&Expr> = match subscript.slice.as_ref() {
+                    Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+                    other => vec![other],
+                };
+                match head.rsplit('.').next().unwrap_or("") {
+                    "Literal" => {
+                        let literal = |expr: &Expr| match expr {
+                            Expr::StringLiteral(text) => Some(format!("s{}", text.value.to_str())),
+                            Expr::BooleanLiteral(value) => Some(format!("b{}", value.value)),
+                            Expr::NumberLiteral(number) => match &number.value {
+                                Number::Int(value) => Some(format!("i{value}")),
+                                _ => None,
+                            },
+                            Expr::NoneLiteral(_) => Some("n".to_owned()),
+                            _ => None,
+                        };
+                        let given = literal(argument)?;
+                        Some(
+                            inner
+                                .iter()
+                                .any(|expr| literal(expr).as_ref() == Some(&given)),
+                        )
+                    }
+                    "Optional" if is_none => Some(true),
+                    "Optional" | "Union" => any(&inner),
+                    "Annotated" => any(inner.get(..1)?),
+                    _ => self.admits_class(&subscript.value, env, argument, argument_env, depth),
+                }
+            }
+            Expr::Name(_) | Expr::Attribute(_) => {
+                // An alias stands for what it is defined as.
+                if let Expr::Name(name) = annotation
+                    && let Some((module, symbol)) = env.symbol(self, name.id.as_str(), depth)
+                    && let Detail::Variable(variable) = &symbol.detail
+                {
+                    if self.is_type_variable(&module, &symbol.name) {
+                        return None;
+                    }
+                    let parsed = self.parse(variable.value.as_deref()?)?;
+                    let env = ModuleEnv::new(&module);
+                    return self.admits(parsed.expr(), &env, argument, argument_env, depth);
+                }
+                self.admits_class(annotation, env, argument, argument_env, depth)
+            }
+            _ => None,
+        }
+    }
+
+    /// The same for an annotation that names a class.
+    fn admits_class(
+        &self,
+        class: &Expr,
+        env: &ModuleEnv<'_>,
+        argument: &Expr,
+        argument_env: &dyn Names,
+        depth: u8,
+    ) -> Option<bool> {
+        let Ty::Instance(wanted) = self.named_type(class, env, depth) else {
+            return None;
+        };
+        if wanted.is_builtin("object") {
+            return Some(true);
+        }
+        if argument.is_none_literal_expr() {
+            // A protocol such as `Hashable` can take it.
+            return (wanted.module.name == "builtins").then_some(false);
+        }
+        let given = match self.eval(argument, argument_env, depth) {
+            Ty::Instance(given) => given,
+            // Something else than a value of a builtin type.
+            Ty::Class(_) | Ty::Function(_) | Ty::Module(_) => {
+                return DISTINCT
+                    .iter()
+                    .any(|name| wanted.is_builtin(name))
+                    .then_some(false);
+            }
+            Ty::Unknown => return None,
+        };
+        if given.same_class(&wanted) {
+            return Some(true);
+        }
+        let number = |class: &ClassRef| {
+            ["bool", "int", "float"]
+                .iter()
+                .position(|name| class.is_builtin(name))
+        };
+        if let (Some(given), Some(wanted)) = (number(&given), number(&wanted)) {
+            return Some(given <= wanted);
+        }
+        let distinct = |class: &ClassRef| DISTINCT.iter().any(|name| class.is_builtin(name));
+        if !distinct(&wanted) {
+            return None;
+        }
+        if distinct(&given) {
+            return Some(false);
+        }
+        // An instance of some other class: only a subclass will do.
+        Some(self.mro(&given).iter().any(|base| base.same_class(&wanted)))
+    }
+
+    /// What the type variables in `returns` stand for in a call with
+    /// `passed`.
+    fn solve(
+        &self,
+        signature: &Signature,
+        returns: &str,
+        function: &FuncRef,
+        passed: &Passed<'_>,
+        env: &ModuleEnv<'_>,
+        depth: u8,
+    ) -> HashMap<String, Ty> {
+        let mut solved = HashMap::new();
+        let mut names = Vec::new();
+        let quoted = returns.trim_matches(|c| c == '"' || c == '\'');
+        if let Some(parsed) = self.parse(quoted) {
+            collect_names(parsed.expr(), &mut names);
+        }
+        let of_class = function
+            .owner
+            .as_ref()
+            .map(|owner| self.type_params(owner))
+            .unwrap_or_default();
+        names.retain(|name| {
+            !of_class.contains(name)
+                && name != "Self"
+                && match self.global_symbol(&function.module, name, MAX_DEPTH - 4) {
+                    Some(_) => self.is_type_variable(&function.module, name),
+                    // Declared by the function itself: `def first[T](…)`.
+                    None => signature.params.iter().any(|param| {
+                        param
+                            .annotation
+                            .as_deref()
+                            .is_some_and(|annotation| annotation.contains(name.as_str()))
+                    }),
+                }
+        });
+        if names.is_empty() {
+            return solved;
+        }
+        let Some(pairs) = passed.pair(signature, function.bound) else {
+            return solved;
+        };
+        for (param, argument) in pairs {
+            let Some(annotation) = param.annotation.as_deref() else {
+                continue;
+            };
+            if !names.iter().any(|name| annotation.contains(name.as_str())) {
+                continue;
+            }
+            if let Some(parsed) = self.parse(annotation) {
+                let ty = self.eval(argument, passed.env, depth);
+                self.unify(parsed.expr(), &ty, &names, env, &mut solved, depth);
+            }
+        }
+        solved
+    }
+
+    /// Read from a value of type `ty`, passed where `annotation` is wanted,
+    /// what the type variables `names` stand for.
+    fn unify(
+        &self,
+        annotation: &Expr,
+        ty: &Ty,
+        names: &[String],
+        env: &ModuleEnv<'_>,
+        solved: &mut HashMap<String, Ty>,
+        depth: u8,
+    ) {
+        if ty.is_unknown() || !self.enter(depth) {
+            return;
+        }
+        let depth = depth + 1;
+        match annotation {
+            Expr::Name(name) if names.iter().any(|wanted| wanted == name.id.as_str()) => {
+                solved
+                    .entry(name.id.to_string())
+                    .or_insert_with(|| ty.clone());
+            }
+            Expr::StringLiteral(literal) => {
+                if let Some(parsed) = self.parse(literal.value.to_str()) {
+                    self.unify(parsed.expr(), ty, names, env, solved, depth);
+                }
+            }
+            Expr::BinOp(binary) if binary.op == Operator::BitOr => {
+                self.unify(&binary.left, ty, names, env, solved, depth);
+                self.unify(&binary.right, ty, names, env, solved, depth);
+            }
+            Expr::Subscript(subscript) => {
+                let head = model::dotted_name(&subscript.value).unwrap_or_default();
+                let inner: Vec<&Expr> = match subscript.slice.as_ref() {
+                    Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+                    other => vec![other],
+                };
+                match head.rsplit('.').next().unwrap_or("") {
+                    "Optional" | "Union" | "Annotated" => {
+                        for alternative in inner {
+                            self.unify(alternative, ty, names, env, solved, depth);
+                        }
+                    }
+                    "type" | "Type" => {
+                        if let (Ty::Class(class), Some(first)) = (ty, inner.first()) {
+                            let instance = Ty::Instance(class.clone());
+                            self.unify(first, &instance, names, env, solved, depth);
+                        }
+                    }
+                    "Callable" => {
+                        if let Some(result) = inner.last() {
+                            let called = self.call(ty, depth);
+                            self.unify(result, &called, names, env, solved, depth);
+                        }
+                    }
+                    _ => {
+                        let Ty::Instance(given) = ty else { return };
+                        let same = match self.named_type(&subscript.value, env, depth) {
+                            Ty::Instance(wanted) => given.same_class(&wanted),
+                            _ => false,
+                        };
+                        if same || (inner.len() == 2 && given.is_builtin("dict")) {
+                            for (part, argument) in inner.iter().zip(&given.args) {
+                                self.unify(part, argument, names, env, solved, depth);
+                            }
+                        } else if let [item] = inner.as_slice() {
+                            // `Iterable[T]` and what is like it.
+                            let element = self.element(ty, depth);
+                            self.unify(item, &element, names, env, solved, depth);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The signatures a call to `callee` is checked against, and whether the
@@ -1322,15 +2121,19 @@ impl<'i> Engine<'i> {
 
     /// The result of calling a value of type `callee`.
     pub fn call(&self, callee: &Ty, depth: u8) -> Ty {
+        self.call_with(callee, None, depth)
+    }
+
+    fn call_with(&self, callee: &Ty, passed: Option<&Passed<'_>>, depth: u8) -> Ty {
         if !self.enter(depth) {
             return Ty::Unknown;
         }
         match callee {
             Ty::Class(class) => Ty::Instance(class.clone()),
-            Ty::Function(function) => self.returns(function, depth + 1),
+            Ty::Function(function) => self.returns_for(function, passed, depth + 1),
             Ty::Instance(_) => match self.member(callee, "__call__") {
                 Some(member) => match self.member_ty(callee, &member, depth + 1) {
-                    Ty::Function(function) => self.returns(&function, depth + 1),
+                    Ty::Function(function) => self.returns_for(&function, passed, depth + 1),
                     _ => Ty::Unknown,
                 },
                 None => Ty::Unknown,
@@ -1341,9 +2144,19 @@ impl<'i> Engine<'i> {
 
     /// The result of calling the method `name` of `receiver`.
     fn call_method(&self, receiver: &Ty, name: &str, depth: u8) -> Ty {
+        self.call_method_with(receiver, name, None, depth)
+    }
+
+    fn call_method_with(
+        &self,
+        receiver: &Ty,
+        name: &str,
+        passed: Option<&Passed<'_>>,
+        depth: u8,
+    ) -> Ty {
         match self.member(receiver, name) {
             Some(member) => match self.member_ty(receiver, &member, depth + 1) {
-                Ty::Function(function) => self.returns(&function, depth + 1),
+                Ty::Function(function) => self.returns_for(&function, passed, depth + 1),
                 _ => Ty::Unknown,
             },
             None => Ty::Unknown,
@@ -1363,6 +2176,20 @@ impl<'i> Engine<'i> {
         item.or_else(|| class.args.first().cloned().unwrap_or(Ty::Unknown))
     }
 
+    /// The part of a value of type `whole` that an unpacking takes.
+    fn part(&self, whole: Ty, part: Part, depth: u8) -> Ty {
+        match part {
+            Part::Whole => whole,
+            Part::Other => Ty::Unknown,
+            Part::Item(index) => match &whole {
+                Ty::Instance(class) if class.is_builtin("tuple") && class.args.len() > 1 => {
+                    class.args.get(index).cloned().unwrap_or(Ty::Unknown)
+                }
+                _ => self.element(&whole, depth),
+            },
+        }
+    }
+
     /// What `with manager as name` binds.
     pub fn entered(&self, manager: &Ty, depth: u8) -> Ty {
         if !self.enter(depth) {
@@ -1374,7 +2201,9 @@ impl<'i> Engine<'i> {
         }
         let entered = self.call_method(manager, "__aenter__", depth + 1);
         if !entered.is_unknown() {
-            return self.awaited(&entered, depth + 1);
+            return self
+                .awaited(&entered, depth + 1)
+                .or_else(|| manager.clone());
         }
         // Without an annotated `__enter__`, "returns itself" is the best bet.
         manager.clone()
@@ -1449,7 +2278,10 @@ impl<'i> Engine<'i> {
                 let item = list.elts.first().map(|e| self.eval(e, env, depth));
                 self.builtin_instance("list", item.into_iter().collect())
             }
-            Expr::ListComp(_) => self.builtin_instance("list", Vec::new()),
+            Expr::ListComp(list) => {
+                let item = self.produced(&list.generators, &[&list.elt], env, depth);
+                self.builtin_instance("list", item)
+            }
             Expr::Tuple(tuple) => {
                 let items = tuple
                     .elts
@@ -1472,12 +2304,31 @@ impl<'i> Engine<'i> {
                 };
                 self.builtin_instance("dict", args)
             }
-            Expr::DictComp(_) => self.builtin_instance("dict", Vec::new()),
+            Expr::DictComp(dict) => {
+                let results: Vec<&Expr> = dict
+                    .key
+                    .as_deref()
+                    .into_iter()
+                    .chain([dict.value.as_ref()])
+                    .collect();
+                let items = self.produced(&dict.generators, &results, env, depth);
+                let items = if items.len() == 2 { items } else { Vec::new() };
+                self.builtin_instance("dict", items)
+            }
             Expr::Set(set) => {
                 let item = set.elts.first().map(|e| self.eval(e, env, depth));
                 self.builtin_instance("set", item.into_iter().collect())
             }
-            Expr::SetComp(_) => self.builtin_instance("set", Vec::new()),
+            Expr::SetComp(set) => {
+                let item = self.produced(&set.generators, &[&set.elt], env, depth);
+                self.builtin_instance("set", item)
+            }
+            Expr::Generator(generator) => {
+                let item = self.produced(&generator.generators, &[&generator.elt], env, depth);
+                self.stdlib_class("typing", "Generator", item)
+                    .map(Ty::Instance)
+                    .unwrap_or(Ty::Unknown)
+            }
             Expr::Subscript(subscript) => {
                 let base = self.eval(&subscript.value, env, depth);
                 match &base {
@@ -1497,10 +2348,14 @@ impl<'i> Engine<'i> {
                         {
                             return item.clone();
                         }
+                        if let Some(selected) = self.selected(class, &subscript.slice, env, depth) {
+                            return selected;
+                        }
                         if matches!(subscript.slice.as_ref(), Expr::Slice(_)) {
                             return base;
                         }
-                        self.call_method(&base, "__getitem__", depth)
+                        let passed = Passed::one(&subscript.slice, env);
+                        self.call_method_with(&base, "__getitem__", Some(&passed), depth)
                     }
                     _ => Ty::Unknown,
                 }
@@ -1528,7 +2383,9 @@ impl<'i> Engine<'i> {
                 if !matches!(left, Ty::Instance(_)) {
                     return Ty::Unknown;
                 }
-                self.call_method(&left, method, depth).or_else(|| {
+                let passed = Passed::one(&binary.right, env);
+                let result = self.call_method_with(&left, method, Some(&passed), depth);
+                result.or_else(|| {
                     // Same-typed operands of builtin types stay that type.
                     match (&left, self.eval(&binary.right, env, depth)) {
                         (Ty::Instance(a), Ty::Instance(b)) if a.same_class(&b) => left.clone(),
@@ -1555,6 +2412,136 @@ impl<'i> Engine<'i> {
             }
             Expr::Named(named) => self.eval(&named.value, env, depth),
             _ => Ty::Unknown,
+        }
+    }
+
+    /// The types of `results`, evaluated for an item of a comprehension.
+    fn produced(
+        &self,
+        generators: &[ast::Comprehension],
+        results: &[&Expr],
+        env: &dyn Names,
+        depth: u8,
+    ) -> Vec<Ty> {
+        let mut inside = ItemEnv {
+            outer: env,
+            items: Vec::new(),
+        };
+        for generator in generators {
+            let iterable = self.eval(&generator.iter, &inside, depth);
+            let item = self.element(&iterable, depth);
+            match &generator.target {
+                Expr::Name(name) => inside.items.push((name.id.as_str(), item)),
+                Expr::Tuple(names) => {
+                    for (index, name) in names.elts.iter().enumerate() {
+                        if let Expr::Name(name) = name {
+                            let part = self.part(item.clone(), Part::Item(index), depth);
+                            inside.items.push((name.id.as_str(), part));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        results
+            .iter()
+            .map(|result| self.eval(result, &inside, depth))
+            .collect()
+    }
+
+    /// What reading a class attribute gives when its value is a descriptor:
+    /// `Mapped[str]` in a model of SQLAlchemy is a `str` in its instances.
+    fn described(&self, held: Ty, member: &Member, receiver: &Ty, depth: u8) -> Ty {
+        let Some(get) = matches!(held, Ty::Instance(_))
+            .then(|| self.member(&held, "__get__"))
+            .flatten()
+        else {
+            return held;
+        };
+        let Detail::Function(info) = &get.symbol.detail else {
+            return held;
+        };
+        let on_instance = matches!(receiver, Ty::Instance(_));
+        let env = ModuleEnv {
+            owner: get.owner.as_ref(),
+            ..ModuleEnv::new(&get.module)
+        };
+        let result = info
+            .signatures
+            .iter()
+            .rev()
+            .filter(|signature| {
+                let none = signature
+                    .params
+                    .get(1)
+                    .and_then(|param| param.annotation.as_deref())
+                    .is_some_and(|text| matches!(text, "None" | "Literal[None]"));
+                none != on_instance
+            })
+            .filter_map(|signature| signature.returns.as_deref())
+            .map(|returns| self.annotation_text(returns, &env, depth))
+            .find(|ty| !ty.is_unknown());
+        if let Some(result) = result {
+            return result;
+        }
+        // `str = Accessor("str", StringMethods)`: without annotations, a
+        // class handed to the descriptor is what it makes an instance of.
+        let made = || {
+            let Detail::Variable(variable) = &member.symbol.detail else {
+                return None;
+            };
+            let parsed = self.parse(variable.value.as_deref()?)?;
+            let Expr::Call(call) = parsed.expr() else {
+                return None;
+            };
+            let env = ModuleEnv::new(&member.module);
+            let last = call.arguments.args.last()?;
+            match self.eval(last, &env, depth) {
+                Ty::Class(class) if on_instance => Some(Ty::Instance(class)),
+                class @ Ty::Class(_) => Some(class),
+                _ => None,
+            }
+        };
+        made().unwrap_or(held)
+    }
+
+    /// What `table[index]` is for the tables of pandas: a column for a name,
+    /// a table for anything that selects several. Their code decides that by
+    /// looking at the value, and says nothing about it.
+    fn selected(&self, table: &ClassRef, index: &Expr, env: &dyn Names, depth: u8) -> Option<Ty> {
+        if !table.module.name.starts_with("pandas.") {
+            return None;
+        }
+        let column = match table.name() {
+            "DataFrame" => "Series",
+            "DataFrameGroupBy" => "SeriesGroupBy",
+            _ => return None,
+        };
+        let several = match index {
+            Expr::List(_) | Expr::ListComp(_) | Expr::Slice(_) | Expr::Compare(_) => true,
+            // `df[(df.a > 1) & (df.b < 2)]`, `df[~missing]`
+            Expr::BinOp(binary) => {
+                matches!(
+                    binary.op,
+                    Operator::BitAnd | Operator::BitOr | Operator::BitXor
+                )
+            }
+            Expr::UnaryOp(unary) => unary.op == UnaryOp::Invert,
+            _ => match self.eval(index, env, depth) {
+                Ty::Instance(class) => {
+                    !(class.is_builtin("str")
+                        || class.is_builtin("int")
+                        || class.is_builtin("tuple"))
+                }
+                _ => false,
+            },
+        };
+        if several {
+            return Some(Ty::Instance(table.clone()));
+        }
+        match self.global(&table.module, column, depth) {
+            Ty::Class(class) => Some(Ty::Instance(class)),
+            _ => None,
         }
     }
 
@@ -1615,10 +2602,81 @@ impl<'i> Engine<'i> {
                         return Ty::Instance(class);
                     }
                 }
-                Ty::Instance(class.clone())
+                let passed = Passed::of(&call.arguments, env);
+                Ty::Instance(self.constructed(class, &passed, depth))
             }
-            _ => self.call(&callee, depth),
+            _ => self.call_with(&callee, Some(&Passed::of(&call.arguments, env)), depth),
         }
+    }
+
+    /// The class with the type arguments a call to it settles:
+    /// `enumerate(names)` is an `enumerate[str]`.
+    fn constructed(&self, class: &ClassRef, passed: &Passed<'_>, depth: u8) -> ClassRef {
+        let params = self.type_params(class);
+        if params.is_empty() || !self.enter(depth) {
+            return class.clone();
+        }
+        let depth = depth + 1;
+        for name in ["__new__", "__init__"] {
+            let Some(member) = self.class_member(class, name) else {
+                continue;
+            };
+            // An inherited one speaks of the type variables of its class.
+            let own = member
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.same_class(class));
+            let Detail::Function(info) = &member.symbol.detail else {
+                continue;
+            };
+            if !own {
+                continue;
+            }
+            let function = FuncRef {
+                module: member.module.clone(),
+                symbol: member.symbol.clone(),
+                owner: Some(class.clone()),
+                receiver: Some(class.clone()),
+                bound: true,
+            };
+            // An overload can say so itself: `-> zip[tuple[T1, T2]]`.
+            if name == "__new__"
+                && let Ty::Instance(made) = self.returns_for(&function, Some(passed), depth)
+                && made.same_class(class)
+                && made.args.iter().any(|arg| !arg.is_unknown())
+            {
+                return made;
+            }
+            let env = ModuleEnv::new(&member.module);
+            let mut solved = HashMap::new();
+            let signature = info.signatures.iter().find(|signature| {
+                info.signatures.len() == 1
+                    || self.fit(signature, &function, passed, &env, depth) > Fit::No
+            });
+            let pairs = signature
+                .and_then(|signature| passed.pair(signature, true))
+                .unwrap_or_default();
+            for (param, argument) in pairs {
+                let Some(annotation) = param.annotation.as_deref() else {
+                    continue;
+                };
+                if params.iter().any(|name| annotation.contains(name.as_str()))
+                    && let Some(parsed) = self.parse(annotation)
+                {
+                    let ty = self.eval(argument, passed.env, depth);
+                    self.unify(parsed.expr(), &ty, &params, &env, &mut solved, depth);
+                }
+            }
+            if !solved.is_empty() {
+                let mut class = class.clone();
+                class.args = params
+                    .iter()
+                    .map(|name| solved.remove(name).unwrap_or(Ty::Unknown))
+                    .collect();
+                return class;
+            }
+        }
+        class.clone()
     }
 
     /// The type arguments written in a subscript.
@@ -1701,10 +2759,19 @@ impl<'i> Engine<'i> {
         {
             return Ty::Instance(class);
         }
+        // The methods of `str` in typeshed, asked first, return these.
+        if model::dotted_name(expr)
+            .is_some_and(|name| name.rsplit('.').next() == Some("LiteralString"))
+        {
+            return self.builtin_instance("str", Vec::new());
+        }
         match self.eval(expr, env, depth) {
             Ty::Class(class) => return Ty::Instance(class),
             // A type parameter that was substituted with its argument.
-            Ty::Instance(class) if self.is_substituted(expr, env) => return Ty::Instance(class),
+            Ty::Instance(class) if matches!(expr, Expr::Name(name) if env.is_substituted(self, name.id.as_str())) =>
+            {
+                return Ty::Instance(class);
+            }
             _ => {}
         }
         // A type alias: a variable whose value is a type expression.
@@ -1736,18 +2803,6 @@ impl<'i> Engine<'i> {
             }
             _ => Ty::Unknown,
         }
-    }
-
-    /// Whether `expr` names a type parameter that `env` replaced with an
-    /// argument (so its value is an instance type already).
-    fn is_substituted(&self, expr: &Expr, env: &dyn Names) -> bool {
-        let Expr::Name(name) = expr else {
-            return false;
-        };
-        env.symbol(self, name.id.as_str(), MAX_DEPTH - 4).is_none()
-            && self
-                .builtins()
-                .is_none_or(|builtins| builtins.get(name.id.as_str()).is_none())
     }
 
     // ----- presentation -------------------------------------------------
@@ -1801,6 +2856,10 @@ fn collect_names(expr: &Expr, out: &mut Vec<String>) {
         Expr::List(list) => list.elts.iter().for_each(|e| collect_names(e, out)),
         Expr::Subscript(subscript) => collect_names(&subscript.slice, out),
         Expr::Starred(starred) => collect_names(&starred.value, out),
+        Expr::BinOp(binary) => {
+            collect_names(&binary.left, out);
+            collect_names(&binary.right, out);
+        }
         _ => {}
     }
 }

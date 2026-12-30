@@ -21,7 +21,7 @@ use quark_protocol::{
     git::{DiffTarget, GitStatus},
     lang::{Diagnostic, FileDiagnostics, ServerStatus},
     settings::{DockSide, Layout, PanelId, Settings},
-    task::{RunTargets, TaskRun, TaskSpec},
+    task::{RunTargets, TaskKind, TaskRun, TaskSpec},
 };
 
 use crate::{
@@ -142,6 +142,44 @@ pub struct Diagnostics {
     heard: BTreeSet<(String, String)>,
 }
 
+/// What the identifier of a task that installs a language server starts
+/// with; the server's follows.
+const INSTALL_TASK: &str = "quark:install:";
+
+/// The language server that `task` installs, if that is what it does.
+pub fn installs_server(task: &TaskSpec) -> Option<&str> {
+    task.id.strip_prefix(INSTALL_TASK)
+}
+
+/// Which problems the Problems panel lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProblemFilter {
+    pub errors: bool,
+    pub warnings: bool,
+    /// What linters suggest, and hints.
+    pub suggestions: bool,
+}
+
+impl Default for ProblemFilter {
+    fn default() -> Self {
+        Self {
+            errors: true,
+            warnings: true,
+            suggestions: true,
+        }
+    }
+}
+
+impl ProblemFilter {
+    pub fn shows(self, severity: Severity) -> bool {
+        match severity {
+            Severity::Error => self.errors,
+            Severity::Warning => self.warnings,
+            Severity::Info | Severity::Hint => self.suggestions,
+        }
+    }
+}
+
 impl Diagnostics {
     /// Replace what one producer says about one file.
     pub fn update(&mut self, report: FileDiagnostics) {
@@ -243,6 +281,17 @@ impl Diagnostics {
     /// `(errors, warnings)` in the whole workspace.
     pub fn counts(&self) -> (usize, usize) {
         count(self.files.values().flatten())
+    }
+
+    /// How many suggestions there are in the whole workspace: what is
+    /// neither an error nor a warning.
+    pub fn suggestions(&self) -> usize {
+        self.files
+            .values()
+            .flatten()
+            .flat_map(|report| &report.diagnostics)
+            .filter(|diagnostic| matches!(diagnostic.severity, Severity::Info | Severity::Hint))
+            .count()
     }
 
     /// The worst severity at or below a directory or file path, for the
@@ -595,6 +644,8 @@ pub struct App {
 
     pub git: RwSignal<GitStatus>,
     pub diagnostics: RwSignal<Diagnostics>,
+    /// What the Problems panel lists, kept while the panel is closed.
+    pub problem_filter: RwSignal<ProblemFilter>,
     pub servers: RwSignal<Vec<ServerStatus>>,
 
     pub run_targets: RwSignal<RunTargets>,
@@ -662,6 +713,7 @@ impl App {
             conversation: RwSignal::new(None),
             git: RwSignal::new(GitStatus::default()),
             diagnostics: RwSignal::new(Diagnostics::default()),
+            problem_filter: RwSignal::new(ProblemFilter::default()),
             servers: RwSignal::new(Vec::new()),
             run_targets: RwSignal::new(RunTargets::default()),
             tasks: RwSignal::new(Vec::new()),
@@ -1487,6 +1539,26 @@ impl App {
         });
     }
 
+    /// Run the command that installs a missing language server, in the run
+    /// log: the user sees what happens. The server starts when it is done
+    /// (see [`installs_server`]).
+    pub fn install_server(&self, server: &ServerStatus) {
+        let Some(command) = &server.install else {
+            return;
+        };
+        let mut words = command.split_whitespace().map(str::to_owned);
+        let Some(program) = words.next() else { return };
+        self.run_task(TaskSpec {
+            id: format!("{INSTALL_TASK}{}", server.id),
+            label: format!("Install the {}", server.name),
+            detail: command.clone(),
+            kind: TaskKind::Custom,
+            program,
+            args: words.collect(),
+            ..TaskSpec::default()
+        });
+    }
+
     pub fn stop_task(&self, run_id: u32) {
         let app = *self;
         spawn(async move {
@@ -1576,6 +1648,15 @@ mod tests {
         assert_eq!(store.counts_of("/w/a.rs"), (0, 1));
         store.update(report("/w/a.rs", "native", Vec::new()));
         assert_eq!(store.files().len(), 1);
+
+        // Suggestions are counted apart from what is wrong.
+        assert_eq!(store.suggestions(), 0);
+        store.update(report(
+            "/w/a.rs",
+            "native",
+            vec![diagnostic(2, Severity::Info, "could be shorter")],
+        ));
+        assert_eq!((store.counts(), store.suggestions()), ((0, 1), 1));
     }
 
     #[test]

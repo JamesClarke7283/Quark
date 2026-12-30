@@ -25,8 +25,18 @@ use ruff_workspace::{
     resolver::{ConfigurationOrigin, ConfigurationTransformer, resolve_root_settings},
 };
 
+use crate::Options;
+
 /// The rule selection used when neither the project nor the user chose one.
 const DEFAULT_SELECT: [&str; 3] = ["E", "F", "W"];
+
+/// The rules added when the user wants suggestions as well: what they find is
+/// worth knowing and rarely worth stopping for. Left out are the groups that
+/// take a position many projects do not share (docstrings, annotations,
+/// commented-out code, complexity limits).
+const SUGGESTIONS: [&str; 14] = [
+    "A", "ASYNC", "C4", "FURB", "I", "ICN", "N", "PERF", "PIE", "PLE", "PLW", "RET", "RUF", "SIM",
+];
 
 /// The settings to analyse one file with.
 #[derive(Debug, Clone)]
@@ -40,6 +50,10 @@ pub(crate) struct Resolved {
 /// What identifies one version of a file on disk.
 type Stamp = (Option<SystemTime>, u64);
 
+/// What settings without a configuration file are made of: the project root,
+/// the rules the user selected, and whether suggestions are checked too.
+type Chosen = (PathBuf, Vec<String>, bool);
+
 #[derive(Default)]
 struct Cache {
     /// Whether a `pyproject.toml` has a `[tool.ruff]` table.
@@ -47,7 +61,7 @@ struct Cache {
     /// Settings resolved from a configuration file.
     configured: HashMap<PathBuf, (Stamp, Result<Arc<Settings>, String>)>,
     /// Settings built from the user's rule selection, per project root.
-    defaults: HashMap<(PathBuf, Vec<String>), (Stamp, Arc<Settings>)>,
+    defaults: HashMap<Chosen, (Stamp, Arc<Settings>)>,
 }
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
@@ -67,7 +81,7 @@ impl ConfigurationTransformer for Unchanged {
 }
 
 /// The settings for `path`, a file of the workspace at `root`.
-pub(crate) fn resolve(path: &Path, root: Option<&Path>, select: &[String]) -> Resolved {
+pub(crate) fn resolve(path: &Path, root: Option<&Path>, options: &Options) -> Resolved {
     let directory = path.parent().unwrap_or(path);
     let mut config_error = None;
     if let Some(config) = find_config(directory, root) {
@@ -91,7 +105,7 @@ pub(crate) fn resolve(path: &Path, root: Option<&Path>, select: &[String]) -> Re
         _ => directory,
     };
     Resolved {
-        settings: defaults(project_root, select),
+        settings: defaults(project_root, options),
         config_error,
     }
 }
@@ -181,17 +195,21 @@ fn error_chain(error: &anyhow::Error) -> String {
 }
 
 /// Settings for a project without Ruff configuration.
-fn defaults(project_root: &Path, select: &[String]) -> Arc<Settings> {
+fn defaults(project_root: &Path, options: &Options) -> Arc<Settings> {
     // `requires-python` in the project's `pyproject.toml` still decides the
     // target version, so its stamp is part of the cache key.
     let pyproject_stamp = stamp(&project_root.join("pyproject.toml")).unwrap_or((None, 0));
-    let key = (project_root.to_path_buf(), select.to_vec());
+    let key = (
+        project_root.to_path_buf(),
+        options.ruff_select.clone(),
+        options.suggestions,
+    );
     if let Some((cached, settings)) = CACHE.lock().defaults.get(&key)
         && *cached == pyproject_stamp
     {
         return settings.clone();
     }
-    let settings = Arc::new(build_defaults(project_root, select));
+    let settings = Arc::new(build_defaults(project_root, options));
     CACHE
         .lock()
         .defaults
@@ -199,8 +217,9 @@ fn defaults(project_root: &Path, select: &[String]) -> Arc<Settings> {
     settings
 }
 
-fn build_defaults(project_root: &Path, select: &[String]) -> Settings {
-    let mut selectors: Vec<UnresolvedRuleSelector> = select
+fn build_defaults(project_root: &Path, options: &Options) -> Settings {
+    let mut selectors: Vec<UnresolvedRuleSelector> = options
+        .ruff_select
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -213,6 +232,9 @@ fn build_defaults(project_root: &Path, select: &[String]) -> Settings {
             .into_iter()
             .map(UnresolvedRuleSelector::cli)
             .collect();
+    }
+    if options.suggestions {
+        selectors.extend(SUGGESTIONS.into_iter().map(UnresolvedRuleSelector::cli));
     }
     let mut configuration = Configuration::default();
     configuration.lint.rule_selections = vec![RuleSelection {
@@ -238,28 +260,67 @@ mod tests {
     use super::*;
     use ruff_linter::registry::Rule;
 
+    fn select(rules: &[&str]) -> Options {
+        Options {
+            ruff_select: rules.iter().map(|rule| rule.to_string()).collect(),
+            ..Options::default()
+        }
+    }
+
+    #[test]
+    fn suggestions_are_added_unless_the_project_decides() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.py");
+        let options = Options {
+            suggestions: true,
+            ..select(&["F"])
+        };
+        let rules = &resolve(&file, Some(dir.path()), &options)
+            .settings
+            .linter
+            .rules;
+        assert!(rules.enabled(Rule::UnusedImport));
+        assert!(rules.enabled(Rule::UnsortedImports));
+        assert!(rules.enabled(Rule::InvalidFunctionName));
+        assert!(!rules.enabled(Rule::LineTooLong));
+        // Every group exists: a selector that does not resolve would throw
+        // the whole selection away.
+        for group in SUGGESTIONS {
+            assert!(
+                UnresolvedRuleSelector::cli(group)
+                    .resolve(PreviewMode::Disabled)
+                    .is_ok(),
+                "{group}"
+            );
+        }
+
+        std::fs::write(dir.path().join("ruff.toml"), "[lint]\nselect = [\"F\"]\n").unwrap();
+        let rules = &resolve(&file, Some(dir.path()), &options)
+            .settings
+            .linter
+            .rules;
+        assert!(rules.enabled(Rule::UnusedImport));
+        assert!(!rules.enabled(Rule::UnsortedImports));
+    }
+
     #[test]
     fn user_selection_applies_without_project_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.py");
-        let resolved = resolve(&file, Some(dir.path()), &[]);
+        let resolved = resolve(&file, Some(dir.path()), &Options::default());
         assert!(resolved.config_error.is_none());
         let rules = &resolved.settings.linter.rules;
         assert!(rules.enabled(Rule::UnusedImport));
         assert!(rules.enabled(Rule::LineTooLong));
         assert!(!rules.enabled(Rule::UnsortedImports));
 
-        let resolved = resolve(
-            &file,
-            Some(dir.path()),
-            &["I".to_string(), "bogus".to_string()],
-        );
+        let resolved = resolve(&file, Some(dir.path()), &select(&["I", "bogus"]));
         let rules = &resolved.settings.linter.rules;
         assert!(rules.enabled(Rule::UnsortedImports));
         assert!(!rules.enabled(Rule::UnusedImport));
 
         // Only unknown selectors: fall back to the stock selection.
-        let resolved = resolve(&file, Some(dir.path()), &["nope".to_string()]);
+        let resolved = resolve(&file, Some(dir.path()), &select(&["nope"]));
         assert!(resolved.settings.linter.rules.enabled(Rule::UnusedImport));
     }
 
@@ -274,7 +335,7 @@ mod tests {
             "[project]\nname = \"x\"\n\n[tool.ruff]\nline-length = 120\n\n[tool.ruff.lint]\nselect = [\"I\"]\n",
         )
         .unwrap();
-        let resolved = resolve(&file, Some(dir.path()), &[]);
+        let resolved = resolve(&file, Some(dir.path()), &Options::default());
         assert!(resolved.config_error.is_none());
         let linter = &resolved.settings.linter;
         assert!(linter.rules.enabled(Rule::UnsortedImports));
@@ -283,7 +344,7 @@ mod tests {
 
         // A nearer `ruff.toml` takes precedence over the root's pyproject.
         std::fs::write(pkg.join("ruff.toml"), "[lint]\nselect = [\"F401\"]\n").unwrap();
-        let resolved = resolve(&file, Some(dir.path()), &[]);
+        let resolved = resolve(&file, Some(dir.path()), &Options::default());
         let linter = &resolved.settings.linter;
         assert!(linter.rules.enabled(Rule::UnusedImport));
         assert!(!linter.rules.enabled(Rule::UnsortedImports));
@@ -297,7 +358,11 @@ mod tests {
             "[project]\nname = \"x\"\n",
         )
         .unwrap();
-        let resolved = resolve(&dir.path().join("a.py"), Some(dir.path()), &[]);
+        let resolved = resolve(
+            &dir.path().join("a.py"),
+            Some(dir.path()),
+            &Options::default(),
+        );
         assert!(resolved.config_error.is_none());
         assert!(resolved.settings.linter.rules.enabled(Rule::UnusedImport));
     }
@@ -306,7 +371,11 @@ mod tests {
     fn broken_configuration_falls_back_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ruff.toml"), "line-length = \"wide\"\n").unwrap();
-        let resolved = resolve(&dir.path().join("a.py"), Some(dir.path()), &[]);
+        let resolved = resolve(
+            &dir.path().join("a.py"),
+            Some(dir.path()),
+            &Options::default(),
+        );
         let error = resolved.config_error.expect("an error is reported");
         assert!(error.contains("ruff.toml"), "{error}");
         assert!(resolved.settings.linter.rules.enabled(Rule::UnusedImport));
@@ -318,7 +387,7 @@ mod tests {
         std::fs::write(outer.path().join("ruff.toml"), "[lint]\nselect = [\"I\"]\n").unwrap();
         let root = outer.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let resolved = resolve(&root.join("a.py"), Some(&root), &[]);
+        let resolved = resolve(&root.join("a.py"), Some(&root), &Options::default());
         assert!(resolved.settings.linter.rules.enabled(Rule::UnusedImport));
         assert!(
             !resolved

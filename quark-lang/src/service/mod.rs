@@ -12,9 +12,11 @@
 mod cargo;
 mod features;
 mod native;
+mod project;
 mod server;
 #[cfg(test)]
 mod tests;
+mod words;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -67,6 +69,8 @@ pub(crate) struct Inner {
     /// Source of document revisions, server epochs and token numbers.
     counter: AtomicU64,
     pub(crate) debounce: Duration,
+    /// The latest request to look through the project's files.
+    sweep: AtomicU64,
 }
 
 /// The picture of the workspace.
@@ -76,13 +80,17 @@ pub(crate) struct State {
     /// Open documents by path key.
     pub(crate) docs: HashMap<String, Doc>,
     pub(crate) slots: [SlotState; Slot::COUNT],
-    /// What native analysis last said about each open document, by path key.
+    /// What native analysis last said about each open document, and about
+    /// the project's other files that were linted, by path key.
     pub(crate) native_diagnostics: HashMap<String, FileDiagnostics>,
     /// What each server last said about each file, by slot and path key.
     pub(crate) server_diagnostics: HashMap<(usize, String), FileDiagnostics>,
     /// Files the servers have been told exist, to tell creations from
     /// changes when the watcher reports a path.
     pub(crate) known_files: HashSet<String>,
+    /// The files of the project that were linted without being open, by
+    /// path key, and which version of each.
+    pub(crate) linted: HashMap<String, project::Linted>,
     /// Changes whenever the workspace does; lets late work notice.
     pub(crate) generation: u64,
 }
@@ -197,6 +205,8 @@ impl State {
     fn options(&self) -> Options {
         Options {
             ruff_select: self.settings.ruff_select.clone(),
+            suggestions: self.settings.python_suggestions,
+            complete_calls: self.settings.complete_calls,
         }
     }
 
@@ -225,13 +235,19 @@ impl State {
             message,
             progress: None,
             command: None,
+            install: None,
             native: false,
         };
         match &entry.resolution {
             None => base(slot.description(), ServerState::Stopped, None),
-            Some(Resolution::Missing { name, hint }) => {
-                base(name, ServerState::Missing, Some(hint.clone()))
-            }
+            Some(Resolution::Missing {
+                name,
+                hint,
+                install,
+            }) => ServerStatus {
+                install: install.clone(),
+                ..base(name, ServerState::Missing, Some(hint.clone()))
+            },
             Some(Resolution::Off { name }) => base(
                 name,
                 ServerState::Stopped,
@@ -267,6 +283,12 @@ fn display_command(parts: &[String]) -> String {
         .join(" ")
 }
 
+/// The Python interpreter the settings name, if they name one.
+fn chosen_python(settings: &LangSettings) -> Option<PathBuf> {
+    let configured = settings.python.trim();
+    (!configured.is_empty()).then(|| PathBuf::from(configured))
+}
+
 /// The status rows of the analysers that are part of Quark.
 fn native_statuses() -> Vec<ServerStatus> {
     let row = |id: &str, name: &str, languages: &[Language]| ServerStatus {
@@ -277,6 +299,7 @@ fn native_statuses() -> Vec<ServerStatus> {
         message: None,
         progress: None,
         command: None,
+        install: None,
         native: true,
     };
     vec![
@@ -373,6 +396,7 @@ impl Inner {
             let mut state = self.state.lock();
             let native = std::mem::take(&mut state.native_diagnostics);
             let server = std::mem::take(&mut state.server_diagnostics);
+            state.linted.clear();
             native
                 .into_values()
                 .chain(server.into_values())
@@ -416,12 +440,14 @@ impl LangService {
                     native_diagnostics: HashMap::new(),
                     server_diagnostics: HashMap::new(),
                     known_files: HashSet::new(),
+                    linted: HashMap::new(),
                     generation: 0,
                 }),
                 tokens: Mutex::new(Tokens::default()),
                 registry: cargo::Registry::default(),
                 counter: AtomicU64::new(0),
                 debounce,
+                sweep: AtomicU64::new(0),
             }),
         })
     }
@@ -438,6 +464,7 @@ impl LangService {
         let closed_paths: Vec<String> = {
             let mut state = inner.state.lock();
             state.root = root.clone();
+            inner.index.set_python(chosen_python(&settings));
             state.settings = settings;
             state.known_files.clear();
             let paths = state.docs.drain().map(|(_, doc)| doc.path).collect();
@@ -454,6 +481,7 @@ impl LangService {
         inner.resolve().await;
         self.start_wanted();
         self.reanalyse_all();
+        inner.schedule_sweep();
     }
 
     /// Apply changed settings. Servers whose command changed are restarted;
@@ -466,6 +494,7 @@ impl LangService {
                 return;
             }
             state.settings = settings.clone();
+            inner.index.set_python(chosen_python(&settings));
             (state.root.clone(), state.generation)
         };
         let platform = inner.platform.clone();
@@ -514,6 +543,9 @@ impl LangService {
         }
         self.start_wanted();
         self.reanalyse_all();
+        // What was found under the old settings no longer counts.
+        inner.state.lock().linted.clear();
+        inner.schedule_sweep();
     }
 
     /// Start the server of every slot that has a document open.
@@ -565,6 +597,8 @@ impl LangService {
                 server.open(&document);
             }
             slot = document.slot();
+            // From here on the editor's text is what is linted.
+            state.linted.remove(&key);
             state.docs.insert(key, document);
         }
         if let Some(slot) = slot {
@@ -640,6 +674,7 @@ impl LangService {
         // Other open documents may import what was just saved.
         self.inner.index.invalidate(std::path::Path::new(path));
         self.reanalyse_all();
+        self.inner.sweep_after(&[path.to_owned()]);
         Ok(())
     }
 
@@ -668,6 +703,8 @@ impl LangService {
                 },
             );
         }
+        // The file on disk is still part of the project.
+        inner.sweep_after(&[path.to_owned()]);
         Ok(())
     }
 
@@ -722,6 +759,7 @@ impl LangService {
             }
         }
         self.reanalyse_all();
+        inner.sweep_after(&paths);
     }
 
     /// Every external server slot (found, missing or switched off) and the

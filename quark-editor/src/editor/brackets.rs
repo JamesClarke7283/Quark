@@ -88,7 +88,7 @@ impl Editor {
     }
 
     /// The innermost balanced bracket pair around `offset`.
-    fn enclosing_brackets(&self, offset: usize) -> Option<(usize, usize)> {
+    pub(super) fn enclosing_brackets(&self, offset: usize) -> Option<(usize, usize)> {
         let brackets = self.language.brackets;
         let mut depth = vec![0usize; brackets.len()];
         let mut chars = self.buf.chars_at(offset);

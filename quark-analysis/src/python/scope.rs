@@ -57,6 +57,27 @@ pub(crate) enum Owner<'a> {
 }
 
 /// What created a binding, with what is needed to infer its type.
+/// Which part of a value a target takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// All of it.
+    Whole,
+    /// The item at this place: `b` in `a, b = value`.
+    Item(usize),
+    /// Something further inside, or more than one item.
+    Other,
+}
+
+impl Part {
+    /// The part of the item at `index` of this part.
+    pub fn item(self, index: usize) -> Self {
+        match self {
+            Self::Whole => Self::Item(index),
+            _ => Self::Other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum BindingKind<'a> {
     Parameter {
@@ -73,16 +94,20 @@ pub(crate) enum BindingKind<'a> {
         value: Option<&'a Expr>,
         annotation: Option<&'a Expr>,
     },
-    /// The target of a `for` loop or comprehension; `direct` when the name
-    /// is the whole target rather than part of an unpacking.
+    /// One of several names a value is unpacked into: `a, b = value`.
+    Unpacked {
+        value: &'a Expr,
+        part: Part,
+    },
+    /// The target of a `for` loop or comprehension.
     Loop {
         iter: &'a Expr,
-        direct: bool,
+        part: Part,
     },
     /// `with context as name`.
     With {
         context: &'a Expr,
-        direct: bool,
+        part: Part,
     },
     /// `except type_ as name`.
     Except {
@@ -518,22 +543,28 @@ impl<'a> Walker<'a> {
     }
 
     /// Bind the names of an assignment-like target. `kind` builds the
-    /// binding for a name; its argument says whether the name is the whole
-    /// target.
+    /// binding for a name; its argument says which part of the value the name
+    /// takes.
     fn bind_target(
         &mut self,
         target: &'a Expr,
-        kind: &dyn Fn(bool) -> BindingKind<'a>,
-        direct: bool,
+        kind: &dyn Fn(Part) -> BindingKind<'a>,
+        part: Part,
     ) {
         match target {
-            Expr::Name(name) => self.bind(name.id.as_str(), name.range, kind(direct)),
+            Expr::Name(name) => self.bind(name.id.as_str(), name.range, kind(part)),
             Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
-                for element in elts {
-                    self.bind_target(element, kind, false);
+                // Behind `*rest` places no longer count from the start.
+                let starred = elts.iter().position(Expr::is_starred_expr);
+                for (index, element) in elts.iter().enumerate() {
+                    let part = match starred {
+                        Some(at) if index >= at => Part::Other,
+                        _ => part.item(index),
+                    };
+                    self.bind_target(element, kind, part);
                 }
             }
-            Expr::Starred(starred) => self.bind_target(&starred.value, kind, false),
+            Expr::Starred(starred) => self.bind_target(&starred.value, kind, Part::Other),
             other => self.visit_expr(other),
         }
     }
@@ -555,8 +586,17 @@ impl<'a> Walker<'a> {
                     Some(Expr::List(list)) if list.elts.len() == elts.len() => Some(&list.elts),
                     _ => None,
                 };
-                for (i, element) in elts.iter().enumerate() {
-                    self.bind_assignment(element, values.and_then(|v| v.get(i)));
+                match (values, value) {
+                    (None, Some(value)) => self.bind_target(
+                        target,
+                        &|part| BindingKind::Unpacked { value, part },
+                        Part::Whole,
+                    ),
+                    _ => {
+                        for (i, element) in elts.iter().enumerate() {
+                            self.bind_assignment(element, values.and_then(|v| v.get(i)));
+                        }
+                    }
                 }
             }
             Expr::Starred(starred) => self.bind_assignment(&starred.value, None),
@@ -712,8 +752,8 @@ impl<'a> Walker<'a> {
             let iter = &generator.iter;
             self.bind_target(
                 &generator.target,
-                &|direct| BindingKind::Loop { iter, direct },
-                true,
+                &|part| BindingKind::Loop { iter, part },
+                Part::Whole,
             );
             for condition in &generator.ifs {
                 self.visit_expr(condition);
@@ -833,8 +873,8 @@ impl<'a> Visitor<'a> for Walker<'a> {
                 let iter = looped.iter.as_ref();
                 self.bind_target(
                     &looped.target,
-                    &|direct| BindingKind::Loop { iter, direct },
-                    true,
+                    &|part| BindingKind::Loop { iter, part },
+                    Part::Whole,
                 );
                 self.visit_body(&looped.body);
                 self.visit_body(&looped.orelse);
@@ -846,8 +886,8 @@ impl<'a> Visitor<'a> for Walker<'a> {
                         let context = &item.context_expr;
                         self.bind_target(
                             target,
-                            &|direct| BindingKind::With { context, direct },
-                            true,
+                            &|part| BindingKind::With { context, part },
+                            Part::Whole,
                         );
                     }
                 }

@@ -6,7 +6,7 @@
 //! from the backend; this module asks at the right moments and shows them.
 
 use leptos::prelude::*;
-use quark_editor::{Command, Selection};
+use quark_editor::fuzzy_match;
 use quark_protocol::{
     FileOp, Pos, Range, Severity, WorkspaceEdit,
     lang::{CompletionItem, Diagnostic, Runnable, SignatureHelp},
@@ -28,6 +28,8 @@ pub struct Completion {
     pub items: Vec<CompletionItem>,
     /// The items that match what has been typed, best first.
     pub shown: Vec<usize>,
+    /// What has been typed of the word.
+    pub typed: String,
     pub selected: usize,
     /// Where the word being completed starts.
     pub anchor: Pos,
@@ -55,6 +57,9 @@ pub struct Intel {
     pub signature: RwSignal<Option<SignatureHelp>>,
     pub lenses: RwSignal<Vec<Runnable>>,
     serial: StoredValue<u64>,
+    /// The latest item whose details were asked for.
+    detail_serial: StoredValue<u64>,
+    signature_serial: StoredValue<u64>,
     hover_serial: StoredValue<u64>,
     lens_serial: StoredValue<u64>,
     inlay_serial: StoredValue<u64>,
@@ -84,47 +89,81 @@ fn cursor(handle: DocHandle) -> Option<Pos> {
     handle.with(|doc| doc.editor.primary().head)
 }
 
-/// How well `candidate` matches what was typed; `None` when it does not.
-/// Lower is better.
-fn score(candidate: &str, typed: &str) -> Option<u32> {
-    if typed.is_empty() {
-        return Some(2);
-    }
-    if candidate.starts_with(typed) {
-        return Some(0);
-    }
-    let (lower, needle) = (candidate.to_lowercase(), typed.to_lowercase());
-    if lower.starts_with(&needle) {
-        return Some(1);
-    }
-    // In order, not necessarily adjacent: `gtd` finds `go_to_definition`.
-    let mut rest = lower.chars();
-    needle
-        .chars()
-        .all(|wanted| rest.any(|c| c == wanted))
-        .then_some(3)
+/// Labels accepted lately, the newest last. What was wanted a moment ago is
+/// likely wanted again.
+const MAX_RECENT: usize = 40;
+
+thread_local! {
+    static RECENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn filter(items: &[CompletionItem], typed: &str) -> Vec<usize> {
-    let mut ranked: Vec<(u32, usize)> = items
+fn remember(label: &str) {
+    RECENT.with_borrow_mut(|recent| {
+        recent.retain(|known| known != label);
+        recent.push(label.to_owned());
+        if recent.len() > MAX_RECENT {
+            recent.remove(0);
+        }
+    });
+}
+
+/// The items that match `typed`, best first: `recent` ones win over others
+/// that match equally well, and among the rest the order in which the
+/// language tools sent them (already by relevance) stays.
+fn filter(items: &[CompletionItem], typed: &str, recent: &[String]) -> Vec<usize> {
+    let mut ranked: Vec<(i32, usize, usize)> = items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
             let text = item.filter_text.as_deref().unwrap_or(&item.label);
-            Some((
-                score(text.trim_start_matches(|c: char| !is_word(c)), typed)?,
-                index,
-            ))
+            let text = text.trim_start_matches(|c: char| !is_word(c));
+            let score = fuzzy_match(text, typed)?.score;
+            // With nothing typed there is no telling which one is meant,
+            // and the tools know what fits here.
+            let recency = if typed.is_empty() {
+                0
+            } else {
+                recent
+                    .iter()
+                    .position(|label| *label == item.label)
+                    .map_or(0, |at| at + 1)
+            };
+            Some((score, recency, index))
         })
         .collect();
-    // Within a class of match the server's order (already by relevance)
-    // stays, which the stable sort guarantees.
-    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.sort_by_key(|(score, recency, index)| {
+        (
+            std::cmp::Reverse(*score),
+            std::cmp::Reverse(*recency),
+            *index,
+        )
+    });
     ranked
         .into_iter()
         .take(MAX_SHOWN)
-        .map(|(_, index)| index)
+        .map(|(.., index)| index)
         .collect()
+}
+
+/// Whether what was just inserted leads on to more: a path or a member
+/// access that is to be continued, or a call whose arguments come next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    Nothing,
+    Complete(&'static str),
+    Signature,
+}
+
+fn follow_up(text: &str, is_snippet: bool) -> Follow {
+    if text.ends_with("::") {
+        Follow::Complete(":")
+    } else if text.ends_with('.') {
+        Follow::Complete(".")
+    } else if is_snippet && text.contains("($") {
+        Follow::Signature
+    } else {
+        Follow::Nothing
+    }
 }
 
 impl Intel {
@@ -135,6 +174,8 @@ impl Intel {
             signature: RwSignal::new(None),
             lenses: RwSignal::new(Vec::new()),
             serial: StoredValue::new(0),
+            detail_serial: StoredValue::new(0),
+            signature_serial: StoredValue::new(0),
             hover_serial: StoredValue::new(0),
             lens_serial: StoredValue::new(0),
             inlay_serial: StoredValue::new(0),
@@ -186,18 +227,20 @@ impl Intel {
                 .skip(anchor.col as usize)
                 .take((now.col - anchor.col) as usize)
                 .collect();
-            let shown = filter(&list.items, &typed);
+            let shown = RECENT.with_borrow(|recent| filter(&list.items, &typed, recent));
             // A list that only repeats what is already typed is noise.
             let pointless = shown.len() == 1 && list.items[shown[0]].label == typed;
             self.completion
                 .set((!shown.is_empty() && !pointless).then_some(Completion {
                     items: list.items,
                     shown,
+                    typed,
                     selected: 0,
                     anchor,
                     requested_at: at,
                     incomplete: list.incomplete,
                 }));
+            self.describe_selected();
         });
     }
 
@@ -221,11 +264,52 @@ impl Intel {
                 *open = None;
                 return;
             }
-            list.shown = filter(&list.items, &typed);
+            list.shown = RECENT.with_borrow(|recent| filter(&list.items, &typed, recent));
+            list.typed = typed;
             list.selected = 0;
             if list.shown.is_empty() {
                 *open = None;
             }
+        });
+        self.describe_selected();
+    }
+
+    /// Fetch what the server left out of the selected item — its
+    /// documentation, the import it adds — once the selection rests on it.
+    fn describe_selected(self) {
+        let ticket = self.detail_serial.get_value() + 1;
+        self.detail_serial.set_value(ticket);
+        let selected = move || {
+            self.completion
+                .try_with_untracked(|open| {
+                    let open = open.as_ref()?;
+                    open.items.get(*open.shown.get(open.selected)?).cloned()
+                })
+                .flatten()
+        };
+        if selected().is_none_or(|item| item.resolve.is_none()) {
+            return;
+        }
+        spawn(async move {
+            sleep(110).await;
+            if self.detail_serial.try_get_value() != Some(ticket) {
+                return;
+            }
+            let Some(item) = selected() else { return };
+            let Ok(resolved) = api::lang_resolve_completion(&item).await else {
+                return;
+            };
+            // Tokens are never handed out twice: the item with this one is
+            // the item that was asked about, wherever it is by now.
+            self.completion.try_update(|open| {
+                if let Some(known) = open.as_mut().and_then(|open| {
+                    open.items
+                        .iter_mut()
+                        .find(|known| known.resolve == item.resolve)
+                }) {
+                    *known = resolved;
+                }
+            });
         });
     }
 
@@ -236,6 +320,7 @@ impl Intel {
                 list.selected = (list.selected as i32 + delta).rem_euclid(count.max(1)) as usize;
             }
         });
+        self.describe_selected();
     }
 
     /// Insert the selected item.
@@ -268,43 +353,55 @@ impl Intel {
                     .unwrap_or_else(|| item.label.clone()),
             ),
         };
+        remember(&item.label);
         let changes = handle
             .update(|doc| {
                 doc.editor
-                    .set_selections(vec![Selection::new(range.start, range.end)]);
-                if item.is_snippet {
-                    doc.editor.insert_snippet(&text)
-                } else {
-                    doc.editor.exec(Command::Insert(text))
-                }
+                    .apply_completion(range, &text, item.is_snippet, &item.additional_edits)
             })
             .unwrap_or_default();
         docs.changed(handle, changes);
-        // Imports and the like that come with the item.
+        match follow_up(&text, item.is_snippet) {
+            Follow::Complete(trigger) => {
+                self.complete(path.clone(), handle, Some(trigger.to_owned()))
+            }
+            Follow::Signature => self.signature_help(path.clone(), handle),
+            Follow::Nothing => {}
+        }
+        if item.resolve.is_none() {
+            return;
+        }
+        // Accepted before the details were there: imports and the like
+        // that come with the item follow.
         spawn(async move {
-            let mut extra = item.additional_edits.clone();
-            if item.resolve.is_some()
-                && let Ok(resolved) = api::lang_resolve_completion(&item).await
-            {
-                extra = resolved.additional_edits;
+            let known = item.additional_edits.clone();
+            let Ok(resolved) = api::lang_resolve_completion(&item).await else {
+                return;
+            };
+            if resolved.additional_edits.is_empty() || resolved.additional_edits == known {
+                return;
             }
-            if !extra.is_empty() {
-                let changes = handle
-                    .update(|doc| doc.editor.apply_edits(&extra))
-                    .unwrap_or_default();
-                docs.changed(handle, changes);
-            }
-            _ = path;
+            let changes = handle
+                .update(|doc| doc.editor.apply_edits(&resolved.additional_edits))
+                .unwrap_or_default();
+            docs.changed(handle, changes);
         });
     }
 
     /// Ask for the signature of the call the cursor is in.
     pub fn signature_help(self, path: String, handle: DocHandle) {
-        let Some(at) = cursor(handle) else { return };
+        let ticket = self.signature_serial.get_value() + 1;
+        self.signature_serial.set_value(ticket);
+        let is_latest = move || self.signature_serial.try_get_value() == Some(ticket);
         spawn(async move {
             sleep(60).await;
+            let Some(at) = is_latest().then(|| cursor(handle)).flatten() else {
+                return;
+            };
             let help = api::lang_signature_help(&path, at).await.ok().flatten();
-            if cursor(handle).is_some_and(|now| now.line == at.line) {
+            // The cursor may have moved on, out of the call perhaps: that
+            // asks again.
+            if is_latest() {
                 self.signature
                     .set(help.filter(|help| !help.signatures.is_empty()));
             }
@@ -356,7 +453,7 @@ impl Intel {
             let problem_range = problems.first().map(|problem| problem.range);
             let problems: Vec<(Severity, String)> = problems
                 .iter()
-                .map(|problem| (problem.severity, describe(problem)))
+                .map(|problem| (problem.severity, describe_fully(problem)))
                 .collect();
             let answer = if on_word {
                 api::lang_hover(&path, pos).await.ok().flatten()
@@ -386,6 +483,18 @@ impl Intel {
                 html,
             }));
         });
+    }
+
+    /// Show `problem` where it is, as when the pointer rests on it.
+    pub fn show_problem(self, problem: &Diagnostic) {
+        self.keep_hover();
+        self.hover.set(Some(HoverCard {
+            crate_update: None,
+            pos: problem.range.start,
+            range: Some(problem.range),
+            problems: vec![(problem.severity, describe_fully(problem))],
+            html: String::new(),
+        }));
     }
 
     /// The inlay hints may be different now although the text is not.
@@ -501,6 +610,22 @@ pub fn describe(diagnostic: &Diagnostic) -> String {
         (None, true) => String::new(),
     };
     format!("{}{origin}", diagnostic.message)
+}
+
+/// The same with the notes that go with it, each on a line of its own: what
+/// the compiler suggests, and which other places are involved.
+fn describe_fully(diagnostic: &Diagnostic) -> String {
+    const MOST: usize = 5;
+    let mut text = describe(diagnostic);
+    for note in diagnostic.related.iter().take(MOST) {
+        let line = note.location.range.start.line;
+        text.push_str("\n• ");
+        if line != diagnostic.range.start.line {
+            text.push_str(&format!("Line {}: ", line + 1));
+        }
+        text.push_str(note.message.trim());
+    }
+    text
 }
 
 /// Apply an edit that spans files: open documents through their editors
@@ -688,11 +813,46 @@ pub fn rename(app: App, docs: Docs, path: String, handle: DocHandle) {
     });
 }
 
+/// The problem to go to from `at`: the next one in the file, or the one
+/// before it, starting over at the end. Mere hints are passed over.
+pub fn neighbour_problem(problems: &[Diagnostic], at: Pos, forward: bool) -> Option<&Diagnostic> {
+    let mut stops: Vec<&Diagnostic> = problems
+        .iter()
+        .filter(|problem| problem.severity != Severity::Hint)
+        .collect();
+    stops.sort_by_key(|problem| (problem.range.start, problem.severity as u8));
+    if forward {
+        stops
+            .iter()
+            .find(|problem| problem.range.start > at)
+            .or(stops.first())
+            .copied()
+    } else {
+        let start = stops
+            .iter()
+            .rev()
+            .find(|problem| problem.range.start < at)
+            .or(stops.last())?
+            .range
+            .start;
+        // The worst of those that start there.
+        stops
+            .iter()
+            .find(|problem| problem.range.start == start)
+            .copied()
+    }
+}
+
 /// Offer the fixes and refactorings for the selection.
 pub fn code_actions(app: App, docs: Docs, path: String, handle: DocHandle, x: f64, y: f64) {
     let Some(range) = handle.with(|doc| doc.editor.primary().range()) else {
         return;
     };
+    code_actions_for(app, docs, path, range, x, y);
+}
+
+/// Offer the fixes and refactorings for `range`, in a menu at `(x, y)`.
+pub fn code_actions_for(app: App, docs: Docs, path: String, range: Range, x: f64, y: f64) {
     spawn(async move {
         let actions = match api::lang_code_actions(&path, range).await {
             Ok(actions) => actions,
@@ -878,6 +1038,76 @@ fn completion_edit_range(edit_range: Range, requested_at: Pos, now: Pos) -> Rang
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn items(labels: &[&str]) -> Vec<CompletionItem> {
+        labels
+            .iter()
+            .map(|label| CompletionItem {
+                label: (*label).to_owned(),
+                ..CompletionItem::default()
+            })
+            .collect()
+    }
+
+    fn shown<'a>(labels: &[&'a str], typed: &str, recent: &[&str]) -> Vec<&'a str> {
+        let recent: Vec<String> = recent.iter().map(|label| (*label).to_owned()).collect();
+        filter(&items(labels), typed, &recent)
+            .into_iter()
+            .map(|index| labels[index])
+            .collect()
+    }
+
+    #[test]
+    fn completions_are_ranked_by_match_then_use_then_relevance() {
+        let labels = ["push_str", "push", "is_push", "pop", "put"];
+        assert_eq!(shown(&labels, "", &["pop"]), labels);
+        assert_eq!(shown(&labels, "pus", &[]), ["push_str", "push", "is_push"]);
+        assert_eq!(shown(&labels, "push", &[])[0], "push");
+        // The one used last comes first among equals, and only there.
+        assert_eq!(
+            shown(&labels, "p", &["put", "pop"]),
+            ["pop", "put", "push_str", "push", "is_push"]
+        );
+        assert_eq!(shown(&labels, "pus", &["is_push"])[0], "push_str");
+    }
+
+    #[test]
+    fn what_was_inserted_leads_on() {
+        assert_eq!(follow_up("std::", false), Follow::Complete(":"));
+        assert_eq!(follow_up("push(${1:value})$0", true), Follow::Signature);
+        assert_eq!(follow_up("clear();$0", true), Follow::Nothing);
+        assert_eq!(follow_up("len", false), Follow::Nothing);
+    }
+
+    #[test]
+    fn problems_are_walked_in_a_circle() {
+        let problem = |line: u32, severity| Diagnostic {
+            range: Range::on_line(line, 2, 4),
+            severity,
+            message: String::new(),
+            source: String::new(),
+            code: None,
+            code_href: None,
+            tags: Vec::new(),
+            related: Vec::new(),
+        };
+        let all = [
+            problem(3, Severity::Info),
+            problem(3, Severity::Error),
+            problem(8, Severity::Warning),
+            problem(9, Severity::Hint),
+        ];
+        let next = |line, forward| {
+            neighbour_problem(&all, Pos::new(line, 2), forward)
+                .map(|problem| (problem.range.start.line, problem.severity))
+        };
+        assert_eq!(next(0, true), Some((3, Severity::Error)));
+        assert_eq!(next(3, true), Some((8, Severity::Warning)));
+        assert_eq!(next(8, true), Some((3, Severity::Error)));
+        assert_eq!(next(8, false), Some((3, Severity::Error)));
+        assert_eq!(next(3, false), Some((8, Severity::Warning)));
+        assert_eq!(neighbour_problem(&[], Pos::ZERO, true), None);
+    }
 
     #[test]
     fn completion_range_handles_typing_and_backspacing() {

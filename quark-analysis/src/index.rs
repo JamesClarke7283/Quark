@@ -78,12 +78,16 @@ impl<K: Eq + Hash + Clone, T> FileCache<K, T> {
 #[derive(Debug, Default)]
 pub(crate) struct Inner {
     root: RwLock<Option<PathBuf>>,
+    /// The Python interpreter chosen in the settings.
+    interpreter: RwLock<Option<PathBuf>>,
     overlays: RwLock<HashMap<PathBuf, Overlay>>,
     next_overlay: AtomicU64,
     /// Python module summaries by file.
     pub python: FileCache<PathBuf, crate::python::model::Module>,
     /// Detected Python environments by workspace root.
     pub python_envs: crate::python::env::EnvCache,
+    /// The Python files of the project, once they have been asked for.
+    python_files: Mutex<Option<Arc<Vec<PathBuf>>>>,
 }
 
 impl Inner {
@@ -100,6 +104,33 @@ impl Inner {
         drop(current);
         self.python.clear();
         self.python_envs.clear();
+        *self.python_files.lock() = None;
+    }
+
+    pub fn interpreter(&self) -> Option<PathBuf> {
+        self.interpreter.read().clone()
+    }
+
+    pub fn set_python(&self, interpreter: Option<PathBuf>) {
+        let mut current = self.interpreter.write();
+        if *current != interpreter {
+            *current = interpreter;
+            self.python_envs.clear();
+        }
+    }
+
+    /// The Python files below the workspace root; `root` has to be it.
+    /// Listed once, and again after a file has come or gone.
+    pub fn python_files(&self, root: Option<&Path>) -> Arc<Vec<PathBuf>> {
+        let Some(root) = root else {
+            return Arc::default();
+        };
+        if let Some(files) = &*self.python_files.lock() {
+            return files.clone();
+        }
+        let files = Arc::new(crate::python::files::python_files(root));
+        *self.python_files.lock() = Some(files.clone());
+        files
     }
 
     pub fn set_overlay(&self, path: &Path, text: Option<Arc<str>>) {
@@ -125,6 +156,16 @@ impl Inner {
     pub fn invalidate(&self, path: &Path) {
         let path = path.to_path_buf();
         self.python.remove(&path);
+        {
+            // A file that was not there before, or is not there any more
+            // (or a directory, which can hold any number of either).
+            let mut files = self.python_files.lock();
+            let known = files.as_ref().is_some_and(|files| files.contains(&path));
+            let python = path.extension().is_some_and(|e| e == "py" || e == "pyi");
+            if known != path.is_file() && (known || python) || path.extension().is_none() {
+                *files = None;
+            }
+        }
         // Environment markers decide where imports resolve to.
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if matches!(name, "pyvenv.cfg" | "pyproject.toml") || name.ends_with(".pth") {

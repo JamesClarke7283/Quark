@@ -851,3 +851,70 @@ fn a_view_moves_the_cursors_over_its_own_rows() {
         .move_heads_to(false, &[(Pos::new(7, 0), None); 3]);
     assert_eq!(harness.state(), "abc\ndef\ng^");
 }
+
+#[test]
+fn a_completion_reaches_every_cursor() {
+    let mut harness = Harness::new("a.pu^\nb.pu^\n");
+    let head = harness.editor.primary().head;
+    let range = Range::new(Pos::new(head.line, 2), head);
+    let import = TextEdit {
+        range: Range::point(Pos::ZERO),
+        text: "use x;\n".into(),
+    };
+    let changes = harness
+        .editor
+        .apply_completion(range, "push(${1:value})$0", true, &[import]);
+    harness.absorb(&changes);
+    assert_eq!(
+        harness.state(),
+        "use x;\na.push(«value^)\nb.push(«value^)\n"
+    );
+    harness.exec(Command::Undo);
+    assert_eq!(harness.state(), "a.pu^\nb.pu^\n");
+
+    // Cursors that follow different words: only the primary one completes.
+    let mut harness = Harness::new("a.pu^\nb.xx^\n");
+    let changes = harness
+        .editor
+        .apply_completion(Range::on_line(0, 2, 4), "push", false, &[]);
+    harness.absorb(&changes);
+    assert_eq!(harness.state(), "a.push^\nb.xx\n");
+}
+
+#[test]
+fn selections_grow_and_shrink() {
+    let mut harness = Harness::new("fn a() {\n    call(one, \"two th^ree\");\n    b();\n}\n\nend");
+    let steps = [
+        "fn a() {\n    call(one, \"two «three^\");\n    b();\n}\n\nend",
+        "fn a() {\n    call(one, \"«two three^\");\n    b();\n}\n\nend",
+        "fn a() {\n    call(one, «\"two three\"^);\n    b();\n}\n\nend",
+        "fn a() {\n    call(«one, \"two three\"^);\n    b();\n}\n\nend",
+        "fn a() {\n    call«(one, \"two three\")^;\n    b();\n}\n\nend",
+        "fn a() {\n    «call(one, \"two three\");^\n    b();\n}\n\nend",
+        "fn a() {\n«    call(one, \"two three\");^\n    b();\n}\n\nend",
+        "fn a() {«\n    call(one, \"two three\");\n    b();\n^}\n\nend",
+        "fn a() «{\n    call(one, \"two three\");\n    b();\n}^\n\nend",
+        "«fn a() {\n    call(one, \"two three\");\n    b();\n}^\n\nend",
+        "«fn a() {\n    call(one, \"two three\");\n    b();\n}\n\nend^",
+    ];
+    for step in steps {
+        harness.exec(Command::GrowSelection);
+        assert_eq!(harness.state(), step);
+    }
+    // Nothing larger than everything.
+    harness.exec(Command::GrowSelection);
+    for step in steps.iter().rev().skip(1) {
+        harness.exec(Command::ShrinkSelection);
+        assert_eq!(harness.state(), *step);
+    }
+    harness.exec(Command::ShrinkSelection);
+    assert_eq!(
+        harness.state(),
+        "fn a() {\n    call(one, \"two th^ree\");\n    b();\n}\n\nend"
+    );
+    // A selection made in another way is not taken back.
+    harness.exec(Command::SelectAll);
+    let all = harness.state();
+    harness.exec(Command::ShrinkSelection);
+    assert_eq!(harness.state(), all);
+}

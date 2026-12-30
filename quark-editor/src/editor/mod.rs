@@ -61,6 +61,8 @@ pub struct Editor {
     occurrence: Option<search::Occurrence>,
     /// Snippets being filled in, the innermost last.
     snippets: Vec<snippets::Session>,
+    /// The steps by which the selection was grown.
+    grown: Vec<select::Growth>,
 }
 
 /// One end of a cursor after a batch of edits, expressed in offsets of the
@@ -178,6 +180,7 @@ impl Editor {
             drag: None,
             occurrence: None,
             snippets: Vec::new(),
+            grown: Vec::new(),
         }
     }
 
@@ -364,6 +367,8 @@ impl Editor {
             AddNextOccurrence => self.moved(Self::add_next_occurrence),
             SelectAllOccurrences => self.moved(Self::select_all_occurrences),
             CollapseSelections => self.moved(Self::collapse_selections),
+            GrowSelection => self.moved(Self::grow_selection),
+            ShrinkSelection => self.moved(Self::shrink_selection),
 
             Insert(text) => self.insert_text(&text),
             Paste(text) => self.paste(&text),

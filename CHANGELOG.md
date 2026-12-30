@@ -5,6 +5,57 @@ All notable changes to Quark are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Versions below 1.0
 are alpha quality.
 
+## 0.3.0 — 2026-12-30
+
+Quark gets better at what one does by hand: completion that knows the
+libraries in use, and lints that are listed without getting in the way.
+
+### Added
+
+- **Lints as suggestions.** What Clippy advises about Rust, and what Ruff's
+  rules on style, naming, simplification and performance say about Python, is
+  listed in Problems with the lowest severity, apart from errors and warnings.
+  The panel filters by errors, warnings and suggestions, and the status bar
+  counts all three.
+- **Python problems of the whole folder**, not only of open files.
+- **Python auto-import**: names of the project's modules, the standard library
+  and installed packages are completed with the `import` they need, and an
+  undefined name offers the same as a quick fix.
+- **Better knowledge of Python libraries.** Functions without annotations are
+  understood from their body and docstring, overloads are chosen by the
+  arguments (`pd.read_csv(…)` is a `DataFrame`), type variables follow them,
+  and stubs show the documentation of the module they describe. The
+  interpreter from the settings is respected, and in a folder with several
+  projects each file uses the nearest environment.
+- **Install a missing language server** with one click, from the status bar or
+  the settings. The command is shown first and runs in the run log.
+- **Completion** matches any letters of a name in order and shows which ones,
+  prefers what was accepted lately, loads documentation for the selected
+  entry, adds the parentheses of a call, works at several cursors at once,
+  and offers the words of the file for languages without a language server.
+- **F8 / Shift+F8** go to the next and the previous problem of the file and
+  say what it is; the card has a button that lists the fixes.
+- **Expand and shrink selection** (Shift+Alt+Right, Shift+Alt+Left).
+- The problem of the current line is written after its text, and other
+  occurrences of the name at the cursor are marked. Both have a setting.
+- **Dependencies in `Cargo.toml`** show their requirement, the locked and the
+  available versions on hover, and offer safe version edits.
+- **Search documentation** (Shift+F1) in the official indexes of Rust, Python,
+  Go and Bun.
+
+### Changed
+
+- Rust is checked with Clippy by default where it is installed. The setting
+  is now **Lint with Clippy**; an earlier choice for **Check with Clippy** is
+  not carried over.
+- No completions are offered while a comment is typed.
+
+### Fixed
+
+- The application icon was blank on Linux desktops that picked the SVG.
+- The built-in suggestions are listed in their intended order, and the card
+  with a call's parameters goes when the cursor leaves the call.
+
 ## 0.2.0 — 2026-12-01
 
 Go joins Rust, Python and JavaScript/TypeScript; Claude Code and Codex work in

@@ -10,6 +10,10 @@ use crate::Selection;
 use crate::buffer::to_u32;
 use crate::chars::CharClass;
 
+/// One step of growing the selection: what it was, with its primary one,
+/// and what it became.
+pub(super) type Growth = ((Vec<Selection>, usize), Vec<Selection>);
+
 impl Editor {
     pub(super) fn select_all(&mut self) {
         let all = Selection::new(Pos::ZERO, self.buf.end_pos());
@@ -153,6 +157,125 @@ impl Editor {
         let head = self.primary().head;
         let goal = self.goals.get(self.primary).copied().flatten();
         self.install(vec![(Selection::caret(head), goal)], 0);
+    }
+
+    /// Grows every selection to the next larger thing around it: the word,
+    /// the text between quotes or brackets, that text with them, the line,
+    /// the block of lines around it, and in the end the whole document.
+    pub(super) fn grow_selection(&mut self) {
+        let before = (self.selections.clone(), self.primary);
+        if self
+            .grown
+            .last()
+            .is_none_or(|(_, after)| *after != self.selections)
+        {
+            self.grown.clear();
+        }
+        let list: Vec<(Selection, Option<u32>)> = self
+            .selections
+            .iter()
+            .map(|sel| {
+                let (start, end) = (self.buf.offset(sel.start()), self.buf.offset(sel.end()));
+                let (start, end) = self.larger(start, end);
+                (Selection::new(self.buf.pos(start), self.buf.pos(end)), None)
+            })
+            .collect();
+        self.install(list, self.primary);
+        if self.selections != before.0 {
+            self.grown.push((before, self.selections.clone()));
+        }
+    }
+
+    /// Takes the last step of [`Editor::grow_selection`] back. Does nothing
+    /// once the selection has been changed in another way.
+    pub(super) fn shrink_selection(&mut self) {
+        match self.grown.pop() {
+            Some(((selections, primary), after)) if after == self.selections => {
+                let list = selections.into_iter().map(|sel| (sel, None)).collect();
+                self.install(list, primary);
+            }
+            _ => self.grown.clear(),
+        }
+    }
+
+    /// The smallest thing that contains `start..end` and more.
+    fn larger(&self, start: usize, end: usize) -> (usize, usize) {
+        let mut candidates: Vec<(usize, usize)> = Vec::new();
+        candidates.extend(self.word_range_at(start));
+        candidates.extend(self.quoted_around(start, end));
+        // Brackets: the innermost pair around the start whose contents
+        // reach past the end.
+        let mut from = start;
+        while let Some((open, close)) = self.enclosing_brackets(from) {
+            if close >= end {
+                candidates.push((open + 1, close));
+                candidates.push((open, close + 1));
+                break;
+            }
+            from = open;
+        }
+        // Lines: their text, the lines themselves, then the paragraph.
+        let (first, last) = (self.buf.line_of(start), self.buf.line_of(end));
+        let (line_start, line_end) = (self.buf.line_start(first), self.buf.line_bounds(last).1);
+        let indent = self
+            .buf
+            .slice(line_start, line_end)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .count();
+        candidates.push((line_start + indent, line_end));
+        candidates.push((line_start, line_end));
+        let blank = |line: usize| self.buf.line_cow(line).trim().is_empty();
+        if !blank(first) && !blank(last) {
+            let (mut top, mut bottom) = (first, last);
+            while top > 0 && !blank(top - 1) {
+                top -= 1;
+            }
+            while bottom < self.buf.last_line() && !blank(bottom + 1) {
+                bottom += 1;
+            }
+            candidates.push((self.buf.line_start(top), self.buf.line_bounds(bottom).1));
+        }
+        candidates
+            .into_iter()
+            .filter(|&(from, to)| from <= start && to >= end && to - from > end - start)
+            .min_by_key(|&(from, to)| to - from)
+            .unwrap_or((0, self.buf.len_chars()))
+    }
+
+    /// The text between the quotes around `start..end` on its line, and the
+    /// same with the quotes.
+    fn quoted_around(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
+        let line = self.buf.line_of(start);
+        let (line_start, line_end) = self.buf.line_bounds(line);
+        if end > line_end {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        // The quote that is open, where it opened, and whether the character
+        // before was a backslash.
+        let mut open: Option<(char, usize)> = None;
+        let mut escaped = false;
+        for (i, c) in self.buf.slice(line_start, line_end).chars().enumerate() {
+            let at = line_start + i;
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match (c, open) {
+                ('\\', _) => escaped = true,
+                ('"' | '\'' | '`', None) => open = Some((c, at)),
+                (_, Some((quote, from))) if quote == c => {
+                    if from <= start && at + 1 >= end {
+                        out.push((from + 1, at));
+                        out.push((from, at + 1));
+                    }
+                    open = None;
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// Replaces all selections. The list is normalised: positions are

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
 <!--
   The Quark logo.
   SPDX-License-Identifier: GPL-3.0-or-later
@@ -7,8 +8,11 @@
   A letter Q drawn as a storage ring with a particle track leaving it. Inside
   are three quarks carrying the three colour charges, which is what every
   proton and neutron is made of.
+
+  This comment stays inside the svg element: desktops recognise an SVG by
+  finding its opening tag in the first 256 bytes, and show a blank icon when
+  something longer comes before it.
 -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
   <title id="title">Quark</title>
   <defs>
     <radialGradient id="field" cx="42%" cy="36%" r="85%">

@@ -111,3 +111,11 @@ strip = true
 # `opt-level = "s"` gives it a smaller module to start from.
 [profile.release.package.quark-ui]
 opt-level = "s"
+
+# What `trunk build --release` builds the frontend with (see src-ui/index.html).
+# Stripping everything would also remove the section that says which WebAssembly
+# features the module uses, and wasm-opt refuses a module that uses features it
+# does not declare. wasm-opt drops the names that are left.
+[profile.release-ui]
+inherits = "release"
+strip = "debuginfo"

@@ -53,6 +53,7 @@ libraries in use, and lints that are listed without getting in the way.
 ### Fixed
 
 - The application icon was blank on Linux desktops that picked the SVG.
+- Release builds failed with Rust 1.101 when the interface was optimised.
 - The built-in suggestions are listed in their intended order, and the card
   with a call's parameters goes when the cursor leaves the call.
 

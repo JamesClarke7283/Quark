@@ -180,7 +180,7 @@ pub(crate) fn build_body(endpoint: &Endpoint, request: &ModelRequest) -> Value {
     }
     if request.model.reasoning {
         let mut reasoning = serde_json::Map::new();
-        if let Some(effort) = request.effective_effort() {
+        if let Some(effort) = request.openai_effort() {
             reasoning.insert("effort".into(), json!(effort));
         }
         if !request.omit.contains(&OptionalField::Thinking) {

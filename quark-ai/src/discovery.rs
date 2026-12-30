@@ -5,36 +5,155 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use parking_lot::Mutex;
+use futures::StreamExt;
 use quark_protocol::ai::{ModelInfo, ProviderKind};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     error::{Failure, FailureKind},
     net::{self, HttpClients},
     presets,
     providers::StoredProvider,
-    wire::{self, Endpoint, ollama::failure_from_ollama},
+    wire::{
+        self, Endpoint,
+        ollama::{self, failure_from_ollama},
+    },
 };
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most Ollama models whose details are asked for in one go.
 const MAX_SHOWN: usize = 80;
 
-/// What Ollama's show endpoint said about a model, by model name. A model
-/// that is pulled again under the same name is rare enough to live with.
-pub(crate) type OllamaCache = Mutex<HashMap<String, ModelInfo>>;
+/// How many models are asked about at the same time.
+const SHOWN_AT_ONCE: usize = 8;
+
+/// What an Ollama server says of one of its models.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Shown {
+    /// `completion`, `tools`, `vision`, `thinking` … Empty when an old
+    /// server says nothing of the kind.
+    capabilities: Vec<String>,
+    context_window: Option<u32>,
+    /// The levels its thinking can be set to; `None` when it does not say.
+    efforts: Option<Vec<String>>,
+    never_thinks: bool,
+}
+
+impl Shown {
+    fn of(answer: &Value) -> Self {
+        let thinking = answer.get("thinking").unwrap_or(&Value::Null);
+        Self {
+            capabilities: answer
+                .get("capabilities")
+                .and_then(Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            context_window: answer
+                .get("model_info")
+                .and_then(Value::as_object)
+                .and_then(|info| {
+                    info.iter()
+                        .find(|(key, _)| key.ends_with(".context_length"))
+                })
+                .and_then(|(_, value)| value.as_u64())
+                .and_then(|tokens| u32::try_from(tokens).ok()),
+            efforts: ollama::efforts_of(thinking),
+            never_thinks: ollama::never_thinks(thinking),
+        }
+    }
+
+    /// Fill in what the server says. It knows its own models better than a
+    /// catalogue does.
+    fn describe(&self, model: &mut ModelInfo) {
+        if !self.capabilities.is_empty() {
+            let can = |what: &str| self.capabilities.iter().any(|name| name == what);
+            model.tools = can("tools");
+            model.vision = can("vision");
+            model.reasoning = can("thinking");
+        }
+        if self.context_window.is_some() {
+            model.context_window = self.context_window;
+        }
+        if let Some(efforts) = &self.efforts {
+            model.efforts.clone_from(efforts);
+            model.reasoning |= !efforts.is_empty();
+        }
+        model.reasoning &= !self.never_thinks;
+        if !model.reasoning {
+            model.efforts.clear();
+        }
+    }
+}
+
+/// Whether `provider` is an Ollama server, going by its settings: one that
+/// is spoken to natively, or Ollama's own service, whose preset uses the
+/// OpenAI-compatible API.
+pub(crate) fn is_ollama(provider: &StoredProvider) -> bool {
+    match provider.kind {
+        ProviderKind::Ollama => true,
+        ProviderKind::OpenAiCompatible => url::Url::parse(&provider.base_url)
+            .is_ok_and(|url| matches!(url.host_str(), Some("ollama.com" | "www.ollama.com"))),
+        ProviderKind::ChatGpt | ProviderKind::Agent => false,
+    }
+}
+
+/// Ask an Ollama server about each of `models` and fill in what it says. A
+/// model it says nothing about stays as it is.
+async fn ask_ollama(
+    endpoint: &Endpoint,
+    http: &HttpClients,
+    models: &mut [ModelInfo],
+) -> Result<(), Failure> {
+    let url = ollama::native_url(&endpoint.base_url, "/api/show");
+    let headers = endpoint.header_map(&[])?;
+    let ids: Vec<String> = models
+        .iter()
+        .take(MAX_SHOWN)
+        .map(|model| model.id.clone())
+        .collect();
+    let answers = ids.into_iter().map(|id| {
+        let request = http
+            .for_url(&url)
+            .post(&url)
+            .headers(headers.clone())
+            .json(&json!({ "model": id }));
+        async move {
+            let response = request.send().await.ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            let answer: Value = response.json().await.ok()?;
+            Some((id, Shown::of(&answer)))
+        }
+    });
+    let shown: HashMap<String, Shown> = futures::stream::iter(answers)
+        .buffer_unordered(SHOWN_AT_ONCE)
+        .filter_map(|answer| async move { answer })
+        .collect()
+        .await;
+    for model in models {
+        if let Some(shown) = shown.get(&model.id) {
+            shown.describe(model);
+        }
+    }
+    Ok(())
+}
 
 /// The models `provider` offers right now.
 pub(crate) async fn list_models(
     endpoint: &Endpoint,
     http: &HttpClients,
     provider: &StoredProvider,
-    cache: &OllamaCache,
 ) -> Result<Vec<ModelInfo>, Failure> {
     let listing = async {
         match provider.kind {
-            ProviderKind::Ollama => ollama_models(endpoint, http, cache).await,
+            ProviderKind::Ollama => ollama_models(endpoint, http).await,
             ProviderKind::ChatGpt => chatgpt_models(endpoint, http).await,
             ProviderKind::OpenAiCompatible => openai_models(endpoint, http, provider).await,
             // An agent lists its models when a session is opened with it.
@@ -154,16 +273,22 @@ async fn openai_models(
             models.push(model);
         }
     }
+    // An Ollama server behind its OpenAI-compatible address says who owns a
+    // model in its own way: `library` on a computer, `ollama` in the cloud.
+    // What its models can do it only tells through its native API.
+    let ollama = is_ollama(provider)
+        || entries
+            .iter()
+            .any(|entry| wire::string(entry, "owned_by") == Some("library"));
+    if ollama {
+        ask_ollama(endpoint, http, &mut models).await?;
+    }
     Ok(models)
 }
 
-/// Ollama's tags, with capabilities and context length from its show
-/// endpoint.
-async fn ollama_models(
-    endpoint: &Endpoint,
-    http: &HttpClients,
-    cache: &OllamaCache,
-) -> Result<Vec<ModelInfo>, Failure> {
+/// Ollama's tags, with what its show endpoint says of each: capabilities,
+/// context length and the levels of its thinking.
+async fn ollama_models(endpoint: &Endpoint, http: &HttpClients) -> Result<Vec<ModelInfo>, Failure> {
     let client = endpoint.ollama_client(http)?;
     let mut local = client
         .list_local_models()
@@ -174,42 +299,16 @@ async fn ollama_models(
             .cmp(&a.modified_at)
             .then_with(|| a.name.cmp(&b.name))
     });
-    let mut models = Vec::with_capacity(local.len());
-    for (position, entry) in local.into_iter().enumerate() {
-        if let Some(known) = cache.lock().get(&entry.name).cloned() {
-            models.push(known);
-            continue;
-        }
-        let mut model = ModelInfo {
+    let mut models: Vec<ModelInfo> = local
+        .into_iter()
+        .map(|entry| ModelInfo {
             id: entry.name.clone(),
-            name: entry.name.clone(),
+            name: entry.name,
             tools: true,
             ..ModelInfo::default()
-        };
-        if position < MAX_SHOWN
-            && let Ok(shown) = client.show_model_info(entry.name.clone()).await
-        {
-            let can = |what: &str| {
-                shown
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == what)
-            };
-            if !shown.capabilities.is_empty() {
-                model.tools = can("tools");
-                model.vision = can("vision");
-                model.reasoning = can("thinking");
-            }
-            model.context_window = shown
-                .model_info
-                .iter()
-                .find(|(key, _)| key.ends_with(".context_length"))
-                .and_then(|(_, value)| value.as_u64())
-                .and_then(|tokens| u32::try_from(tokens).ok());
-            cache.lock().insert(entry.name.clone(), model.clone());
-        }
-        models.push(model);
-    }
+        })
+        .collect();
+    ask_ollama(endpoint, http, &mut models).await?;
     Ok(models)
 }
 

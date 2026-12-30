@@ -1333,10 +1333,15 @@ fn Composer() -> impl IntoView {
         );
     };
     let yolo = Signal::derive(move || approval.get().is_yolo());
+    // The level the next message asks for: the chosen one where the model
+    // has it, else none, which leaves it to the model.
+    let effort = Memo::new(move |_| {
+        app.settings
+            .with(|settings| settings.ai.effort.clone())
+            .filter(|chosen| efforts.with(|levels| levels.contains(chosen)))
+    });
     let effort_menu = move |event: web_sys::MouseEvent| {
-        let current = app
-            .settings
-            .with_untracked(|settings| settings.ai.effort.clone());
+        let current = effort.get_untracked();
         let mut items = vec![MenuItem::label("Reasoning effort")];
         items.push(
             MenuItem::action("Model default", move || {
@@ -1493,8 +1498,16 @@ fn Composer() -> impl IntoView {
                         </button>
                     </Show>
                 </Show>
-                <Show when=move || !efforts.with(Vec::is_empty)>
-                    <IconButton icon="psychology" label="Reasoning effort" small=true on_click=effort_menu />
+                <Show when=move || selection.with(Option::is_some)>
+                    <IconButton
+                        icon="psychology"
+                        label=Signal::derive(move || match effort.get() {
+                            Some(level) => format!("Reasoning effort: {level}"),
+                            None => "Reasoning effort: model default".to_owned(),
+                        })
+                        small=true
+                        on_click=effort_menu
+                    />
                 </Show>
                 {move || {
                     active_file

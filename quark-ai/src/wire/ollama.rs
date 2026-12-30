@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 James David Clarke <james@jamesdavidclarke.com>
 
-//! Ollama's native `POST /api/chat`, through `ollama-rs`.
+//! Ollama's native `POST /api/chat`, with the types of `ollama-rs`.
 //!
 //! The native API is preferred over Ollama's OpenAI-compatible endpoint
 //! because it reports what a model can do (tools, vision, thinking) and
 //! streams thinking in a field of its own.
 //!
-//! Limits of the library that shape this module:
+//! The request is sent from here and not by the library, whose `think` knows
+//! three levels and no others: what a model's thinking can be set to is the
+//! model's own to define (see [`efforts_of`]). It also keeps the HTTP status
+//! of a failure and what the server says when it gives up half way.
 //!
-//! * a failed request is reported as the response body only, without the HTTP
-//!   status, so failures are classified from the server's words;
-//! * tool calls carry no id (Ollama has none), so ids are made up here;
-//! * a tool result cannot name the tool it answers, only follow it in order.
+//! What the API itself leaves out: tool calls carry no id, so ids are made
+//! up here, and a tool result can only follow the call it answers in order.
 
 use futures::StreamExt;
 use ollama_rs::{
     error::OllamaError,
     generation::{
-        chat::{ChatMessage, MessageRole, request::ChatMessageRequest},
-        parameters::ThinkType,
+        chat::{ChatMessage, ChatMessageResponse, MessageRole, request::ChatMessageRequest},
         tools::{ToolCall, ToolCallFunction, ToolInfo},
     },
 };
@@ -32,50 +32,140 @@ use super::{
 };
 use crate::{
     error::{Failure, FailureKind, OptionalField},
-    net::{HttpClients, failure_from_reqwest012},
+    net::{self, HttpClients, failure_from_reqwest012},
 };
 
-pub(crate) async fn stream(
-    endpoint: &Endpoint,
-    http: &HttpClients,
-    request: &ModelRequest,
-    events: &EventSender,
-) -> Result<Completion, Failure> {
-    let client = endpoint.ollama_client(http)?;
-    let chat_request = build_request(request)?;
-    let mut chunks = client
-        .send_chat_messages_stream(chat_request)
-        .await
-        .map_err(failure_from_ollama)?;
+/// The level that switches thinking off, by the name OpenAI-compatible
+/// servers (Ollama's own among them) use for it.
+pub(crate) const THINKING_OFF: &str = "none";
+/// The level that switches thinking on, for a model that knows no more than
+/// on and off.
+pub(crate) const THINKING_ON: &str = "on";
 
-    let mut think = ThinkSplitter::default();
-    let mut calls = 0usize;
-    let mut produced = false;
-    let mut usage = None;
-    let mut done = false;
-    while let Some(chunk) = chunks.next().await {
-        // The library reports a broken connection as a unit error.
-        let chunk = chunk.map_err(|()| {
-            Failure::new(
-                FailureKind::Connection,
-                "The connection to the Ollama server was interrupted.",
-            )
-        })?;
+/// The levels in what `/api/show` says of a model's thinking
+/// (`{"values": [false, "low", "high"], "default": "high"}`), weakest first.
+/// `None` when it says nothing; no levels when the model does not think.
+///
+/// The values are the model's own: `false` and `true` switch thinking off
+/// and on, a string is a level by name. `true` beside named levels is one
+/// of them, whichever the model takes for its usual one, so it is not a
+/// level to offer.
+pub(crate) fn efforts_of(thinking: &Value) -> Option<Vec<String>> {
+    let values = thinking.get("values")?.as_array()?;
+    let mut levels: Vec<String> = Vec::new();
+    for name in values.iter().filter_map(Value::as_str).map(str::trim) {
+        if !name.is_empty() && !levels.iter().any(|known| known == name) {
+            levels.push(name.to_owned());
+        }
+    }
+    if levels.is_empty() && values.contains(&Value::Bool(true)) {
+        levels.push(THINKING_ON.to_owned());
+    }
+    // Off is a level only where there is something to switch off.
+    if values.contains(&Value::Bool(false))
+        && !levels.is_empty()
+        && !levels.iter().any(|name| name == THINKING_OFF)
+    {
+        levels.insert(0, THINKING_OFF.to_owned());
+    }
+    Some(levels)
+}
+
+/// Whether what `/api/show` says of a model's thinking is that it has none.
+pub(crate) fn never_thinks(thinking: &Value) -> bool {
+    thinking
+        .get("values")
+        .and_then(Value::as_array)
+        .is_some_and(|values| {
+            !values.is_empty() && values.iter().all(|value| value == &Value::Bool(false))
+        })
+}
+
+/// The address of `path` in Ollama's native API, for a server whose address
+/// was given with or without the `/v1` of its OpenAI-compatible one.
+pub(crate) fn native_url(base_url: &str, path: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{}{path}", base.trim_end_matches('/'))
+}
+
+/// Takes a stream of bytes apart into its lines. A character may be cut in
+/// two by the pieces the bytes arrive in; a line never is.
+#[derive(Default)]
+struct Lines {
+    kept: Vec<u8>,
+}
+
+impl Lines {
+    /// The lines that `bytes` completes.
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.kept.extend_from_slice(bytes);
+        let Some(end) = self.kept.iter().rposition(|byte| *byte == b'\n') else {
+            return Vec::new();
+        };
+        let rest = self.kept.split_off(end + 1);
+        let whole = std::mem::replace(&mut self.kept, rest);
+        lines_in(&whole)
+    }
+
+    /// The last line, when the stream ended without a line break.
+    fn finish(self) -> Vec<String> {
+        lines_in(&self.kept)
+    }
+}
+
+fn lines_in(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What has been read of an answer.
+struct Answer<'a> {
+    events: &'a EventSender,
+    think: ThinkSplitter,
+    calls: usize,
+    produced: bool,
+    usage: Option<TokenUsage>,
+    done: bool,
+}
+
+impl Answer<'_> {
+    /// Take in one line of the stream.
+    fn line(&mut self, line: &str) -> Result<(), Failure> {
+        let chunk = match serde_json::from_str::<ChatMessageResponse>(line) {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                // The server gave up after it had begun to answer.
+                let gave_up = serde_json::from_str::<Value>(line)
+                    .is_ok_and(|value| value.get("error").is_some());
+                if gave_up {
+                    return Err(Failure::from_message(line));
+                }
+                log::debug!("a line of an Ollama server could not be read: {error}");
+                return Ok(());
+            }
+        };
         if let Some(thinking) = chunk.message.thinking.as_deref().filter(|t| !t.is_empty()) {
-            produced = true;
-            let _ = events.send(StreamEvent::Reasoning(thinking.to_owned()));
+            self.produced = true;
+            let _ = self
+                .events
+                .send(StreamEvent::Reasoning(thinking.to_owned()));
         }
         if !chunk.message.content.is_empty() {
-            produced = true;
-            for event in think.push(&chunk.message.content) {
-                let _ = events.send(event);
+            self.produced = true;
+            for event in self.think.push(&chunk.message.content) {
+                let _ = self.events.send(event);
             }
         }
         // Ollama sends each tool call whole.
         for call in &chunk.message.tool_calls {
-            produced = true;
-            let index = calls;
-            calls += 1;
+            self.produced = true;
+            let index = self.calls;
+            self.calls += 1;
             let name = call.function.name.clone();
             let arguments = match &call.function.arguments {
                 Value::Null => "{}".to_owned(),
@@ -83,12 +173,12 @@ pub(crate) async fn stream(
                 Value::String(text) if text.trim_start().starts_with('{') => text.clone(),
                 other => other.to_string(),
             };
-            let _ = events.send(StreamEvent::CallStarted {
+            let _ = self.events.send(StreamEvent::CallStarted {
                 index,
                 id: String::new(),
                 name: name.clone(),
             });
-            let _ = events.send(StreamEvent::Call {
+            let _ = self.events.send(StreamEvent::Call {
                 index,
                 id: String::new(),
                 name,
@@ -96,23 +186,83 @@ pub(crate) async fn stream(
             });
         }
         if chunk.done {
-            done = true;
-            usage = chunk.final_data.as_ref().map(|data| TokenUsage {
+            self.done = true;
+            self.usage = chunk.final_data.as_ref().map(|data| TokenUsage {
                 input: data.prompt_eval_count,
                 output: data.eval_count,
                 cached: 0,
                 reasoning: 0,
             });
-            break;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn stream(
+    endpoint: &Endpoint,
+    http: &HttpClients,
+    request: &ModelRequest,
+    events: &EventSender,
+) -> Result<Completion, Failure> {
+    let url = native_url(&endpoint.base_url, "/api/chat");
+    let response = http
+        .for_url(&url)
+        .post(&url)
+        .headers(endpoint.header_map(&[])?)
+        .json(&build_request(request)?)
+        .send()
+        .await
+        .map_err(|error| net::failure_from_reqwest(&error))?;
+    if !response.status().is_success() {
+        let failure = net::read_failure(response).await;
+        return Err(Failure::from_http(
+            failure.status,
+            failure.retry_after,
+            &failure.body,
+        ));
+    }
+
+    let mut answer = Answer {
+        events,
+        think: ThinkSplitter::default(),
+        calls: 0,
+        produced: false,
+        usage: None,
+        done: false,
+    };
+    let mut lines = Lines::default();
+    let mut body = response.bytes_stream();
+    let mut outcome = Ok(());
+    'reading: while let Some(piece) = body.next().await {
+        let piece = match piece {
+            Ok(piece) => piece,
+            Err(error) => {
+                log::debug!("the answer of an Ollama server broke off: {error}");
+                outcome = Err(Failure::new(
+                    FailureKind::Connection,
+                    "The connection to the Ollama server was interrupted.",
+                ));
+                break;
+            }
+        };
+        for line in lines.push(&piece) {
+            outcome = answer.line(&line);
+            if outcome.is_err() || answer.done {
+                break 'reading;
+            }
         }
     }
-    if let Some(event) = think.finish() {
+    if outcome.is_ok() && !answer.done {
+        for line in lines.finish() {
+            outcome = outcome.and_then(|()| answer.line(&line));
+        }
+    }
+    if let Some(event) = answer.think.finish() {
         let _ = events.send(event);
     }
-    if !done {
-        // A stream that ends early is an error the server reported in a line
-        // the library could not parse, or a dropped connection.
-        return Err(if produced {
+    outcome?;
+    if !answer.done {
+        return Err(if answer.produced {
             Failure::new(
                 FailureKind::Connection,
                 "The Ollama server stopped answering before the response was complete.",
@@ -122,18 +272,32 @@ pub(crate) async fn stream(
         });
     }
     Ok(Completion {
-        finish: if calls > 0 {
+        finish: if answer.calls > 0 {
             Finish::ToolCalls
         } else {
             Finish::Stop
         },
-        usage,
+        usage: answer.usage,
         replay: None,
     })
 }
 
-/// The library's request for a neutral one.
-pub(crate) fn build_request(request: &ModelRequest) -> Result<ChatMessageRequest, Failure> {
+/// How the request sets the model's thinking. `None` when the user has not
+/// chosen a level: then nothing is said, and the model does as it does by
+/// default.
+fn think(request: &ModelRequest) -> Option<Value> {
+    if !request.model.reasoning || request.omit.contains(&OptionalField::Thinking) {
+        return None;
+    }
+    request.effective_effort().map(|level| match level {
+        THINKING_OFF => json!(false),
+        THINKING_ON => json!(true),
+        level => json!(level),
+    })
+}
+
+/// The body of the request for a neutral one.
+pub(crate) fn build_request(request: &ModelRequest) -> Result<Value, Failure> {
     let mut messages = vec![ChatMessage::system(request.system.clone())];
     for message in &request.messages {
         match message {
@@ -180,16 +344,18 @@ pub(crate) fn build_request(request: &ModelRequest) -> Result<ChatMessageRequest
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut chat = ChatMessageRequest::new(request.model.id.clone(), messages).tools(tools);
-    if request.model.reasoning && !request.omit.contains(&OptionalField::Thinking) {
-        chat = chat.think(match request.effective_effort() {
-            Some("low") => ThinkType::Low,
-            Some("medium") => ThinkType::Medium,
-            Some("high") => ThinkType::High,
-            _ => ThinkType::True,
-        });
+    let chat = ChatMessageRequest::new(request.model.id.clone(), messages).tools(tools);
+    let mut body = serde_json::to_value(&chat).map_err(|error| {
+        Failure::new(
+            FailureKind::Other,
+            format!("Could not build the request: {error}"),
+        )
+    })?;
+    body["stream"] = json!(true);
+    if let Some(think) = think(request) {
+        body["think"] = think;
     }
-    Ok(chat)
+    Ok(body)
 }
 
 /// Classify an `ollama-rs` error.
@@ -353,7 +519,7 @@ mod tests {
         let body = sent.json();
         assert_eq!(body["model"], "qwen3:8b");
         assert_eq!(body["stream"], true);
-        assert_eq!(body["think"], true);
+        assert!(body.get("think").is_none(), "no level was chosen");
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(
             body["messages"][1],
@@ -420,7 +586,7 @@ mod tests {
         ];
         request.model.efforts = vec!["low".into(), "medium".into(), "high".into()];
         request.effort = Some("high".into());
-        let body = serde_json::to_value(build_request(&request).unwrap()).unwrap();
+        let body = build_request(&request).unwrap();
         assert_eq!(body["think"], "high");
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 5);
@@ -445,13 +611,127 @@ mod tests {
         );
 
         request.omit.insert(OptionalField::Thinking);
-        let body = serde_json::to_value(build_request(&request).unwrap()).unwrap();
+        let body = build_request(&request).unwrap();
         assert!(body.get("think").is_none());
         request.omit.clear();
         request.model.reasoning = false;
         request.tools.clear();
-        let body = serde_json::to_value(build_request(&request).unwrap()).unwrap();
+        let body = build_request(&request).unwrap();
         assert!(body.get("think").is_none() && body.get("tools").is_none());
+    }
+
+    #[test]
+    fn the_levels_are_the_models_own() {
+        let levels = |values: Value| efforts_of(&json!({ "values": values, "default": null }));
+        let named = |list: &[&str]| Some(list.iter().map(|name| (*name).to_owned()).collect());
+        assert_eq!(
+            levels(json!(["low", "medium", "high"])),
+            named(&["low", "medium", "high"])
+        );
+        assert_eq!(
+            levels(json!([false, "low", "high", "max"])),
+            named(&["none", "low", "high", "max"])
+        );
+        // Off and on, and nothing in between.
+        assert_eq!(levels(json!([false, true])), named(&["none", "on"]));
+        // On, beside named levels, is one of them.
+        assert_eq!(
+            levels(json!([false, true, "low", "max"])),
+            named(&["none", "low", "max"])
+        );
+        assert_eq!(
+            levels(json!([true, false, "medium"])),
+            named(&["none", "medium"])
+        );
+        // A single level is shown as well: it says how the model thinks.
+        assert_eq!(levels(json!([true])), named(&["on"]));
+        assert_eq!(levels(json!(["max", "max", " ", 3])), named(&["max"]));
+        // Nothing to set: the model does not think.
+        assert_eq!(levels(json!([false])), named(&[]));
+        assert_eq!(levels(json!([])), named(&[]));
+        // Nothing said.
+        assert_eq!(efforts_of(&Value::Null), None);
+        assert_eq!(efforts_of(&json!({ "default": true })), None);
+
+        assert!(never_thinks(&json!({ "values": [false] })));
+        assert!(!never_thinks(&json!({ "values": [false, true] })));
+        assert!(!never_thinks(&json!({ "values": [] })) && !never_thinks(&Value::Null));
+    }
+
+    #[test]
+    fn a_level_is_sent_the_way_the_model_names_it() {
+        let mut request = request();
+        let sent = |request: &ModelRequest| build_request(request).unwrap().get("think").cloned();
+        // No level was chosen: nothing is said, whether levels are known…
+        assert_eq!(sent(&request), None);
+        request.model.efforts = ["none", "low", "max"].map(str::to_owned).to_vec();
+        // …or not, and the model does as it does by default.
+        assert_eq!(sent(&request), None);
+        for (effort, think) in [
+            ("max", json!("max")),
+            ("low", json!("low")),
+            ("none", json!(false)),
+        ] {
+            request.effort = Some(effort.into());
+            assert_eq!(sent(&request), Some(think), "{effort}");
+        }
+        // A level of some other model is not sent.
+        request.effort = Some("medium".into());
+        assert_eq!(sent(&request), None);
+        request.model.efforts = ["none", "on"].map(str::to_owned).to_vec();
+        request.effort = Some("on".into());
+        assert_eq!(sent(&request), Some(json!(true)));
+        // Nor one the server has refused.
+        request.omit.insert(OptionalField::ReasoningEffort);
+        assert_eq!(sent(&request), None);
+    }
+
+    #[test]
+    fn lines_are_put_together_from_pieces() {
+        let mut lines = Lines::default();
+        let text = "{\"a\":\"é\"}\n\n{\"b\":1}".as_bytes();
+        // Cut in the middle of the two bytes of the accented letter.
+        assert!(lines.push(&text[..7]).is_empty());
+        assert_eq!(lines.push(&text[7..]), ["{\"a\":\"é\"}"]);
+        assert_eq!(lines.finish(), ["{\"b\":1}"]);
+    }
+
+    #[test]
+    fn the_native_api_is_found_from_either_address() {
+        for base in [
+            "http://localhost:11434",
+            "http://localhost:11434/",
+            "http://localhost:11434/v1",
+            "http://localhost:11434/v1/",
+        ] {
+            assert_eq!(
+                native_url(base, "/api/show"),
+                "http://localhost:11434/api/show"
+            );
+        }
+        assert_eq!(
+            native_url("https://proxy.example.com/ollama", "/api/chat"),
+            "https://proxy.example.com/ollama/api/chat"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_gives_up_half_way_is_quoted() {
+        let server = MockServer::start().await;
+        server.enqueue(
+            "/api/chat",
+            Reply::ndjson(&[
+                line(json!({ "role": "assistant", "content": "Half" }), false),
+                json!({ "error": "an error was encountered while running the model" }),
+            ]),
+        );
+        let (result, events) = run(&server, &endpoint(&server.url("")), &request()).await;
+        let failure = result.unwrap_err();
+        assert!(
+            failure.detail.contains("while running the model"),
+            "{failure:?}"
+        );
+        assert_eq!(events, [StreamEvent::Text("Half".into())]);
     }
 
     #[tokio::test]

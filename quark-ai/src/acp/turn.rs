@@ -90,18 +90,28 @@ pub(crate) fn wanted_mode(
     policy: ApprovalPolicy,
 ) -> Option<&str> {
     // The names Claude Code and Codex give their modes first, then what
-    // other agents call the same.
+    // other agents call the same. An agent that has no mode for editing or
+    // for doing everything unasked works in its usual one, `default` or
+    // `build`, and is answered by the policy: it must not be left in the
+    // mode for looking only.
     let candidates: &[&str] = match (mode, policy) {
         (AiMode::Ask, _) => &["plan", "read-only", "readonly", "ask", "chat"],
-        (AiMode::Agent, ApprovalPolicy::Ask) => {
-            &["default", "read-only", "ask", "manual", "supervised"]
-        }
+        (AiMode::Agent, ApprovalPolicy::Ask) => &[
+            "default",
+            "read-only",
+            "ask",
+            "manual",
+            "supervised",
+            "build",
+        ],
         (AiMode::Agent, ApprovalPolicy::AutoEdit) => &[
             "acceptEdits",
             "workspace-write",
             "accept-edits",
             "auto-edit",
             "autoEdit",
+            "default",
+            "build",
         ],
         (AiMode::Agent, ApprovalPolicy::Auto) => &[
             "bypassPermissions",
@@ -110,6 +120,8 @@ pub(crate) fn wanted_mode(
             "danger-full-access",
             "yolo",
             "bypass",
+            "default",
+            "build",
         ],
     };
     candidates
@@ -130,6 +142,26 @@ pub(crate) fn allowed_unasked(mode: AiMode, policy: ApprovalPolicy, kind: ToolKi
         }
         (AiMode::Agent, ApprovalPolicy::Ask) => false,
     }
+}
+
+/// Why an agent is not set to work: it acts without asking first, and the
+/// user has not said that nothing is to be asked. `None` for an agent that
+/// asks, and for one Quark does not know.
+fn unasked_problem(
+    provider: &StoredProvider,
+    mode: AiMode,
+    policy: ApprovalPolicy,
+) -> Option<String> {
+    let agent = launch::known_for(provider)?;
+    let allowed = mode == AiMode::Agent && policy == ApprovalPolicy::Auto;
+    (!agent.asks && !allowed).then(|| {
+        format!(
+            "{name} changes files and runs commands without asking first, so Quark lets it work \
+             only in agent mode with \"Never ask (YOLO mode)\". Choose both below the message \
+             box if that is what you want, or use another agent.",
+            name = provider.name
+        )
+    })
 }
 
 /// What is known of one tool call of the agent.
@@ -667,11 +699,16 @@ impl Turn<'_> {
         else {
             return;
         };
-        // Without a wish of the user's the choice goes back to the model,
-        // where the agent has a word for that.
-        let wanted = self.request.effort.as_deref().unwrap_or("default");
-        if levels.offers(wanted) && levels.current != wanted {
-            self.set_option(connection, live, &levels.id, wanted).await;
+        // Without a wish of the user's nothing is chosen for the agent: it
+        // goes back to its own default where it has a word for that, else to
+        // what it had before the user chose anything.
+        let wanted = match &self.request.effort {
+            Some(effort) => effort.clone(),
+            None if levels.offers("default") => "default".to_owned(),
+            None => live.level.clone().unwrap_or_default(),
+        };
+        if levels.offers(&wanted) && levels.current != wanted {
+            self.set_option(connection, live, &levels.id, &wanted).await;
         }
     }
 
@@ -1077,6 +1114,10 @@ impl Turn<'_> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut check = tokio::time::interval(POLICY_CHECK);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Fires when the agent is to stop: because the user says so, or
+        // because it does not ask and the user wants to be asked again.
+        let halt = self.cancel.child_token();
+        let mut refused = None;
         // Set once the agent was told to stop: the moment it is given up on.
         let mut deadline: Option<tokio::time::Instant> = None;
         let ended = loop {
@@ -1089,7 +1130,7 @@ impl Turn<'_> {
             };
             tokio::select! {
                 biased;
-                () = self.cancel.cancelled(), if !stopping => {
+                () = halt.cancelled(), if !stopping => {
                     deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
                     let told = live
                         .session
@@ -1150,8 +1191,13 @@ impl Turn<'_> {
                 }
                 _ = tick.tick(), if !self.text.is_empty() || !self.reasoning.is_empty() => self.flush(),
                 _ = check.tick(), if !stopping => {
-                    if self.policy_now() != self.policy {
+                    let policy = self.policy_now();
+                    if policy != self.policy {
                         self.settle_mode(connection, live).await;
+                        refused = unasked_problem(self.provider, self.request.mode, policy);
+                        if refused.is_some() {
+                            halt.cancel();
+                        }
                     }
                 }
             }
@@ -1162,6 +1208,9 @@ impl Turn<'_> {
             self.answered(&id, None, &mut asked);
         }
         self.flush();
+        if refused.is_some() && !self.cancel.is_cancelled() {
+            return (StopReason::Error, refused);
+        }
         match ended {
             Ended::Answered(Ok(response)) => {
                 convert::stop_reason(response.stop_reason, &connection.name)
@@ -1235,6 +1284,10 @@ impl Turn<'_> {
             message_id: self.message_id.clone(),
             model: self.request.model.clone(),
         });
+        if let Some(problem) = unasked_problem(self.provider, self.request.mode, self.policy_now())
+        {
+            return (StopReason::Error, Some(problem));
+        }
         let agents = Arc::clone(&self.inner.agents);
         // An agent that has to be started first says so: fetching its
         // adapter can take a while the first time.
@@ -1486,6 +1539,12 @@ pub(crate) async fn one_shot(
     question: String,
     cancel: &CancellationToken,
 ) -> Result<String> {
+    if launch::known_for(provider).is_some_and(|agent| !agent.asks) {
+        return Err(Error::invalid(format!(
+            "{} acts without asking first, so it is not used for this. Choose another model.",
+            provider.name
+        )));
+    }
     let root = workplace(inner.host.workspace_root(), &provider.name).map_err(Error::invalid)?;
     let agents = &inner.agents;
     let connection = agents
@@ -1640,6 +1699,19 @@ mod tests {
                 Some(for_codex),
                 "{mode:?} {policy:?}"
             );
+        }
+        // An agent without a mode for the rest works in its usual one.
+        let omp = ids(&["default", "plan"]);
+        let opencode = ids(&["build", "plan"]);
+        for policy in [
+            ApprovalPolicy::Ask,
+            ApprovalPolicy::AutoEdit,
+            ApprovalPolicy::Auto,
+        ] {
+            assert_eq!(wanted_mode(&omp, AiMode::Agent, policy), Some("default"));
+            assert_eq!(wanted_mode(&opencode, AiMode::Agent, policy), Some("build"));
+            assert_eq!(wanted_mode(&omp, AiMode::Ask, policy), Some("plan"));
+            assert_eq!(wanted_mode(&opencode, AiMode::Ask, policy), Some("plan"));
         }
         // An agent with modes of other names keeps the one it is in.
         let other = ids(&["careful", "fast"]);

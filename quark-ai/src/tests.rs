@@ -1154,6 +1154,8 @@ async fn providers_are_probed_and_their_models_merged() {
     assert_eq!(models[0].id, "qwen3:8b");
     assert_eq!(models[0].context_window, Some(40_960));
     assert!(models[0].tools && models[0].reasoning && !models[0].vision);
+    // An older server names no levels: there is only the model's default.
+    assert!(models[0].efforts.is_empty());
 
     assert!(
         bench
@@ -1169,6 +1171,135 @@ async fn providers_are_probed_and_their_models_merged() {
             .iter()
             .any(|tool| tool.name == "run_command" && tool.mutating)
     );
+}
+
+/// What `/api/show` says of a model with these controls.
+fn shown(thinking: serde_json::Value) -> Reply {
+    Reply::json(
+        200,
+        json!({
+            "capabilities": ["completion", "tools", "thinking"],
+            "model_info": { "general.architecture": "x", "x.context_length": 131_072 },
+            "thinking": thinking
+        }),
+    )
+}
+
+#[tokio::test]
+async fn an_ollama_server_says_how_hard_its_models_can_think() {
+    let bench = Bench::new().await;
+    bench.server.respond("/api/show", |request| {
+        match request.json()["model"].as_str() {
+            Some("gpt-oss:20b") => {
+                shown(json!({ "values": ["low", "medium", "high"], "default": "medium" }))
+            }
+            Some("qwen3:8b") => shown(json!({ "values": [false, true], "default": true })),
+            Some("plain:1b") => shown(json!({ "values": [false], "default": false })),
+            _ => Reply::json(404, json!({ "error": "model not found" })),
+        }
+    });
+    bench.server.always(
+        "/api/tags",
+        Reply::json(
+            200,
+            json!({ "models": [
+                { "name": "gpt-oss:20b", "modified_at": "2026-04-01T00:00:00Z", "size": 1 },
+                { "name": "qwen3:8b", "modified_at": "2026-03-01T00:00:00Z", "size": 1 },
+                { "name": "plain:1b", "modified_at": "2026-02-01T00:00:00Z", "size": 1 },
+                { "name": "gone:1b", "modified_at": "2026-01-01T00:00:00Z", "size": 1 }
+            ] }),
+        ),
+    );
+    let ollama = bench
+        .service
+        .save_provider(ProviderInput {
+            name: "Ollama".into(),
+            kind: ProviderKind::Ollama,
+            base_url: bench.server.url(""),
+            enabled: true,
+            ..ProviderInput::default()
+        })
+        .await
+        .unwrap();
+    let models_of = |id: &str| {
+        bench
+            .service
+            .providers()
+            .into_iter()
+            .find(|provider| provider.id == id)
+            .unwrap()
+            .models
+    };
+    // Asked at the start, without the user having to test the connection.
+    bench.service.refresh_ollama().await;
+    let models = models_of(&ollama.id);
+    let levels: Vec<(&str, bool, Vec<&str>)> = models
+        .iter()
+        .map(|model| {
+            (
+                model.id.as_str(),
+                model.reasoning,
+                model.efforts.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            ("gpt-oss:20b", true, vec!["low", "medium", "high"]),
+            ("qwen3:8b", true, vec!["none", "on"]),
+            ("plain:1b", false, vec![]),
+            ("gone:1b", false, vec![]),
+        ]
+    );
+    assert_eq!(models[0].context_window, Some(131_072));
+
+    // The same server by its OpenAI-compatible address is recognised by
+    // who it says owns its models.
+    bench.server.always(
+        "/v1/models",
+        Reply::json(
+            200,
+            json!({ "object": "list", "data": [
+                { "id": "gpt-oss:20b", "object": "model", "owned_by": "library" }
+            ] }),
+        ),
+    );
+    let compatible = bench
+        .service
+        .save_provider(ProviderInput {
+            name: "Ollama by its other address".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: bench.server.url("/v1"),
+            enabled: true,
+            ..ProviderInput::default()
+        })
+        .await
+        .unwrap();
+    let models = bench.service.models(&compatible.id, true).await.unwrap();
+    assert_eq!(models[0].efforts, ["low", "medium", "high"]);
+    assert!(models[0].reasoning);
+
+    // Any other server is not asked what only Ollama knows.
+    let asked = |bench: &Bench| bench.server.requests_to("/api/show").len();
+    let before = asked(&bench);
+    bench.server.always(
+        "/other/v1/models",
+        Reply::json(200, json!({ "data": [{ "id": "m", "owned_by": "vllm" }] })),
+    );
+    let other = bench
+        .service
+        .save_provider(ProviderInput {
+            name: "Other".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: bench.server.url("/other/v1"),
+            enabled: true,
+            ..ProviderInput::default()
+        })
+        .await
+        .unwrap();
+    bench.service.models(&other.id, true).await.unwrap();
+    assert_eq!(asked(&bench), before);
 }
 
 #[tokio::test]

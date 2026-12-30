@@ -327,9 +327,87 @@ fn providers() -> Vec<ProviderConfig> {
         ],
     );
     claude.preset_id = Some(quark_protocol::ai::AGENT_CLAUDE.to_owned());
-    let mut list = vec![claude];
+    let mut opencode = provider(
+        "opencode",
+        "OpenCode",
+        ProviderKind::Agent,
+        "",
+        AuthState::None,
+        vec![model("default", "Default", &["low", "high", "max"])],
+    );
+    opencode.preset_id = Some(quark_protocol::ai::AGENT_OPENCODE.to_owned());
+    let mut pi = provider(
+        "pi",
+        "Pi",
+        ProviderKind::Agent,
+        "",
+        AuthState::None,
+        vec![model("default", "Default", &["off", "low", "high"])],
+    );
+    pi.preset_id = Some(quark_protocol::ai::AGENT_PI.to_owned());
+    let mut list = vec![claude, opencode, pi];
     list.extend(servers(provider));
     list
+}
+
+/// The agents Quark knows by name: three in use, one that
+/// was removed, and one that is not on this computer.
+fn agents() -> Vec<quark_protocol::ai::AgentStatus> {
+    use quark_protocol::ai::{
+        AGENT_CLAUDE, AGENT_CODEX, AGENT_OH_MY_PI, AGENT_OPENCODE, AGENT_PI, AgentStatus,
+    };
+    let found = |id: &str, name: &str, program: &str, version: &str, launch: &str| AgentStatus {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        program: Some(format!("/usr/bin/{program}")),
+        version: Some(version.to_owned()),
+        launch: Some(launch.to_owned()),
+        ..AgentStatus::default()
+    };
+    vec![
+        AgentStatus {
+            provider_id: Some("claude-code".to_owned()),
+            ..found(
+                AGENT_CLAUDE,
+                "Claude Code",
+                "claude",
+                "2.1.331",
+                "npx -y @agentclientprotocol/claude-agent-acp",
+            )
+        },
+        found(
+            AGENT_CODEX,
+            "Codex",
+            "codex",
+            "0.172.0",
+            "npx -y @agentclientprotocol/codex-acp",
+        ),
+        AgentStatus {
+            provider_id: Some("opencode".to_owned()),
+            ..found(
+                AGENT_OPENCODE,
+                "OpenCode",
+                "opencode",
+                "2.6.7",
+                "opencode acp",
+            )
+        },
+        AgentStatus {
+            provider_id: Some("pi".to_owned()),
+            note: Some(
+                "Pi changes files and runs commands without asking first. Quark uses it only in \
+                 agent mode with \"Never ask (YOLO mode)\"."
+                    .to_owned(),
+            ),
+            ..found(AGENT_PI, "Pi", "pi", "1.12.0", "npx -y pi-acp")
+        },
+        AgentStatus {
+            id: AGENT_OH_MY_PI.to_owned(),
+            name: "Oh My Pi".to_owned(),
+            problem: Some("Oh My Pi is not installed.".to_owned()),
+            ..AgentStatus::default()
+        },
+    ]
 }
 
 fn servers(
@@ -356,7 +434,8 @@ fn servers(
             "http://localhost:11434",
             AuthState::None,
             vec![
-                model("qwen3-coder:30b", "qwen3-coder:30b", &[]),
+                model("qwen3-coder:30b", "qwen3-coder:30b", &["none", "on"]),
+                model("gpt-oss:20b", "gpt-oss:20b", &["low", "medium", "high"]),
                 model("devstral:24b", "devstral:24b", &[]),
             ],
         ),
@@ -1215,26 +1294,7 @@ pub fn handle(command: &str, args: &Value) -> Option<Result<Value>> {
         "debug_pause" | "debug_send_input" => ok(()),
         "ai_providers" => ok(providers()),
         "ai_presets" => ok(presets()),
-        "ai_agents" | "ai_detect_agents" => ok(vec![
-            quark_protocol::ai::AgentStatus {
-                id: quark_protocol::ai::AGENT_CLAUDE.to_owned(),
-                name: "Claude Code".to_owned(),
-                program: Some("/usr/bin/claude".to_owned()),
-                version: Some("2.1.331".to_owned()),
-                launch: Some("npx -y @agentclientprotocol/claude-agent-acp".to_owned()),
-                problem: None,
-                provider_id: Some("claude-code".to_owned()),
-            },
-            quark_protocol::ai::AgentStatus {
-                id: quark_protocol::ai::AGENT_CODEX.to_owned(),
-                name: "Codex".to_owned(),
-                program: Some("/usr/local/bin/codex".to_owned()),
-                version: Some("0.172.0".to_owned()),
-                launch: Some("npx -y @agentclientprotocol/codex-acp".to_owned()),
-                problem: None,
-                provider_id: None,
-            },
-        ]),
+        "ai_agents" | "ai_detect_agents" => ok(agents()),
         "ai_agent_commands" => ok(vec![
             quark_protocol::ai::AiCommand {
                 name: "review".to_owned(),

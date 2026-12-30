@@ -32,7 +32,7 @@ use crate::{
     acp::{self, Agents, Begin},
     agent,
     checkpoints::{self, Blobs},
-    discovery::{self, OllamaCache},
+    discovery,
     error::{Failure, FailureKind},
     host::ToolHost,
     mcp::{Mcp, McpPaths},
@@ -149,7 +149,6 @@ pub(crate) struct Inner {
     /// Serialises token refreshes, so that two requests do not both use up
     /// the same refresh token.
     refresh: tokio::sync::Mutex<()>,
-    ollama: OllamaCache,
     pub active: Mutex<HashMap<String, ActiveTurn>>,
     /// The messages that wait for a turn to end, by session id. Locked
     /// after `active`, never before it.
@@ -215,6 +214,30 @@ impl Inner {
         // What was found is news to the interface either way.
         self.providers_changed();
         self.agent_statuses()
+    }
+
+    /// Ask the Ollama servers among the providers what they have now: their
+    /// models come and go with what the user pulls, and what a model can do,
+    /// the levels of its thinking included, is only known from the server.
+    /// One that does not answer keeps the list it had.
+    pub(crate) async fn refresh_ollama(&self) {
+        let servers = self
+            .registry
+            .list()
+            .into_iter()
+            .filter(|provider| provider.enabled)
+            .filter_map(|provider| self.registry.get(&provider.id).ok())
+            .filter(discovery::is_ollama);
+        futures::future::join_all(servers.map(|provider| async move {
+            if let Err(failure) = self.discover(&provider).await {
+                log::debug!(
+                    "{} was not asked for its models: {:?}",
+                    provider.name,
+                    failure.kind
+                );
+            }
+        }))
+        .await;
     }
 
     /// The agents Quark knows by name, each with the provider that uses it.
@@ -328,15 +351,13 @@ impl Inner {
         provider: &StoredProvider,
     ) -> std::result::Result<Vec<ModelInfo>, Failure> {
         let endpoint = self.endpoint(provider, false).await?;
-        let models = match discovery::list_models(&endpoint, &self.http, provider, &self.ollama)
-            .await
-        {
+        let models = match discovery::list_models(&endpoint, &self.http, provider).await {
             // A token the server no longer accepts gets one renewal.
             Err(failure)
                 if failure.kind == FailureKind::Auth && provider.kind == ProviderKind::ChatGpt =>
             {
                 let endpoint = self.endpoint(provider, true).await?;
-                discovery::list_models(&endpoint, &self.http, provider, &self.ollama).await?
+                discovery::list_models(&endpoint, &self.http, provider).await?
             }
             other => other?,
         };
@@ -361,8 +382,9 @@ impl AiService {
     }
 
     /// Create the harness. Unusable `default_headers` are left out with a
-    /// note in the log. The agents this machine has (Claude Code, Codex)
-    /// are looked for in the background and added as providers.
+    /// note in the log. The agents this machine has (Claude Code, Codex …)
+    /// are looked for in the background and added as providers, and Ollama
+    /// servers are asked for their models.
     pub fn with_options(
         paths: AiPaths,
         events: Arc<dyn EventSink>,
@@ -380,7 +402,7 @@ impl AiService {
         );
         let inner = Arc::clone(&service.inner);
         service.inner.runtime.spawn(async move {
-            inner.look_for_agents().await;
+            tokio::join!(inner.look_for_agents(), inner.refresh_ollama());
         });
         service
     }
@@ -452,7 +474,6 @@ impl AiService {
                 blobs: Blobs::new(&paths.data_dir),
                 oauth: OAuthConfig { issuer, resource },
                 refresh: tokio::sync::Mutex::new(()),
-                ollama: OllamaCache::default(),
                 active: Mutex::new(HashMap::new()),
                 queue: Mutex::new(HashMap::new()),
                 allowed: Mutex::new(HashMap::new()),
@@ -519,6 +540,13 @@ impl AiService {
         presets::all().to_vec()
     }
 
+    /// [`Inner::refresh_ollama`], for the tests: it runs by itself when the
+    /// service is created for real.
+    #[cfg(test)]
+    pub(crate) async fn refresh_ollama(&self) {
+        self.inner.refresh_ollama().await;
+    }
+
     /// The providers the user has set up. Secrets are never part of this.
     pub fn providers(&self) -> Vec<ProviderConfig> {
         self.inner.registry.list()
@@ -536,7 +564,7 @@ impl AiService {
         Ok(config)
     }
 
-    /// The agents Quark knows how to start (Claude Code, Codex): what was
+    /// The agents Quark knows how to start (Claude Code, Codex …): what was
     /// found of each on this machine when it was last looked for, and the
     /// provider that uses it.
     pub fn agents(&self) -> Vec<AgentStatus> {

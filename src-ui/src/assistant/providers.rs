@@ -385,6 +385,21 @@ fn ProviderCard(
                         }
                     })
             }}
+            // What to know before using it: that it acts without asking.
+            {move || {
+                agent
+                    .get()
+                    .filter(|_| is_agent)
+                    .and_then(|agent| agent.note)
+                    .map(|note| {
+                        view! {
+                            <p class="flex items-start gap-2 rounded-md bg-surface-container-high px-3 py-2 text-sm text-on-surface" data-agent-note="">
+                                <span class="icon mt-0.5 flex-none text-[1.125rem]" aria-hidden="true">"bolt"</span>
+                                <span class="min-w-0 [overflow-wrap:anywhere]">{note}</span>
+                            </p>
+                        }
+                    })
+            }}
             {move || {
                 probes
                     .with(|probes| probes.get(&id.get_value()).cloned())
@@ -550,6 +565,9 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
             <div class="grid gap-1.5 sm:grid-cols-3">
                 {agent_entry(quark_protocol::ai::AGENT_CLAUDE, "Claude Code", "Anthropic's agent, in its own harness")}
                 {agent_entry(quark_protocol::ai::AGENT_CODEX, "Codex", "OpenAI's agent, in its own harness")}
+                {agent_entry(quark_protocol::ai::AGENT_OPENCODE, "OpenCode", "The open agent, with any provider")}
+                {agent_entry(quark_protocol::ai::AGENT_PI, "Pi", "A minimal agent that never asks")}
+                {agent_entry(quark_protocol::ai::AGENT_OH_MY_PI, "Oh My Pi", "Pi with everything built in")}
                 <button
                     type="button"
                     class="state flex items-center gap-3 rounded-lg bg-surface-container-high p-3"
@@ -806,7 +824,7 @@ fn AgentsFound(mode: RwSignal<Mode>) -> impl IntoView {
                         .count();
                     assistant.agents.set(agents);
                     app.info(match found {
-                        0 => "Neither Claude Code nor Codex was found on this computer.".to_owned(),
+                        0 => "No agent that Quark knows was found on this computer.".to_owned(),
                         1 => "One agent was found on this computer.".to_owned(),
                         count => format!("{count} agents were found on this computer."),
                     });
@@ -896,7 +914,7 @@ pub fn ProvidersPage() -> impl IntoView {
                 <div class="min-w-0 flex-1">
                     <h2 class="text-2xl font-[680]">"Providers"</h2>
                     <p class="mt-1 text-sm text-on-surface-variant">
-                        "What the assistant can work with: OpenAI-compatible servers, Ollama, your ChatGPT plan, and coding agents that run in their own harness (Claude Code, Codex). Agents found on this computer are added by themselves."
+                        "What the assistant can work with: OpenAI-compatible servers, Ollama, your ChatGPT plan, and coding agents that run in their own harness (Claude Code, Codex, OpenCode, Pi, Oh My Pi). Agents found on this computer are added by themselves."
                     </p>
                 </div>
                 <Show when=move || matches!(mode.get(), Mode::List)>

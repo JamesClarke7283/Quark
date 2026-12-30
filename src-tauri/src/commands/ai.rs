@@ -45,7 +45,7 @@ pub async fn ai_models(state: App<'_>, id: String, refresh: bool) -> Result<Vec<
     state.ai.models(&id, refresh).await
 }
 
-/// The agents Quark knows how to start (Claude Code, Codex) and what was
+/// The agents Quark knows how to start (Claude Code, Codex …) and what was
 /// found of each on this machine.
 #[tauri::command(rename_all = "snake_case")]
 pub fn ai_agents(state: App<'_>) -> Vec<AgentStatus> {

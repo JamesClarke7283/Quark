@@ -6871,7 +6871,7 @@ dependencies = [
 
 [[package]]
 name = "quark"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "gdk",
@@ -6899,7 +6899,7 @@ dependencies = [
 
 [[package]]
 name = "quark-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol",
  "async-openai",
@@ -6941,7 +6941,7 @@ dependencies = [
 
 [[package]]
 name = "quark-analysis"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "biome_formatter",
@@ -6992,7 +6992,7 @@ dependencies = [
 
 [[package]]
 name = "quark-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "chardetng",
@@ -7021,7 +7021,7 @@ dependencies = [
 
 [[package]]
 name = "quark-debug"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dirs 7.0.0",
  "dunce",
@@ -7041,7 +7041,7 @@ dependencies = [
 
 [[package]]
 name = "quark-editor"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "quark-protocol",
  "quark-syntax",
@@ -7053,7 +7053,7 @@ dependencies = [
 
 [[package]]
 name = "quark-git"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gix",
  "quark-proc",
@@ -7065,7 +7065,7 @@ dependencies = [
 
 [[package]]
 name = "quark-lang"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dirs 7.0.0",
  "dunce",
@@ -7091,7 +7091,7 @@ dependencies = [
 
 [[package]]
 name = "quark-proc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dirs 7.0.0",
  "tempfile",
@@ -7101,7 +7101,7 @@ dependencies = [
 
 [[package]]
 name = "quark-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7109,7 +7109,7 @@ dependencies = [
 
 [[package]]
 name = "quark-run"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "ignore",
@@ -7126,7 +7126,7 @@ dependencies = [
 
 [[package]]
 name = "quark-syntax"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "jsonc-parser",
  "quark-protocol",
@@ -7136,7 +7136,7 @@ dependencies = [
 
 [[package]]
 name = "quark-term"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "parking_lot 0.13.0",
@@ -7148,7 +7148,7 @@ dependencies = [
 
 [[package]]
 name = "quark-theme"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "material-colors",
  "quark-protocol",
@@ -7156,7 +7156,7 @@ dependencies = [
 
 [[package]]
 name = "quark-ui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "console_error_panic_hook",
@@ -7183,7 +7183,7 @@ dependencies = [
 
 [[package]]
 name = "quark-ui-kit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -7202,7 +7202,7 @@ dependencies = [
 
 [[package]]
 name = "quark-xtask"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

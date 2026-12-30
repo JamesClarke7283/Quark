@@ -4,15 +4,16 @@
 //! Agents that run in a harness of their own, spoken to through the Agent
 //! Client Protocol.
 //!
-//! Claude Code and Codex come with everything a coding agent is made of:
-//! tools, a sandbox, a way to sign in, their own reading of `AGENTS.md`. A
-//! provider of the kind [`ProviderKind::Agent`](quark_protocol::ai::ProviderKind)
-//! does not ask a model for completions: Quark starts the agent's program
-//! ([`launch`]), keeps a connection to it through the protocol's official
-//! SDK ([`connection`]), and hands it each message of a conversation
-//! ([`turn`]). What the agent does comes back as updates, which become the
-//! events every conversation is made of ([`convert`]); what it asks before
-//! acting is put to the user, or answered by the approval policy.
+//! Claude Code, Codex, OpenCode, Pi and Oh My Pi come with everything a
+//! coding agent is made of: tools, a sandbox, a way to sign in, their own
+//! reading of `AGENTS.md`. A provider of the kind
+//! [`ProviderKind::Agent`](quark_protocol::ai::ProviderKind) does not ask a
+//! model for completions: Quark starts the agent's program ([`launch`]),
+//! keeps a connection to it through the protocol's official SDK
+//! ([`connection`]), and hands it each message of a conversation ([`turn`]).
+//! What the agent does comes back as updates, which become the events every
+//! conversation is made of ([`convert`]); what it asks before acting is put
+//! to the user, or answered by the approval policy.
 //!
 //! One process serves all conversations with an agent; each conversation is
 //! a session of the agent's, taken up again by its id after a restart where
@@ -38,8 +39,8 @@ use agent_client_protocol::{
         ActiveSession,
         schema::{
             CloseSessionRequest, ContentBlock, LoadSessionRequest, NewSessionRequest,
-            ResumeSessionRequest, SessionConfigOption, SessionModeState, SystemPrompt,
-            SystemPromptMode, TextContent,
+            ResumeSessionRequest, SessionConfigOption, SessionConfigOptionCategory,
+            SessionModeState, SystemPrompt, SystemPromptMode, TextContent,
         },
     },
 };
@@ -78,6 +79,29 @@ pub(crate) struct Live {
     /// hard to think, the mode.
     pub options: Vec<SessionConfigOption>,
     pub modes: Option<SessionModeState>,
+    /// How hard the agent thought when the session was opened: what "no
+    /// level chosen" goes back to where the agent has no word for that.
+    pub level: Option<String>,
+}
+
+impl Live {
+    fn new(
+        session: ActiveSession<'static, Agent>,
+        id: String,
+        options: Option<Vec<SessionConfigOption>>,
+        modes: Option<SessionModeState>,
+    ) -> Self {
+        let options = options.unwrap_or_default();
+        let level = convert::select(&options, &SessionConfigOptionCategory::ThoughtLevel)
+            .map(|levels| levels.current);
+        Self {
+            session,
+            id,
+            options,
+            modes,
+            level,
+        }
+    }
 }
 
 /// An open session between two turns, with the connection it belongs to.
@@ -218,12 +242,12 @@ impl Agents {
                 )
                 .await;
                 if let Ok(Ok(setup)) = resumed {
-                    let live = Live {
-                        session: setup.session,
+                    let live = Live::new(
+                        setup.session,
                         id,
-                        options: setup.response.config_options.unwrap_or_default(),
-                        modes: setup.response.modes,
-                    };
+                        setup.response.config_options,
+                        setup.response.modes,
+                    );
                     return Ok((live, false));
                 }
             } else if capabilities.load_session {
@@ -241,12 +265,12 @@ impl Agents {
                     // Loading replays the conversation as updates. Quark has
                     // its own record of it: what is queued is passed over.
                     while let Some(Ok(_)) = session.read_update().now_or_never() {}
-                    let live = Live {
+                    let live = Live::new(
                         session,
                         id,
-                        options: setup.response.config_options.unwrap_or_default(),
-                        modes: setup.response.modes,
-                    };
+                        setup.response.config_options,
+                        setup.response.modes,
+                    );
                     return Ok((live, false));
                 }
             }
@@ -261,12 +285,12 @@ impl Agents {
         .await;
         match opened {
             Ok(Ok(setup)) => Ok((
-                Live {
-                    id: setup.response.session_id.0.to_string(),
-                    session: setup.session,
-                    options: setup.response.config_options.unwrap_or_default(),
-                    modes: setup.response.modes,
-                },
+                Live::new(
+                    setup.session,
+                    setup.response.session_id.0.to_string(),
+                    setup.response.config_options,
+                    setup.response.modes,
+                ),
                 true,
             )),
             Ok(Err(error)) if error.code == agent_client_protocol::ErrorCode::AUTH_REQUIRED => {
@@ -375,31 +399,60 @@ impl Agents {
     /// Look for the agents Quark knows by name: their own programs, what
     /// they say their version is, and how each would be started.
     pub(crate) async fn detect(&self) -> Vec<AgentStatus> {
-        let mut found = Vec::with_capacity(launch::KNOWN.len());
-        for agent in &launch::KNOWN {
-            let version = match (self.find)(agent.program) {
-                Some(program) => version_of(&program).await,
-                None => None,
+        let looks = launch::KNOWN.iter().map(|agent| async move {
+            let program = (self.find)(agent.program);
+            // A program that only shares the harness's name is not it.
+            let (find, version): (Finder, _) = match program {
+                Some(program) if is_the_harness(agent, &program).await => {
+                    (Arc::clone(&self.find), version_of(&program).await)
+                }
+                Some(_) => (self.finder_without(agent.program), None),
+                None => (Arc::clone(&self.find), None),
             };
-            found.push(launch::status(agent, &self.find, version));
-        }
+            launch::status(agent, &find, version)
+        });
+        let found = futures::future::join_all(looks).await;
         self.found.lock().clone_from(&found);
         found
     }
+
+    /// Finds what is on this machine, except `other`.
+    fn finder_without(&self, other: &'static str) -> Finder {
+        let find = Arc::clone(&self.find);
+        Arc::new(move |program: &str| (program != other).then(|| find(program)).flatten())
+    }
+}
+
+/// Whether `program` is the harness of `agent` and not some other software
+/// that goes by the same name.
+async fn is_the_harness(agent: &launch::KnownAgent, program: &Path) -> bool {
+    if agent.says.is_none() {
+        return true;
+    }
+    launch::is_harness(
+        agent,
+        &answer_of(program, "--help").await.unwrap_or_default(),
+    )
 }
 
 /// What `program --version` prints, when it answers in time.
 async fn version_of(program: &Path) -> Option<String> {
+    launch::version_in(&answer_of(program, "--version").await?)
+}
+
+/// What `program` prints when it is asked `question` and nothing else.
+async fn answer_of(program: &Path, question: &str) -> Option<String> {
     let mut command = quark_proc::tokio_command(program);
     command
-        .arg("--version")
+        .arg(question)
+        .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let output = tokio::time::timeout(VERSION_TIMEOUT, command.output())
         .await
         .ok()?
         .ok()?;
-    launch::version_in(&String::from_utf8_lossy(&output.stdout))
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The folder an agent works in: the open one. Without one there is

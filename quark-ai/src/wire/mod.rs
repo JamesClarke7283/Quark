@@ -12,7 +12,7 @@
 //! | OpenAI-compatible (default)      | `POST /chat/completions` | `async-openai` |
 //! | OpenAI-compatible, Responses API | `POST /responses`        | `async-openai` |
 //! | ChatGPT sign-in                  | `POST /responses`        | `async-openai` |
-//! | Ollama                           | `POST /api/chat`         | `ollama-rs`    |
+//! | Ollama                           | `POST /api/chat`         | types only     |
 
 pub(crate) mod chat;
 pub(crate) mod ollama;
@@ -239,6 +239,16 @@ impl ModelRequest {
             .as_deref()
             .map(str::trim)
             .filter(|effort| self.model.efforts.iter().any(|listed| listed == effort))
+    }
+
+    /// [`ModelRequest::effective_effort`] for OpenAI's endpoints. Thinking
+    /// that is only on or off (a model of an Ollama server) has no word for
+    /// "on" there; any level but `none` switches it on.
+    pub(crate) fn openai_effort(&self) -> Option<&str> {
+        match self.effective_effort() {
+            Some(ollama::THINKING_ON) => Some("high"),
+            other => other,
+        }
     }
 }
 
@@ -560,6 +570,12 @@ mod tests {
         request.omit.insert(OptionalField::ReasoningEffort);
         assert_eq!(request.effective_effort(), None);
         request.omit.clear();
+        assert_eq!(request.openai_effort(), Some("low"));
+        request.model.efforts = vec!["none".into(), "on".into()];
+        for (chosen, sent) in [("none", "none"), ("on", "high")] {
+            request.effort = Some(chosen.into());
+            assert_eq!(request.openai_effort(), Some(sent));
+        }
         request.model.efforts.clear();
         assert_eq!(request.effective_effort(), None);
     }

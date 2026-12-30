@@ -216,7 +216,7 @@ commands! {
     fn ai_delete_provider(id: &str) -> ();
     fn ai_probe_provider(id: &str) -> ProviderProbe;
     fn ai_models(id: &str, refresh: bool) -> Vec<ModelInfo>;
-    /// The agents Quark knows how to start (Claude Code, Codex), and what
+    /// The agents Quark knows how to start (Claude Code, Codex …), and what
     /// was found of each on this machine.
     fn ai_agents() -> Vec<AgentStatus>;
     /// Look for them again. One that is found and has no provider gets one.

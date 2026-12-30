@@ -28,7 +28,7 @@
 //! further tools, which it can also connect itself.
 //!
 //! A provider can also be a coding agent with a harness of its own (Claude
-//! Code, Codex): a program Quark starts and speaks to through the Agent
+//! Code, Codex, OpenCode …): a program Quark starts and speaks to through the Agent
 //! Client Protocol's official SDK (`agent-client-protocol`). Such an agent
 //! brings its own tools and its own rules; Quark hands it the messages,
 //! shows what it does and passes on what it asks. The agents found on the

@@ -179,7 +179,10 @@ mod tests {
             .take_while(|preset| preset.kind.is_agent())
             .map(|preset| preset.id.as_str())
             .collect();
-        assert_eq!(agents, ["claude-code", "codex"]);
+        assert_eq!(
+            agents,
+            ["claude-code", "codex", "opencode", "pi", "oh-my-pi"]
+        );
         assert_eq!(servers().len() + agents.len(), all().len());
         assert_eq!(find("codex").unwrap().name, "Codex");
     }
@@ -232,8 +235,9 @@ mod tests {
             "openai-chatgpt",
             "openai-codex",
         ] {
+            // (`opencode` is an agent's preset, and not the server's.)
             assert!(
-                find(id).is_none(),
+                servers().iter().all(|preset| preset.id != id),
                 "the preset `{id}` should have been skipped"
             );
         }

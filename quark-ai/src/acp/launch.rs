@@ -3,20 +3,46 @@
 
 //! The agents Quark knows how to start, and how it starts them.
 //!
-//! Claude Code and Codex do not speak the Agent Client Protocol themselves:
-//! each has an adapter that does, published by the protocol's own project,
-//! which runs the harness (the Claude Agent SDK, the Codex app server) and
-//! uses the sign-in and the settings the user already has for it. An adapter
-//! that is installed is started directly; otherwise `npx` or `bunx` fetches
-//! and runs it. Any other agent is started by the command the user gives.
+//! OpenCode and Oh My Pi speak the Agent Client Protocol themselves: their
+//! own program is started, told to do so. Claude Code, Codex and Pi do not:
+//! each has an adapter that does, which runs the harness and uses the
+//! sign-in and the settings the user already has for it. An adapter that is
+//! installed is started directly; otherwise `npx` or `bunx` fetches and runs
+//! it. Any other agent is started by the command the user gives.
+//!
+//! A harness asks before it acts, or is started so that it does; what it
+//! asks is put to the user or answered by the approval policy. One that has
+//! no way of asking is known here as such ([`KnownAgent::asks`]) and is only
+//! used where the user has said that nothing is to be asked.
 
 use std::path::PathBuf;
 
 use quark_protocol::ai::{
-    AGENT_CLAUDE, AGENT_CODEX, AgentStatus, ModelInfo, ProviderKind, ProviderPreset, WireApi,
+    AGENT_CLAUDE, AGENT_CODEX, AGENT_OH_MY_PI, AGENT_OPENCODE, AGENT_PI, AgentStatus, ModelInfo,
+    ProviderKind, ProviderPreset, WireApi,
 };
 
 use crate::providers::{StoredProvider, agent_default_model};
+
+/// What speaks the protocol for an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Speaker {
+    /// The harness's own program, started like this.
+    Itself {
+        args: &'static [&'static str],
+        env: &'static [(&'static str, &'static str)],
+    },
+    /// A program of its own.
+    Adapter {
+        /// What it is called where it is installed.
+        program: &'static str,
+        /// The package that holds it, for `npx` and `bunx`.
+        package: &'static str,
+        /// Whether it brings the harness along. One that does not needs the
+        /// harness's program to be there.
+        complete: bool,
+    },
+}
 
 /// An agent Quark knows by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,44 +52,125 @@ pub(crate) struct KnownAgent {
     pub name: &'static str,
     /// The harness's own program: finding it says the user has the harness.
     pub program: &'static str,
-    /// The program that speaks the protocol for it, when it is installed by
-    /// itself.
-    pub adapter: &'static str,
-    /// The package that holds the adapter, for `npx` and `bunx`.
-    pub package: &'static str,
-    /// Where the adapter is documented.
+    /// A word in what `program --help` prints, where other software has a
+    /// program of the same name: only one that says it is the harness.
+    pub says: Option<&'static str>,
+    pub speaker: Speaker,
+    /// Where its way of speaking the protocol is documented.
     pub doc: &'static str,
+    /// How the harness is installed.
+    pub install: &'static str,
     /// How the user signs in to the harness.
     pub sign_in: &'static str,
     /// Whether the harness reads a project's `AGENTS.md` by itself. One
     /// that does not is handed the file by Quark.
     pub reads_agents_md: bool,
+    /// Whether the harness asks before it changes files and runs commands,
+    /// started the way it is started here.
+    pub asks: bool,
 }
 
 /// The agents Quark looks for.
-pub(crate) const KNOWN: [KnownAgent; 2] = [
+pub(crate) const KNOWN: [KnownAgent; 5] = [
     KnownAgent {
         id: AGENT_CLAUDE,
         name: "Claude Code",
         program: "claude",
-        adapter: "claude-agent-acp",
-        package: "@agentclientprotocol/claude-agent-acp",
+        says: None,
+        speaker: Speaker::Adapter {
+            program: "claude-agent-acp",
+            package: "@agentclientprotocol/claude-agent-acp",
+            complete: true,
+        },
         doc: "https://github.com/agentclientprotocol/claude-agent-acp",
+        install: "See https://claude.com/claude-code.",
         sign_in: "Run `claude` in a terminal and sign in there with /login.",
         // Claude Code reads `CLAUDE.md`.
         reads_agents_md: false,
+        asks: true,
     },
     KnownAgent {
         id: AGENT_CODEX,
         name: "Codex",
         program: "codex",
-        adapter: "codex-acp",
-        package: "@agentclientprotocol/codex-acp",
+        says: None,
+        speaker: Speaker::Adapter {
+            program: "codex-acp",
+            package: "@agentclientprotocol/codex-acp",
+            complete: true,
+        },
         doc: "https://github.com/agentclientprotocol/codex-acp",
+        install: "See https://developers.openai.com/codex.",
         sign_in: "Run `codex login` in a terminal.",
         reads_agents_md: true,
+        asks: true,
+    },
+    KnownAgent {
+        id: AGENT_OPENCODE,
+        name: "OpenCode",
+        program: "opencode",
+        says: None,
+        speaker: Speaker::Itself {
+            args: &["acp"],
+            // By itself it edits and runs commands without a word.
+            env: &[(
+                "OPENCODE_CONFIG_CONTENT",
+                r#"{"permission":{"edit":"ask","bash":"ask"}}"#,
+            )],
+        },
+        doc: "https://opencode.ai/docs/acp",
+        install: "See https://opencode.ai/docs.",
+        sign_in: "Run `opencode auth login` in a terminal.",
+        reads_agents_md: true,
+        asks: true,
+    },
+    KnownAgent {
+        id: AGENT_PI,
+        name: "Pi",
+        program: "pi",
+        says: Some("coding"),
+        speaker: Speaker::Adapter {
+            program: "pi-acp",
+            package: "pi-acp",
+            complete: false,
+        },
+        doc: "https://github.com/svkozak/pi-acp",
+        install: "Run `npm install -g @earendil-works/pi-coding-agent`.",
+        sign_in: "Run `pi` in a terminal and sign in there with /login.",
+        reads_agents_md: true,
+        // Pi has no permissions at all, by design.
+        asks: false,
+    },
+    KnownAgent {
+        id: AGENT_OH_MY_PI,
+        name: "Oh My Pi",
+        program: "omp",
+        says: None,
+        speaker: Speaker::Itself {
+            // By itself it writes files without a word.
+            args: &["acp", "--approval-mode", "always-ask"],
+            env: &[],
+        },
+        doc: "https://github.com/can1357/oh-my-pi",
+        install: "See https://github.com/can1357/oh-my-pi.",
+        sign_in: "Run `omp` in a terminal and sign in there with /login.",
+        reads_agents_md: true,
+        asks: true,
     },
 ];
+
+impl KnownAgent {
+    /// What a user is told of an agent that acts without asking.
+    pub(crate) fn note(&self) -> Option<String> {
+        (!self.asks).then(|| {
+            format!(
+                "{} changes files and runs commands without asking first. Quark uses it only in \
+                 agent mode with \"Never ask (YOLO mode)\".",
+                self.name
+            )
+        })
+    }
+}
 
 /// The agent a preset id names.
 pub(crate) fn known(id: &str) -> Option<&'static KnownAgent> {
@@ -105,6 +212,20 @@ pub(crate) fn system_finder() -> Finder {
     std::sync::Arc::new(|program: &str| quark_proc::find(program))
 }
 
+/// `word` as it is written in a command line, such that
+/// [`quark_proc::split_command_line`] reads it back.
+fn quoted(word: &str) -> String {
+    let plain =
+        !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
+    if plain {
+        word.to_owned()
+    } else if word.contains('"') && !word.contains('\'') {
+        format!("'{word}'")
+    } else {
+        format!("\"{}\"", word.replace('"', "\\\""))
+    }
+}
+
 /// How an agent is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Launch {
@@ -117,13 +238,6 @@ pub(crate) struct Launch {
 impl Launch {
     /// The command line, as the user would type it.
     pub(crate) fn shown(&self) -> String {
-        let quoted = |word: &str| {
-            if word.is_empty() || word.contains(char::is_whitespace) {
-                format!("\"{word}\"")
-            } else {
-                word.to_owned()
-            }
-        };
         self.env
             .iter()
             .map(|(name, value)| format!("{name}={}", quoted(value)))
@@ -182,37 +296,65 @@ pub(crate) fn resolve(provider: &StoredProvider, find: &Finder) -> Result<Launch
 
 /// The usual way to start an agent Quark knows by name.
 fn usual(agent: &KnownAgent, find: &Finder) -> Result<Launch, String> {
-    if find(agent.adapter).is_some() {
-        return Ok(Launch {
-            program: agent.adapter.to_owned(),
-            args: Vec::new(),
-            env: Vec::new(),
-        });
-    }
-    // Fetched and run by a package runner: `-y` because nobody is there to
-    // answer npx's question.
-    if find("npx").is_some() {
-        return Ok(Launch {
-            program: "npx".to_owned(),
-            args: vec!["-y".to_owned(), agent.package.to_owned()],
-            env: Vec::new(),
-        });
-    }
-    if find("bunx").is_some() {
-        return Ok(Launch {
-            program: "bunx".to_owned(),
-            args: vec![agent.package.to_owned()],
-            env: Vec::new(),
-        });
+    let owned = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+    let (adapter, package) = match agent.speaker {
+        Speaker::Itself { args, env } => {
+            if find(agent.program).is_none() {
+                return Err(missing(agent));
+            }
+            return Ok(Launch {
+                program: agent.program.to_owned(),
+                args: owned(args),
+                env: env
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                    .collect(),
+            });
+        }
+        Speaker::Adapter {
+            complete: false, ..
+        } if find(agent.program).is_none() => return Err(missing(agent)),
+        Speaker::Adapter {
+            program, package, ..
+        } => (program, package),
+    };
+    // Fetched and run by a package runner where it is not installed: `-y`
+    // because nobody is there to answer npx's question.
+    let ways: [(&str, &[&str]); 3] = [
+        (adapter, &[]),
+        ("npx", &["-y", package]),
+        ("bunx", &[package]),
+    ];
+    for (program, args) in ways {
+        if find(program).is_some() {
+            return Ok(Launch {
+                program: program.to_owned(),
+                args: owned(args),
+                env: Vec::new(),
+            });
+        }
     }
     Err(format!(
         "{name} speaks to Quark through a small adapter, `{adapter}`, which was not found, and \
          neither was `npx` to fetch it. Install Node.js (https://nodejs.org), or install the \
          adapter with `npm install -g {package}`.",
         name = agent.name,
-        adapter = agent.adapter,
-        package = agent.package,
     ))
+}
+
+/// What to say of an agent whose own program is needed and not there.
+fn missing(agent: &KnownAgent) -> String {
+    format!(
+        "{} is not installed: its program `{}` was not found. {}",
+        agent.name, agent.program, agent.install
+    )
+}
+
+/// Whether what a program prints for `--help` is that of `agent`.
+pub(crate) fn is_harness(agent: &KnownAgent, help: &str) -> bool {
+    agent
+        .says
+        .is_none_or(|word| help.to_lowercase().contains(word))
 }
 
 /// What is found of `agent` on this machine. `version` is what its own
@@ -230,15 +372,16 @@ pub(crate) fn status(agent: &KnownAgent, find: &Finder, version: Option<String>)
         program,
         launch,
         problem,
+        note: agent.note(),
         provider_id: None,
     }
 }
 
 /// The version in what a program prints for `--version`: `2.1.331 (Claude
-/// Code)` and `codex-cli 0.172.0` both name one.
+/// Code)`, `codex-cli 0.172.0` and `omp/19.8.16` all name one.
 pub(crate) fn version_in(output: &str) -> Option<String> {
     output
-        .split_whitespace()
+        .split(|c: char| c.is_whitespace() || c == '/')
         .find(|word| {
             let word = word.trim_start_matches('v');
             word.chars().next().is_some_and(|c| c.is_ascii_digit()) && word.contains('.')
@@ -382,6 +525,8 @@ mod tests {
             version_in("tool v1.2.3, built today").as_deref(),
             Some("1.2.3")
         );
+        assert_eq!(version_in("omp/19.8.16\n").as_deref(), Some("19.8.16"));
+        assert_eq!(version_in("2.6.7\n").as_deref(), Some("2.6.7"));
         assert_eq!(version_in("no number here"), None);
     }
 
@@ -396,5 +541,61 @@ mod tests {
         }
         assert_eq!(presets[0].id, AGENT_CLAUDE);
         assert_eq!(presets[1].id, AGENT_CODEX);
+    }
+
+    #[test]
+    fn an_agent_that_speaks_for_itself_is_started_so_that_it_asks() {
+        let opencode = resolve(
+            &provider(Some(AGENT_OPENCODE), ""),
+            &finder(&["opencode", "npx"]),
+        )
+        .unwrap();
+        assert_eq!(
+            (opencode.program.as_str(), opencode.args.as_slice()),
+            ("opencode", ["acp".to_owned()].as_slice())
+        );
+        let (name, value) = &opencode.env[0];
+        assert_eq!(name, "OPENCODE_CONFIG_CONTENT");
+        let config: serde_json::Value = serde_json::from_str(value).unwrap();
+        assert_eq!(config["permission"]["edit"], "ask");
+        assert_eq!(config["permission"]["bash"], "ask");
+        // What is shown can be copied into the provider's command.
+        let again = resolve(&provider(None, &opencode.shown()), &finder(&[])).unwrap();
+        assert_eq!(again, opencode);
+
+        let omp = resolve(&provider(Some(AGENT_OH_MY_PI), ""), &finder(&["omp"])).unwrap();
+        assert_eq!(omp.shown(), "omp acp --approval-mode always-ask");
+
+        // `npx` is no help where the program itself is missing.
+        let problem = resolve(&provider(Some(AGENT_OPENCODE), ""), &finder(&["npx"])).unwrap_err();
+        assert!(problem.contains("OpenCode is not installed"), "{problem}");
+    }
+
+    #[test]
+    fn an_adapter_that_needs_its_harness_is_not_started_without_it() {
+        let pi = resolve(&provider(Some(AGENT_PI), ""), &finder(&["pi", "npx"])).unwrap();
+        assert_eq!(pi.shown(), "npx -y pi-acp");
+        let problem = resolve(&provider(Some(AGENT_PI), ""), &finder(&["npx"])).unwrap_err();
+        assert!(problem.contains("npm install -g @earendil-works/pi-coding-agent"));
+    }
+
+    #[test]
+    fn a_program_that_only_shares_the_name_is_not_the_harness() {
+        let pi = known(AGENT_PI).unwrap();
+        assert!(is_harness(pi, "pi - AI Coding assistant with read, bash"));
+        assert!(!is_harness(
+            pi,
+            "Usage: pi [digits]\nPrint decimal digits of pi"
+        ));
+        assert!(is_harness(known(AGENT_CLAUDE).unwrap(), ""));
+    }
+
+    #[test]
+    fn an_agent_that_never_asks_comes_with_a_warning() {
+        for agent in &KNOWN {
+            assert_eq!(agent.note().is_some(), agent.id == AGENT_PI, "{}", agent.id);
+        }
+        let found = status(known(AGENT_PI).unwrap(), &finder(&["pi", "npx"]), None);
+        assert!(found.note.unwrap().contains("without asking"));
     }
 }

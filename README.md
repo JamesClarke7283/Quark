@@ -11,7 +11,7 @@
 
 ![Quark editing a Rust project, with the assistant open](assets/screenshots/editor.png)
 
-> **Alpha software.** This is version 0.3.0. It is usable, and it is young:
+> **Alpha software.** This is version 0.4.0. It is usable, and it is young:
 > expect rough edges, keep your work under version control, and please report
 > what breaks. See [What has been tested](#what-has-been-tested).
 
@@ -114,9 +114,9 @@ not an editor component, not a single npm package.
   its own to **subagents**; send it messages while it works, and **steer** it
   with one when it is going the wrong way. It follows the project's
   [`AGENTS.md`][AGENTS.md convention].
-- **Claude Code and Codex in their own harness.** If you use Anthropic's or
-  OpenAI's coding agent, Quark finds it and adds it to the assistant: the
-  agent runs as it does in your terminal, with its own tools, sign-in and
+- **Claude Code, Codex, OpenCode, Pi and Oh My Pi in their own harness.** If
+  you use one of these coding agents, Quark finds it and adds it to the
+  assistant: the agent runs as it does in your terminal, with its own tools, sign-in and
   settings, and Quark shows what it does, asks you what it asks, and lets you
   undo its edits. They are spoken to through the [Agent Client Protocol].
 - **An embedded browser pane** for trying out the web application you are
@@ -179,7 +179,7 @@ missing:
 | A Python language server     | Type-aware Python features beyond the built-in analysis | `uv tool install ty`, or `npm install -g pyright` |
 | A TypeScript language server | Type-aware TypeScript features beyond the built-in analysis | `npm install -g typescript-language-server typescript` |
 | [Ollama]                     | Running models for the assistant on your machine | [ollama.com]                                     |
-| `claude` ([Claude Code]) and/or `codex` ([Codex]) | The agents that work in their own harness. Each is spoken to through a small adapter, which Quark starts when it is installed and otherwise has `npx` or `bunx` fetch and run | Install and sign in to the agent as its documentation says. For the adapters, [nodejs.org] is enough; `npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp` installs them for good |
+| `claude` ([Claude Code]), `codex` ([Codex]), `opencode` ([OpenCode]), `pi` ([Pi]), `omp` ([Oh My Pi]) | The agents that work in their own harness, each optional. OpenCode and Oh My Pi are started directly; the others are spoken to through a small adapter, which Quark starts when it is installed and otherwise has `npx` or `bunx` fetch and run | Install and sign in to the agent as its documentation says. For the adapters, [nodejs.org] is enough; `npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp pi-acp` installs them for good |
 | Whatever an MCP server is started with (`npx`, `uvx`, `docker` …) | MCP servers that run as programs on your machine; servers reached over the network need nothing | [nodejs.org], [uv], or what the server's documentation names |
 
 ## Building from source
@@ -277,26 +277,40 @@ did to others; version control is still the net under everything.
 "Sign in with ChatGPT" registers Quark as your own client with OpenAI's
 accounts service and uses the access your plan includes.
 
-### Claude Code and Codex, in their own harness
+### How hard a model thinks
+
+The button with the head below the message box sets the reasoning effort. It
+offers the levels the chosen model has and nothing else; on **Model default**
+Quark leaves the matter out of the request, and the model does as it does by
+itself. The levels of a model on an Ollama server, [Ollama] on your machine
+as well as Ollama Cloud, are the ones the server lists for it: named levels
+such as `low`, `high` or `max`, or `none` and `on` for thinking that can only
+be switched. Quark asks for them when it starts and when you test the
+connection. A server that lists none, as older versions of Ollama do, leaves
+you with the model's default.
+
+### Claude Code, Codex, OpenCode, Pi and Oh My Pi, in their own harness
 
 Quark's assistant has a harness of its own: its tools, its prompts, its way of
-asking. [Claude Code] and [Codex] come with theirs, and if you use one of
-them you may want exactly that — the agent as it behaves in your terminal,
-with the plan you already pay for. Quark looks for `claude` and `codex` when
-it starts and adds each one it finds to the assistant's providers, with its
-logo; **Settings → Providers** shows what was found, in which version, and
+asking. [Claude Code], [Codex], [OpenCode], [Pi] and [Oh My Pi] come with
+theirs, and if you use one of them you may want exactly that — the agent as
+it behaves in your terminal, with the plan you already pay for. Quark looks
+for `claude`, `codex`, `opencode`, `pi` and `omp` when it starts and adds each
+one it finds to the assistant's providers; **Settings → Providers** shows what was found, in which version, and
 how it is started. An agent you remove stays removed.
 
 Such an agent is not sent requests the way a model is. Quark starts the
-agent's program and speaks the [Agent Client Protocol] with it, through the
-adapters the protocol's project publishes for the two
-(`@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`):
-an adapter that is installed is started directly, otherwise `npx` or `bunx`
-fetches and runs it, which takes a moment the first time. Any other agent
-that speaks the protocol can be added with the command that starts it.
+agent's program and speaks the [Agent Client Protocol] with it. OpenCode and
+Oh My Pi speak it themselves (`opencode acp`, `omp acp`). The others have an
+adapter that does: `@agentclientprotocol/claude-agent-acp` and
+`@agentclientprotocol/codex-acp`, published by the protocol's project, and
+[`pi-acp`][pi-acp], by an independent author. An adapter that is installed is
+started directly, otherwise `npx` or `bunx` fetches and runs it, which takes a
+moment the first time. Any other agent that speaks the protocol can be added
+with the command that starts it.
 
 - **Sign-in and settings are the agent's own.** Quark never sees a key: sign
-  in as the agent's documentation says (`/login` in `claude`, `codex login`).
+  in as the agent's documentation says (`/login` in `claude`, `pi` and `omp`, `codex login`, `opencode auth login`).
   The models, the effort levels and the slash commands the message box offers
   are the ones the agent reports.
 - **What it may do without asking follows your setting.** In Ask mode the
@@ -305,7 +319,12 @@ that speaks the protocol can be added with the command that starts it.
   agent's matching mode (for Claude Code `default`, `acceptEdits` and
   `bypassPermissions`). What the agent still asks is answered by the same
   setting where that says yes, and put to you otherwise, with the answers
-  the agent offers.
+  the agent offers. OpenCode and Oh My Pi would edit files unasked by
+  default; Quark starts them so that they ask.
+- **Pi never asks.** It has no permissions by design, so nothing could hold it
+  back in Ask mode or put its commands to you. Quark therefore sets it to work
+  only in Agent mode with "Never ask", stops it when you leave that setting,
+  and does not have it write commit messages.
 - **Files go through Quark** where the agent supports it: it reads what is in
   your editor, unsaved changes included, and the files it writes can be
   undone with the turn, like the built-in assistant's.
@@ -327,7 +346,7 @@ file the closest `AGENTS.md` counts. What you say in the conversation
 outranks all of them, and subagents get the same instructions.
 
 Agents in their own harness read the files themselves where their harness
-does (Codex). Claude Code reads `CLAUDE.md`; when a project has an `AGENTS.md`
+does (Codex, OpenCode, Pi, Oh My Pi). Claude Code reads `CLAUDE.md`; when a project has an `AGENTS.md`
 that its `CLAUDE.md` does not already bring along, Quark hands it over when
 the session opens. Files that Git ignores are nobody's instructions, and at
 most 32 KiB of one file is passed on.
@@ -380,7 +399,7 @@ that list current so that you see where the work stands, hands subtasks that
 stand on their own to subagents, and asks you — with [questions](#questions)
 — when a decision on the way is yours to make, instead of guessing.
 
-With Claude Code or Codex the round-keeping is not Quark's: what begins with
+With an agent in its own harness the round-keeping is not Quark's: what begins with
 a slash goes to the agent as it is, and an agent that has a `/goal` of its
 own follows it in its own way.
 
@@ -555,8 +574,9 @@ completion, its skills and its MCP servers were driven the same way, against
 MCP servers started as programs; servers reached over HTTP are covered by the
 crate's tests, for the current protocol (2026-07-28) and the ones before it.
 The Agent Client Protocol client is tested against a scripted agent, and it
-was tried in the application with Claude Code and Codex through their
-adapters, on Linux; other agents that speak the protocol have not been tried.
+was tried in the application with Claude Code, Codex, OpenCode, Pi and Oh My
+Pi, on Linux — the last three against a scripted model; other agents that
+speak the protocol have not been tried.
 
 The tests run on Linux, macOS and Windows on every change, and have to pass
 on all three. On GitHub's Windows machines that includes the end-to-end tests
@@ -603,10 +623,10 @@ repository's Actions secrets for release builds.
   SDK of its own. MCP servers are spoken to through the protocol's official
   Rust SDK, [rmcp] (Apache License 2.0), and agents through the Agent Client
   Protocol's, [agent-client-protocol] (Apache License 2.0).
-- The marks shown beside Claude Code and Codex are from [Simple Icons] (CC0
-  1.0). The names and logos are their owners' trademarks; they are shown to
+- The marks shown beside Claude Code, Codex, OpenCode and Pi are from
+  [Simple Icons] (CC0 1.0). The names and logos are their owners' trademarks; they are shown to
   say which agent an entry starts, and Quark is not affiliated with or
-  endorsed by Anthropic or OpenAI.
+  endorsed by Anthropic, OpenAI or the makers of the other agents.
 - TOML, YAML and JSON are read by [toml_parser] (the parser of the `toml`
   crate), [saphyr-parser] and [jsonc-parser] (MIT License; the first two
   alternatively under the Apache License 2.0).
@@ -643,6 +663,10 @@ Copyright (C) 2026 James David Clarke
 [AGENTS.md convention]: https://agents.md/
 [Claude Code]: https://claude.com/claude-code
 [Codex]: https://developers.openai.com/codex
+[OpenCode]: https://opencode.ai/
+[Pi]: https://pi.dev/
+[Oh My Pi]: https://github.com/can1357/oh-my-pi
+[pi-acp]: https://github.com/svkozak/pi-acp
 [Simple Icons]: https://simpleicons.org/
 [toml_parser]: https://crates.io/crates/toml_parser
 [saphyr-parser]: https://crates.io/crates/saphyr-parser

@@ -87,10 +87,12 @@ only) and refuses to load the IDE's own origin: keep both true.
   (`Class`), tools of MCP servers always count as acting, and "Never ask"
   (YOLO mode) is the only setting under which nothing asks. A subagent has
   nobody to ask, so what would need consent is refused to it. An agent that
-  runs in its own harness (Claude Code, Codex) decides there when to ask: the
+  runs in its own harness (Claude Code, Codex …) decides there when to ask: the
   policy selects the agent's mode and answers what it still asks
   (`wanted_mode` and `allowed_unasked` in `quark-ai/src/acp/turn.rs`), and
-  nothing else says yes on the user's behalf.
+  nothing else says yes on the user's behalf. An agent known by name is
+  started so that it asks (`quark-ai/src/acp/launch.rs`); one that cannot
+  (`KnownAgent::asks`, as Pi) works only in Agent mode under "Never ask".
 
 ## Repository map
 
@@ -210,8 +212,8 @@ arithmetic overflow panics as it would in a debug build of the interface:
   and shows what it is told (`AiEvent::Queue`, `AiEvent::Goal`,
   `TurnFinished { next }`), and never runs a queue of its own.
 - **An agent in its own harness is shown like the built-in one.** Claude
-  Code, Codex and any other agent that speaks the Agent Client Protocol go
-  through `quark-ai/src/acp`, which turns what the agent reports into the
+  Code, Codex, OpenCode and any other agent that speaks the Agent Client
+  Protocol go through `quark-ai/src/acp`, which turns what the agent reports into the
   same `AiEvent`s the built-in loop emits; the interface has one way of
   showing a conversation and does not ask which kind it is, except to offer
   the agent's own models, modes and slash commands. What an adapter writes

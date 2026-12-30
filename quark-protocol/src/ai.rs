@@ -57,6 +57,12 @@ impl ProviderKind {
 pub const AGENT_CLAUDE: &str = "claude-code";
 /// The preset of the agent that runs Codex.
 pub const AGENT_CODEX: &str = "codex";
+/// The preset of the agent that runs OpenCode.
+pub const AGENT_OPENCODE: &str = "opencode";
+/// The preset of the agent that runs Pi.
+pub const AGENT_PI: &str = "pi";
+/// The preset of the agent that runs Oh My Pi.
+pub const AGENT_OH_MY_PI: &str = "oh-my-pi";
 /// The model an agent is asked for when the choice is left to it.
 pub const AGENT_DEFAULT_MODEL: &str = "default";
 /// What the names of an agent's tool calls begin with: `agent_read`,
@@ -226,11 +232,11 @@ pub struct ProviderInput {
     pub command: String,
 }
 
-/// A coding agent Quark knows how to start (Claude Code, Codex), and what
-/// was found of it on this machine.
+/// A coding agent Quark knows how to start (Claude Code, Codex, OpenCode …),
+/// and what was found of it on this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AgentStatus {
-    /// The id of its preset: [`AGENT_CLAUDE`], [`AGENT_CODEX`].
+    /// The id of its preset: [`AGENT_CLAUDE`], [`AGENT_CODEX`] …
     pub id: String,
     pub name: String,
     /// The harness's own program (`claude`, `codex`) where it was found.
@@ -245,6 +251,10 @@ pub struct AgentStatus {
     /// Why it cannot be started, and what to install.
     #[serde(default)]
     pub problem: Option<String>,
+    /// What the user should know before using it, where there is something:
+    /// that it acts without asking.
+    #[serde(default)]
+    pub note: Option<String>,
     /// The provider that uses this agent, when there is one.
     #[serde(default)]
     pub provider_id: Option<String>,

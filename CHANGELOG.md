@@ -5,6 +5,40 @@ All notable changes to Quark are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Versions below 1.0
 are alpha quality.
 
+## 0.4.0 — 2026-12-30
+
+Three more coding agents work in Quark in their own harness, and models on
+Ollama servers can be told how hard to think.
+
+### Added
+
+- **OpenCode, Pi and Oh My Pi, in their own harness.** Quark looks for
+  `opencode`, `pi` and `omp` when it starts and adds each one it finds to the
+  assistant's providers, like Claude Code and Codex.
+  - OpenCode and Oh My Pi speak the Agent Client Protocol themselves. Left to
+    themselves they edit files without a word; Quark starts them so that they
+    ask, and your setting for what the assistant may do answers.
+  - Pi is reached through the adapter `pi-acp`. It has no way of asking before
+    it acts, so Quark sets it to work only in Agent mode with "Never ask".
+- **Reasoning effort for Ollama.** The effort menu offers the levels an Ollama
+  server lists for a model, by the names the model gives them. That goes for
+  Ollama on your machine, by its own or its OpenAI-compatible address, and for
+  Ollama Cloud. The lists are fetched when Quark starts.
+
+### Changed
+
+- The reasoning effort can be seen and set for every model. On "Model default"
+  nothing is said about it in requests to Ollama servers, where thinking used
+  to be switched on.
+
+### Fixed
+
+- An agent without a mode of its own for editing freely or for never asking
+  stayed in its planning mode after Ask mode was left.
+- An agent without a level called "default" kept the last effort chosen when
+  the choice was given back to the model.
+- What an Ollama server says when it fails in the middle of an answer is shown.
+
 ## 0.3.0 — 2026-12-30
 
 Quark gets better at what one does by hand: completion that knows the

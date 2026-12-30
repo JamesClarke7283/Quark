@@ -202,7 +202,7 @@ pub(crate) fn build_body(endpoint: &Endpoint, request: &ModelRequest) -> Result<
     })?;
 
     // Fields outside OpenAI's schema are added to the serialised request.
-    if let Some(effort) = request.effective_effort() {
+    if let Some(effort) = request.openai_effort() {
         body["reasoning_effort"] = Value::String(effort.to_owned());
     }
     for (index, field, text) in echoes {

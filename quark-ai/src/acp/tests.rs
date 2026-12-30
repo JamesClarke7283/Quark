@@ -29,9 +29,9 @@ use agent_client_protocol::{
 use parking_lot::Mutex;
 use quark_protocol::{
     ai::{
-        AGENT_CLAUDE, AGENT_CODEX, AiCommitRequest, AiEvent, AiMode, AiPart, AiSendRequest,
-        ApprovalPolicy, ChoiceKind, ProviderInput, ProviderKind, StopReason, ToolDecision,
-        ToolStatus,
+        AGENT_CLAUDE, AGENT_CODEX, AGENT_PI, AiCommitRequest, AiEvent, AiMode, AiPart,
+        AiSendRequest, ApprovalPolicy, ChoiceKind, ProviderInput, ProviderKind, StopReason,
+        ToolDecision, ToolStatus,
     },
     git::PendingChanges,
 };
@@ -65,6 +65,8 @@ struct Script {
     cwd: PathBuf,
     model: String,
     effort: String,
+    /// The levels it can think at, where they are not the usual ones.
+    levels: Option<Value>,
     /// What each session was told on top of the agent's own instructions,
     /// when it was opened.
     told: Vec<Option<String>>,
@@ -86,16 +88,20 @@ fn added(prompt: Option<&agent_client_protocol::v1::schema::SystemPrompt>) -> Op
 
 type Shared = Arc<Mutex<Script>>;
 
-fn settings(model: &str, effort: &str) -> Value {
+fn settings(script: &Script) -> Value {
+    let (model, effort) = (&script.model, &script.effort);
+    let levels = script.levels.clone().unwrap_or_else(|| {
+        json!([
+            { "value": "default", "name": "Default" },
+            { "value": "low", "name": "Low" }, { "value": "high", "name": "High" } ])
+    });
     json!([
         { "id": "model", "name": "Model", "category": "model", "type": "select",
           "currentValue": model, "options": [
             { "value": "default", "name": "Default (recommended)", "description": "Big" },
             { "value": "small", "name": "Small" } ] },
         { "id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
-          "currentValue": effort, "options": [
-            { "value": "default", "name": "Default" },
-            { "value": "low", "name": "Low" }, { "value": "high", "name": "High" } ] }
+          "currentValue": effort, "options": levels }
     ])
 }
 
@@ -331,7 +337,7 @@ async fn agent(script: Shared, reader: tokio::io::DuplexStream, writer: tokio::i
                     script.cwd = request.cwd;
                     let response: NewSessionResponse = serde_json::from_value(json!({
                         "sessionId": id, "modes": modes(),
-                        "configOptions": settings(&script.model, &script.effort)
+                        "configOptions": settings(&script)
                     }))
                     .unwrap();
                     responder.respond(response)
@@ -355,7 +361,7 @@ async fn agent(script: Shared, reader: tokio::io::DuplexStream, writer: tokio::i
                     script.told.push(added(request.system_prompt.as_ref()));
                     script.cwd = request.cwd;
                     let response: ResumeSessionResponse = serde_json::from_value(json!({
-                        "modes": modes(), "configOptions": settings(&script.model, &script.effort)
+                        "modes": modes(), "configOptions": settings(&script)
                     }))
                     .unwrap();
                     responder.respond(response)
@@ -389,7 +395,7 @@ async fn agent(script: Shared, reader: tokio::io::DuplexStream, writer: tokio::i
                     }
                     script.options.push((id, value));
                     let response: SetSessionConfigOptionResponse = serde_json::from_value(
-                        json!({ "configOptions": settings(&script.model, &script.effort) }),
+                        json!({ "configOptions": settings(&script) }),
                     )
                     .unwrap();
                     responder.respond(response)
@@ -599,7 +605,7 @@ fn outcome(events: &[AiEvent], call: &str) -> (ToolStatus, String, Option<String
 async fn agents_found_on_the_machine_are_added_and_one_removed_stays_removed() {
     let bench = Bench::new().await;
     let agents = bench.service.agents();
-    assert_eq!(agents.len(), 2);
+    assert_eq!(agents.len(), 5);
     let claude = &agents[0];
     assert_eq!(
         (claude.id.as_str(), claude.name.as_str()),
@@ -611,10 +617,14 @@ async fn agents_found_on_the_machine_are_added_and_one_removed_stays_removed() {
         Some("npx -y @agentclientprotocol/claude-agent-acp")
     );
     assert_eq!(claude.provider_id.as_deref(), Some(bench.provider.as_str()));
-    // Codex is not on this machine: it is known, and not added.
+    // The others are not on this machine: they are known, and not added.
     let codex = &agents[1];
     assert_eq!(codex.id, AGENT_CODEX);
-    assert!(codex.program.is_none() && codex.provider_id.is_none());
+    assert!(
+        agents[1..]
+            .iter()
+            .all(|agent| agent.program.is_none() && agent.provider_id.is_none())
+    );
     let providers = bench.service.providers();
     assert_eq!(providers.len(), 1);
     assert_eq!(providers[0].name, "Claude Code");
@@ -1198,6 +1208,121 @@ async fn an_agent_needs_a_folder_and_a_way_to_start() {
         error.contains("npm install -g @agentclientprotocol/codex-acp"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn without_a_level_chosen_an_agent_goes_back_to_its_own() {
+    let bench = Bench::new().await;
+    let session = bench.service.create_session(None).unwrap().id;
+    for effort in [Some("high"), None] {
+        let mut request = bench.request(&session, "hello", ApprovalPolicy::Ask);
+        request.effort = effort.map(str::to_owned);
+        bench.events.clear();
+        bench.service.send(request).await.unwrap();
+        bench.events.rest(&session).await;
+    }
+    let level = |value: &str| ("effort".to_owned(), value.to_owned());
+    assert_eq!(
+        bench.script.lock().options,
+        [level("high"), level("default")]
+    );
+
+    // One without a word for its own choice gets the level it began with.
+    let bench = Bench::new().await;
+    {
+        let mut script = bench.script.lock();
+        script.levels = Some(json!([
+            { "value": "off", "name": "Off" },
+            { "value": "low", "name": "Low" }, { "value": "high", "name": "High" } ]));
+        script.effort = "low".into();
+    }
+    let session = bench.service.create_session(None).unwrap().id;
+    for effort in [None, Some("high"), None] {
+        let mut request = bench.request(&session, "hello", ApprovalPolicy::Ask);
+        request.effort = effort.map(str::to_owned);
+        bench.events.clear();
+        bench.service.send(request).await.unwrap();
+        bench.events.rest(&session).await;
+    }
+    assert_eq!(bench.script.lock().options, [level("high"), level("low")]);
+}
+
+#[tokio::test]
+async fn an_agent_that_never_asks_works_only_where_nothing_is_to_be_asked() {
+    let bench = Bench::new().await;
+    let state = tempfile::tempdir().unwrap();
+    let service = Bench::service(
+        &state,
+        &bench.events,
+        &bench.host,
+        &bench.script,
+        &["pi", "npx"],
+    );
+    let pi = service
+        .save_provider(ProviderInput {
+            kind: ProviderKind::Agent,
+            preset_id: Some(AGENT_PI.into()),
+            enabled: true,
+            ..ProviderInput::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(pi.name, "Pi");
+    let session = service.create_session(None).unwrap().id;
+    for (mode, approval) in [
+        (AiMode::Ask, ApprovalPolicy::Auto),
+        (AiMode::Agent, ApprovalPolicy::Ask),
+        (AiMode::Agent, ApprovalPolicy::AutoEdit),
+    ] {
+        bench.events.clear();
+        service
+            .send(AiSendRequest {
+                provider_id: pi.id.clone(),
+                mode,
+                ..bench.request(&session, "hello", approval)
+            })
+            .await
+            .unwrap();
+        let (reason, error) = ending(&bench.events.rest(&session).await);
+        assert_eq!(reason, StopReason::Error);
+        assert!(error.unwrap().contains("Never ask"));
+    }
+    // Nor does it write a commit message: nothing would hold it back.
+    *bench.host.pending.lock() = Some(PendingChanges {
+        files: vec!["notes.txt".into()],
+        diff: "+++ b/notes.txt\n+new\n".into(),
+        ..PendingChanges::default()
+    });
+    let refused = service
+        .commit_message(AiCommitRequest {
+            provider_id: pi.id.clone(),
+            model: "default".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(refused.message.contains("without asking"), "{refused:?}");
+    assert!(bench.script.lock().launches.is_empty(), "never started");
+
+    // Where nothing is to be asked, it works like any other…
+    bench.events.clear();
+    service
+        .send(AiSendRequest {
+            provider_id: pi.id.clone(),
+            ..bench.request(&session, "take your time", ApprovalPolicy::Auto)
+        })
+        .await
+        .unwrap();
+    told(&bench.script, "to begin", |script| {
+        !script.prompts.is_empty()
+    })
+    .await;
+    assert_eq!(bench.script.lock().launches, ["npx -y pi-acp"]);
+    // …until the user wants to be asked again: then it is stopped.
+    service.set_approval(&session, ApprovalPolicy::Ask);
+    let (reason, error) = ending(&bench.events.rest(&session).await);
+    assert_eq!(reason, StopReason::Error);
+    assert!(error.unwrap().contains("Never ask"));
+    assert_eq!(bench.script.lock().cancelled, 1);
 }
 
 #[tokio::test]

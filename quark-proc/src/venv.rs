@@ -32,7 +32,9 @@ impl Venv {
     pub fn at(prefix: &Path) -> Option<Venv> {
         let config = fs::read_to_string(prefix.join("pyvenv.cfg")).ok()?;
         let names: &[&str] = if cfg!(windows) {
-            &["Scripts/python.exe", "bin/python.exe"]
+            // Shown to people and handed to language servers: written
+            // the way Windows writes paths.
+            &[r"Scripts\python.exe", r"bin\python.exe"]
         } else {
             &["bin/python", "bin/python3"]
         };

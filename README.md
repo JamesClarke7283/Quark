@@ -11,7 +11,7 @@
 
 ![Quark editing a Rust project, with the assistant open](assets/screenshots/editor.png)
 
-> **Alpha software.** This is version 0.5.0. It is usable, and it is young:
+> **Alpha software.** This is version 0.6.0. It is usable, and it is young:
 > expect rough edges, keep your work under version control, and please report
 > what breaks. See [What has been tested](#what-has-been-tested).
 
@@ -124,6 +124,9 @@ not an editor component, not a single npm package.
   terminals. Click **Python** at the right of the status bar to make one with
   uv, from a Python you have or one it downloads, and to add and remove
   packages.
+- **Dependencies.** Click the language at the right of the status bar to see
+  what a Rust, Go or JavaScript project depends on, and to add, remove and
+  update packages with Cargo, Go, or Bun, npm, pnpm, Yarn or Deno.
 - **An embedded browser** with tabs, for the web application you are working on
   and for everything else. The assistant can drive it too: open a page, click,
   type, read the console. Pin notes to what you see on the page and hand them
@@ -284,6 +287,35 @@ active. That puts its programs before all others, so it is done only for an
 environment that was made where it is now, never for one that came with a
 repository. **Settings → Terminal** switches it off for terminals.
 
+## Dependencies
+
+Click **Rust**, **Go**, **JavaScript** or **TypeScript** in the status bar,
+choose **Dependencies…** in the menu of a `Cargo.toml`, `go.mod` or
+`package.json` in the Explorer, or run **Dependencies: add, remove, update**
+from the command palette. The dialog lists what the project asks for with the
+version in use. In a folder with several projects you choose between them; the
+one of the file in view comes first.
+
+| Project                   | Add                        | Remove                          | Update all        | Download          |
+| ------------------------- | -------------------------- | ------------------------------- | ----------------- | ----------------- |
+| Rust                      | `cargo add`                | `cargo remove`                  | `cargo update`    | `cargo fetch`     |
+| Go                        | `go get`                   | `go get …@none`                 | `go get -u ./...` | `go mod download` |
+| JavaScript and TypeScript | `bun add`, `npm install` … | `bun remove`, `npm uninstall` … | `bun update` …    | `bun install` …   |
+
+- Several packages can be added at once, with versions as the tool writes them
+  (`serde@1`, `react@19`, `golang.org/x/text@latest`), and the command from a
+  package's page can be pasted whole. For Rust there is a field for features;
+  the address of a Git repository or a path adds a crate from there.
+- Packages can go among the development, build, optional or peer dependencies,
+  where the tool knows these.
+- A JavaScript project is changed with the tool its `packageManager` field or
+  its lock file names; without either, with the one of the runtime in use.
+- Go marks a module as indirect until something imports it. **Tidy** runs
+  `go mod tidy`, which also takes out what nothing imports yet.
+
+Each of these is a command in the Run log, where you see what it did and can
+stop it. Python projects have their own dialog, described above.
+
 ## The browser
 
 The browser panel works like any browser: click links, go back and forward,
@@ -299,9 +331,11 @@ with the folder. The file is yours: Quark lists it in `.quark/.gitignore`. When
 it was not written by Quark on your computer, its tabs are shown but their
 pages load only when you ask for them.
 
-Searches go to DuckDuckGo. To use another, set `"browser": {"search": "google"}`
-in Quark's `settings.json`; it can be `google`, `bing`, `brave`, `startpage` or
-`off`.
+Searches go to DuckDuckGo. **Settings → Browser** changes that, for every
+folder, to Google, Brave or an engine of your own: give the address of its
+results page with `%s` where the words go, such as
+`https://example.org/search?q=%s`. (`bing`, `startpage` and `off` can be set
+in `settings.json`, as `"browser": {"search": "bing"}`.)
 
 ## The assistant and your data
 
@@ -385,6 +419,11 @@ with the command that starts it.
 - **A conversation is a session of the agent's**, taken up again after a
   restart where the agent can do that. An agent that joins a conversation
   begun with another model is told what was said in it so far.
+- **You see when it compacts the conversation**: a line in the chat while the
+  agent sums it up and once it has, which opens to the summary where the agent
+  tells it (Claude Code, Codex and OpenCode do). Of an agent that says nothing,
+  as Oh My Pi, Quark notices afterwards that its context has suddenly become
+  much shorter, and says so then.
 - **What goes where.** Your messages and what the agent reads go to the
   agent's own service, under its terms, not through Quark's providers.
 
@@ -404,6 +443,16 @@ does (Codex, OpenCode, Pi, Oh My Pi). Claude Code reads `CLAUDE.md`; when a proj
 that its `CLAUDE.md` does not already bring along, Quark hands it over when
 the session opens. Files that Git ignores are nobody's instructions, and at
 most 32 KiB of one file is passed on.
+
+### Long conversations
+
+When a conversation outgrows the context window of the model, the built-in
+assistant leaves its oldest parts out of what it sends: first what tools
+returned long ago, then the oldest exchanges. The first message and the latest
+ones always stay. It does not write a summary in their place. A line in the
+chat says when this begins and when a good deal more is left out; you still see
+the whole conversation. An agent in its own harness has its own way of
+compacting, and that is shown in the same place.
 
 ### Subagents and task lists
 

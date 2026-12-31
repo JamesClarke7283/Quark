@@ -30,8 +30,8 @@ use parking_lot::Mutex;
 use quark_protocol::{
     ai::{
         AGENT_CLAUDE, AGENT_CODEX, AGENT_PI, AiCommitRequest, AiEvent, AiMode, AiPart,
-        AiSendRequest, ApprovalPolicy, ChoiceKind, ProviderInput, ProviderKind, StopReason,
-        ToolDecision, ToolStatus,
+        AiSendRequest, ApprovalPolicy, ChoiceKind, CompactionState, ProviderInput, ProviderKind,
+        StopReason, ToolDecision, ToolStatus,
     },
     git::PendingChanges,
 };
@@ -70,6 +70,8 @@ struct Script {
     /// What each session was told on top of the agent's own instructions,
     /// when it was opened.
     told: Vec<Option<String>>,
+    /// The client said it can show that a conversation is summed up.
+    shows_compaction: bool,
 }
 
 /// The text a client adds to the agent's instructions.
@@ -293,6 +295,33 @@ async fn play(
             { "name": "goal", "description": "Work until done", "input": { "hint": "what must be true" } } ] }),
         );
         say(&cx, &session, "Thought about it.");
+    } else if text.contains("sum it up") {
+        for update in [
+            json!({ "sessionUpdate": "compaction_update", "compactionId": "k1", "status": "in_progress" }),
+            json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "k1",
+                    "content": { "type": "text", "text": "We read " } }),
+            json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "k1",
+                    "content": { "type": "text", "text": "the notes." } }),
+            json!({ "sessionUpdate": "compaction_update", "compactionId": "k1", "status": "completed" }),
+            // How full the window is follows; it is not a second one.
+            json!({ "sessionUpdate": "usage_update", "used": 180_000, "size": 200_000 }),
+            json!({ "sessionUpdate": "usage_update", "used": 20_000, "size": 200_000 }),
+            json!({ "sessionUpdate": "compaction_update", "compactionId": "k2", "status": "in_progress" }),
+            json!({ "sessionUpdate": "compaction_update", "compactionId": "k2", "status": "failed",
+                    "error": "Not enough to sum up." }),
+            json!({ "sessionUpdate": "compaction_update", "compactionId": "k3", "status": "in_progress" }),
+        ] {
+            tell(&cx, &session, update);
+        }
+        say(&cx, &session, "Going on.");
+    } else if let Some((_, used)) = text.split_once("fill the window: ") {
+        let used: u64 = used.trim().parse().unwrap();
+        tell(
+            &cx,
+            &session,
+            json!({ "sessionUpdate": "usage_update", "used": used, "size": 200_000 }),
+        );
+        say(&cx, &session, "Noted.");
     } else if text.contains("commit message") {
         say(&cx, &session, "```\nAdd the notes\n```");
     } else {
@@ -309,7 +338,12 @@ async fn agent(script: Shared, reader: tokio::io::DuplexStream, writer: tokio::i
         .v1()
         .name("fake-agent")
         .on_receive_request(
-            async move |_: InitializeRequest, responder, _cx| {
+            {
+                let script = Arc::clone(&script);
+                async move |request: InitializeRequest, responder, _cx| {
+                let asked = serde_json::to_value(&request).unwrap();
+                script.lock().shows_compaction =
+                    asked["clientCapabilities"]["session"]["compaction"].is_object();
                 let response: InitializeResponse = serde_json::from_value(json!({
                     "protocolVersion": 1,
                     "agentCapabilities": { "sessionCapabilities": {
@@ -319,7 +353,7 @@ async fn agent(script: Shared, reader: tokio::io::DuplexStream, writer: tokio::i
                 }))
                 .unwrap();
                 responder.respond(response)
-            },
+            }},
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
@@ -1609,4 +1643,73 @@ async fn an_agent_that_reads_agents_md_itself_is_left_to_it() {
         "{}",
         script.prompts[1]
     );
+}
+
+/// What was told about making the conversation shorter, in order.
+fn compactions(events: &[AiEvent]) -> Vec<(CompactionState, String)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AiEvent::Compaction { compaction, .. } => {
+                Some((compaction.state, compaction.text.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agent_that_sums_the_conversation_up_is_seen_doing_it() {
+    let bench = Bench::new().await;
+    let (session, events) = bench.turn("sum it up", ApprovalPolicy::Ask).await;
+    assert!(
+        bench.script.lock().shows_compaction,
+        "an agent tells only a client that asks for it"
+    );
+    use CompactionState::{Done, Failed, Running};
+    assert_eq!(
+        compactions(&events),
+        [
+            (Running, String::new()),
+            (Done, "We read the notes.".to_owned()),
+            (Running, String::new()),
+            (Failed, "Not enough to sum up.".to_owned()),
+            (Running, String::new()),
+            // The agent finished its turn without a word about this one.
+            (Done, String::new()),
+        ]
+    );
+    let stored = bench.service.session(&session).unwrap();
+    let shown: Vec<&str> = stored.messages[1]
+        .parts
+        .iter()
+        .map(|part| match part {
+            AiPart::Compaction { compaction } => compaction.id.as_str(),
+            AiPart::Text { text } => text.as_str(),
+            _ => "",
+        })
+        .filter(|shown| !shown.is_empty())
+        .collect();
+    assert_eq!(shown, ["k1", "k2", "k3", "Going on."]);
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_say_so_is_known_by_its_window() {
+    let bench = Bench::new().await;
+    let (session, events) = bench
+        .turn("fill the window: 170000", ApprovalPolicy::Ask)
+        .await;
+    assert_eq!(compactions(&events), []);
+    // The session lives on between turns, and so does what it took.
+    for (used, seen) in [(176_000, 0), (30_000, 1), (45_000, 0), (12_000, 0)] {
+        bench.events.clear();
+        let text = format!("fill the window: {used}");
+        bench
+            .service
+            .send(bench.request(&session, &text, ApprovalPolicy::Ask))
+            .await
+            .unwrap();
+        let events = bench.events.rest(&session).await;
+        assert_eq!(compactions(&events).len(), seen, "at {used}");
+    }
 }

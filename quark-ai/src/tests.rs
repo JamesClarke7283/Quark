@@ -10,8 +10,8 @@ use quark_protocol::{
     ErrorKind,
     ai::{
         AiAttachment, AiCheckpoint, AiEvent, AiMode, AiPart, AiSendRequest, ApprovalPolicy,
-        AuthState, McpScope, McpServerInput, McpState, ProviderInput, ProviderKind, SkillScope,
-        StopReason, ToolDecision, ToolStatus,
+        AuthState, CompactionState, McpScope, McpServerInput, McpState, ProviderInput,
+        ProviderKind, SkillScope, StopReason, ToolDecision, ToolStatus,
     },
     events,
 };
@@ -158,6 +158,7 @@ fn shape(events: &[AiEvent]) -> Vec<&'static str> {
             AiEvent::ToolCall { .. } => "call",
             AiEvent::ToolStatus { .. } => "status",
             AiEvent::ToolResult { .. } => "result",
+            AiEvent::Compaction { .. } => "compaction",
             AiEvent::MessageFinished { .. } => "finished",
             AiEvent::TitleChanged { .. } => "title",
             AiEvent::MessagesRemoved { .. } => "removed",
@@ -1707,6 +1708,31 @@ async fn a_conversation_the_server_finds_too_long_is_cut_down_and_sent_again() {
     assert!(!accepted.contains("line 999"), "the old result is left out");
     assert!(accepted.len() < refused.len() / 2);
     assert!(accepted.contains("Read big.txt") && accepted.contains("And now?"));
+    // The user is told, once, and still is when the conversation is opened
+    // again; the model is not.
+    let shortened = |events: &[AiEvent]| -> Vec<u32> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AiEvent::Compaction { compaction, .. } => {
+                    assert_eq!(compaction.state, CompactionState::Shortened);
+                    Some(compaction.left_out)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(shortened(&events), [1]);
+    let stored = bench.service.session(&session).unwrap();
+    assert!(matches!(
+        &stored.messages.last().unwrap().parts[..],
+        [AiPart::Compaction { compaction }, AiPart::Text { .. }] if compaction.left_out == 1
+    ));
+    bench.server.enqueue("/v1/chat/completions", too_long());
+    bench.enqueue(&[delta(json!({ "content": "Still here." })), finish("stop")]);
+    let events = next("And again?").await;
+    assert_eq!(last(&events), (StopReason::Complete, None));
+    assert_eq!(shortened(&events), [0_u32; 0], "said once is enough");
 
     // A server that will not take the conversation however short it gets:
     // the user is told, after a bounded number of attempts.

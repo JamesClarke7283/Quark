@@ -17,6 +17,7 @@ use quark_protocol::{
         Annotations, BrowserBounds, BrowserDownload, BrowserState, BrowserTab, ConsoleEntry,
     },
     events,
+    settings::SearchEngine,
 };
 use quark_ui_kit::{
     ipc,
@@ -419,7 +420,7 @@ pub fn BrowserPanel() -> impl IntoView {
     let waiting = Memo::new(move |_| state.with(|state| state.waiting));
     let no_way_back = Signal::derive(move || state.with(|state| !state.can_go_back));
     let no_way_forward = Signal::derive(move || state.with(|state| !state.can_go_forward));
-    let zoom_menu = move |event: web_sys::MouseEvent| {
+    let page_menu = move |event: web_sys::MouseEvent| {
         let zoom = |steps: i32| {
             move || {
                 spawn(async move {
@@ -429,15 +430,34 @@ pub fn BrowserPanel() -> impl IntoView {
                 });
             }
         };
+        let empty = no_page.get_untracked();
+        let engine = app
+            .settings
+            .with_untracked(|settings| match settings.browser.search {
+                SearchEngine::Custom => "your own engine",
+                SearchEngine::Off => "nothing",
+                engine => engine.label(),
+            });
         let percent = state.with_untracked(|state| state.zoom.max(1));
         open_menu_for(
             app,
             &event,
             vec![
                 MenuItem::label(format!("Page zoom: {percent}%")),
-                MenuItem::action("Larger", zoom(1)).icon("zoom_in"),
-                MenuItem::action("Smaller", zoom(-1)).icon("zoom_out"),
-                MenuItem::action("Actual size", zoom(0)).icon("fit_screen"),
+                MenuItem::action("Larger", zoom(1))
+                    .icon("zoom_in")
+                    .disabled(empty),
+                MenuItem::action("Smaller", zoom(-1))
+                    .icon("zoom_out")
+                    .disabled(empty),
+                MenuItem::action("Actual size", zoom(0))
+                    .icon("fit_screen")
+                    .disabled(empty),
+                MenuItem::Separator,
+                MenuItem::action(format!("Search with {engine}\u{2026}"), move || {
+                    app.overlay.set(Overlay::Settings(SettingsSection::Browser));
+                })
+                .icon("search"),
             ],
         );
     };
@@ -510,7 +530,7 @@ pub fn BrowserPanel() -> impl IntoView {
                     }
                 />
             </div>
-            <IconButton icon="more_vert" label="Page zoom" small=true disabled=no_page on_click=zoom_menu />
+            <IconButton icon="more_vert" label="Zoom and search engine" small=true on_click=page_menu />
         </div>
         // The bar has its place also without one: the page must not move
         // each time another begins to load.

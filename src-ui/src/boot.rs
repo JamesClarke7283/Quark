@@ -373,6 +373,7 @@ fn install_keys(app: App) {
                         | Overlay::About
                         | Overlay::Documentation
                         | Overlay::Python
+                        | Overlay::Dependencies(_)
                 )
             {
                 return;

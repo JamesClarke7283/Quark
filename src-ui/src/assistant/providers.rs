@@ -481,6 +481,48 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
             }
         }
     });
+    let known = Memo::new(move |_| {
+        let needle = filter.get().trim().to_lowercase();
+        presets.with(|presets| {
+            presets
+                .iter()
+                .flatten()
+                // The agents have their places above.
+                .filter(|preset| !preset.kind.is_agent())
+                .filter(|preset| {
+                    needle.is_empty()
+                        || preset.name.to_lowercase().contains(&needle)
+                        || preset.id.contains(&needle)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    let version = RwSignal::new(0u64);
+    Effect::new(move |_| {
+        known.track();
+        version.update(|version| *version += 1);
+    });
+    let known_row = move |index: usize| {
+        let preset = known.with_untracked(|known| known.get(index).cloned())?;
+        let chosen = preset.clone();
+        Some(view! {
+            <button
+                type="button"
+                class="row state h-full w-full gap-3 text-left"
+                on:click=move |_| mode.set(Mode::Editing(Draft::from_preset(app, &chosen)))
+            >
+                <span class="min-w-0 flex-1">
+                    <span class="block truncate">{preset.name.clone()}</span>
+                    <span class="block truncate font-mono text-xs text-on-surface-variant">{preset.base_url.clone()}</span>
+                </span>
+                {preset.local.then(|| view! { <span class="badge bg-tertiary-container text-on-tertiary-container">"Local"</span> })}
+                <span class="flex-none text-xs text-on-surface-variant">
+                    {if preset.models.is_empty() { String::new() } else { plural(preset.models.len(), "model", "models") }}
+                </span>
+            </button>
+        })
+    };
     let custom = move |kind: ProviderKind, name: &'static str, url: &'static str| {
         let draft = Draft::new(app, kind);
         draft.name.set(name.to_owned());
@@ -594,44 +636,31 @@ fn Chooser(mode: RwSignal<Mode>) -> impl IntoView {
                 </button>
             </div>
             <TextField value=filter placeholder="Search known providers" icon="search" label="Search known providers" />
-            <div class="-mx-1 max-h-80 overflow-y-auto px-1">
-                {move || match presets.get() {
-                    None => view! { <div class="grid h-24 place-items-center"><Quarks /></div> }.into_any(),
-                    Some(list) => {
-                        let needle = filter.get().trim().to_lowercase();
-                        let found: Vec<ProviderPreset> = list
-                            .into_iter()
-                            // The agents have their places above.
-                            .filter(|preset| !preset.kind.is_agent())
-                            .filter(|preset| needle.is_empty() || preset.name.to_lowercase().contains(&needle) || preset.id.contains(&needle))
-                            .take(if needle.is_empty() { 40 } else { 80 })
-                            .collect();
-                        if found.is_empty() {
-                            return view! { <p class="px-2 py-3 text-sm text-on-surface-variant">"No known provider matches. Add it as an OpenAI-compatible server."</p> }
-                                .into_any();
+            <Show
+                when=move || presets.with(Option::is_some)
+                fallback=|| view! { <div class="grid h-24 place-items-center"><Quarks /></div> }
+            >
+                <Show
+                    when=move || known.with(|known| !known.is_empty())
+                    fallback=|| {
+                        view! {
+                            <p class="px-2 py-3 text-sm text-on-surface-variant">
+                                "No known provider matches. Add it as an OpenAI-compatible server."
+                            </p>
                         }
-                        found
-                            .into_iter()
-                            .map(|preset| {
-                                let chosen = preset.clone();
-                                view! {
-                                    <button type="button" class="row state h-auto w-full gap-3 py-1.5 text-left" on:click=move |_| mode.set(Mode::Editing(Draft::from_preset(app, &chosen)))>
-                                        <span class="min-w-0 flex-1">
-                                            <span class="block truncate">{preset.name.clone()}</span>
-                                            <span class="block truncate font-mono text-xs text-on-surface-variant">{preset.base_url.clone()}</span>
-                                        </span>
-                                        {preset.local.then(|| view! { <span class="badge bg-tertiary-container text-on-tertiary-container">"Local"</span> })}
-                                        <span class="flex-none text-xs text-on-surface-variant">
-                                            {if preset.models.is_empty() { String::new() } else { plural(preset.models.len(), "model", "models") }}
-                                        </span>
-                                    </button>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
                     }
-                }}
-            </div>
+                >
+                    <div class="-mx-1 flex h-80 flex-col" data-presets="">
+                        <VirtualList
+                            count=Signal::derive(move || known.with(Vec::len))
+                            version=version
+                            row_rem=3.25
+                            class="px-1"
+                            render=known_row
+                        />
+                    </div>
+                </Show>
+            </Show>
         </section>
     }
 }

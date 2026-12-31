@@ -82,6 +82,10 @@ pub(crate) struct Live {
     /// How hard the agent thought when the session was opened: what "no
     /// level chosen" goes back to where the agent has no word for that.
     pub level: Option<String>,
+    /// How many tokens the conversation took when the agent last said so.
+    pub used: Option<u64>,
+    /// The agent says by itself when it makes the conversation shorter.
+    pub tells_compaction: bool,
 }
 
 impl Live {
@@ -100,6 +104,8 @@ impl Live {
             options,
             modes,
             level,
+            used: None,
+            tells_compaction: false,
         }
     }
 }

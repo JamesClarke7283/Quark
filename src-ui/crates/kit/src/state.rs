@@ -435,6 +435,9 @@ pub enum Overlay {
     Documentation,
     /// The Python environment of the project in view.
     Python,
+    /// What a project depends on: that of this manifest, or of the file in
+    /// view.
+    Dependencies(Option<String>),
     About,
 }
 
@@ -460,6 +463,7 @@ pub enum SettingsSection {
     Terminal,
     Files,
     Languages,
+    Browser,
     SourceControl,
     Assistant,
     Providers,

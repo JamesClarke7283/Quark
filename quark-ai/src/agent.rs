@@ -9,8 +9,9 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use futures::future::join_all;
 use quark_protocol::{
     ai::{
-        ASK_TOOL, AiEvent, AiMessage, AiMode, AiPart, AiQuestion, AiRole, AiSendRequest, GoalState,
-        ProviderKind, StopReason, TokenUsage, ToolDecision, ToolResult, ToolStatus,
+        ASK_TOOL, AiCompaction, AiEvent, AiMessage, AiMode, AiPart, AiQuestion, AiRole,
+        AiSendRequest, CompactionState, GoalState, ProviderKind, StopReason, TokenUsage,
+        ToolDecision, ToolResult, ToolStatus,
     },
     settings::credit_line,
 };
@@ -25,6 +26,7 @@ use crate::{
     prompt::{self, DECLINED},
     providers::StoredProvider,
     service::{Inner, Waiting},
+    sessions::StoredSession,
     skills,
     store::{new_id, now_ms},
     tools::{self, Class, ToolContext, ToolOutcome},
@@ -78,6 +80,15 @@ fn shorten(text: &str, limit: usize) -> String {
     format!("{}…", cut.trim_end_matches(|c: char| !c.is_alphanumeric()))
 }
 
+/// Whether the user is to be told that `left_out` parts of the conversation
+/// are kept from the model, when they were last told of `told`.
+fn worth_telling(told: Option<u32>, left_out: u32) -> bool {
+    match told {
+        None => left_out > 0,
+        Some(told) => left_out >= told.saturating_mul(2).max(told.saturating_add(10)),
+    }
+}
+
 /// One tool call of a round.
 #[derive(Debug, Clone)]
 struct Call {
@@ -94,6 +105,8 @@ struct Round {
     text: String,
     reasoning: String,
     calls: Vec<Call>,
+    /// Said above what the model answered: it no longer gets everything.
+    shortened: Option<AiCompaction>,
 }
 
 impl Round {
@@ -144,6 +157,11 @@ impl Turn<'_> {
     ) {
         let root = self.root();
         let mut parts = Vec::new();
+        if let Some(compaction) = &round.shortened {
+            parts.push(AiPart::Compaction {
+                compaction: compaction.clone(),
+            });
+        }
         if !round.reasoning.is_empty() {
             parts.push(AiPart::Reasoning {
                 text: round.reasoning.clone(),
@@ -194,6 +212,47 @@ impl Turn<'_> {
         if let Err(error) = saved {
             log::error!("the conversation could not be saved: {}", error.message);
         }
+    }
+
+    /// Tell the user that the model no longer gets the whole conversation.
+    /// `known` is what was told in this very message already. Said once, and
+    /// again only when a good deal more has gone: a long conversation is
+    /// shortened anew for every request.
+    fn tell_shortened(
+        &self,
+        message_id: &str,
+        stored: &StoredSession,
+        known: Option<AiCompaction>,
+        left_out: usize,
+    ) -> Option<AiCompaction> {
+        let left_out = u32::try_from(left_out).unwrap_or(u32::MAX);
+        let told = known.as_ref().map(|known| known.left_out).or_else(|| {
+            let parts = stored.session.messages.iter().rev();
+            parts
+                .flat_map(|message| &message.parts)
+                .find_map(|part| match part {
+                    AiPart::Compaction { compaction }
+                        if compaction.state == CompactionState::Shortened =>
+                    {
+                        Some(compaction.left_out)
+                    }
+                    _ => None,
+                })
+        });
+        if !worth_telling(told, left_out) {
+            return known;
+        }
+        let compaction = AiCompaction {
+            id: format!("shortened-{message_id}"),
+            state: CompactionState::Shortened,
+            text: String::new(),
+            left_out,
+        };
+        self.emit(AiEvent::Compaction {
+            message_id: message_id.to_owned(),
+            compaction: compaction.clone(),
+        });
+        Some(compaction)
     }
 
     /// Record and announce where a tool call stands.
@@ -882,9 +941,12 @@ impl Turn<'_> {
                 model: model.id.clone(),
             });
             let mut retries = 0;
-            let mut round;
+            let mut round = Round::default();
             let completion = loop {
-                round = Round::default();
+                round = Round {
+                    shortened: round.shortened.take(),
+                    ..Round::default()
+                };
                 let can_act = self.request.mode == AiMode::Agent && model.tools && !tools_off;
                 // Both are looked at afresh in every round: a server the
                 // model just connected, or a skill it just wrote, is there
@@ -956,8 +1018,17 @@ impl Turn<'_> {
                     (Some(known), Some(learnt)) => Some(known.min(learnt)),
                     (known, learnt) => known.or(learnt),
                 };
-                if let Some(budget) = budget {
+                if let Some(budget) = budget
+                    && prompt::size(&messages) > budget
+                {
+                    let whole = messages.clone();
                     messages = prompt::fit(messages, budget);
+                    round.shortened = self.tell_shortened(
+                        &message_id,
+                        &stored,
+                        round.shortened.take(),
+                        prompt::left_out(&whole, &messages),
+                    );
                 }
                 let sent = prompt::size(&messages);
                 let request = ModelRequest {
@@ -1034,6 +1105,7 @@ impl Turn<'_> {
                             tokio::select! {
                                 () = tokio::time::sleep(wait) => continue,
                                 () = self.cancel.cancelled() => {
+                                    self.persist(&message_id, &round, None, None);
                                     self.emit(AiEvent::MessageFinished { message_id, usage: None });
                                     return (StopReason::Cancelled, None);
                                 }

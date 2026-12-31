@@ -96,6 +96,8 @@ pub fn apply(app: App) {
             .set(Overlay::Settings(SettingsSection::Providers)),
         Some("mcp") => app.overlay.set(Overlay::Settings(SettingsSection::Mcp)),
         Some("skills") => app.overlay.set(Overlay::Settings(SettingsSection::Skills)),
+        Some("browser") => app.overlay.set(Overlay::Settings(SettingsSection::Browser)),
+        Some("dependencies") => app.overlay.set(Overlay::Dependencies(None)),
         Some("python") => app.overlay.set(Overlay::Python),
         Some("about") => app.overlay.set(Overlay::About),
         _ => {}

@@ -11,6 +11,7 @@ pub mod ai;
 pub mod app;
 pub mod browser;
 pub mod debug;
+pub mod dependencies;
 pub mod files;
 pub mod git;
 pub mod lang;

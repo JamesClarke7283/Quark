@@ -5,9 +5,9 @@
 
 use leptos::{html, prelude::*};
 use quark_protocol::ai::{
-    AGENT_PLAN_TOOL, AGENT_TOOL_PREFIX, ASK_TOOL, AiAnswer, AiAttachment, AiChoice, AiMode, AiPart,
-    AiQuestion, AiRole, AiSendRequest, ApprovalPolicy, GoalState, ToolDecision, ToolResult,
-    ToolStatus,
+    AGENT_PLAN_TOOL, AGENT_TOOL_PREFIX, ASK_TOOL, AiAnswer, AiAttachment, AiChoice, AiCompaction,
+    AiMode, AiPart, AiQuestion, AiRole, AiSendRequest, ApprovalPolicy, CompactionState, GoalState,
+    ToolDecision, ToolResult, ToolStatus,
 };
 use quark_ui_kit::{
     prelude::*,
@@ -29,6 +29,119 @@ use super::{
     mention::{self, Item, Kind, MentionList, Trigger},
     use_assistant,
 };
+
+/// What the line about a compaction says.
+fn compaction_label(state: CompactionState) -> &'static str {
+    match state {
+        CompactionState::Running => "Compacting the conversation…",
+        CompactionState::Done => "Conversation compacted",
+        CompactionState::Shortened => "Older messages left out",
+        CompactionState::Failed => "The conversation could not be compacted",
+        CompactionState::Cancelled => "Compacting was stopped",
+    }
+}
+
+/// What it says when it is opened.
+fn compaction_details(compaction: &AiCompaction) -> String {
+    match compaction.state {
+        CompactionState::Shortened => format!(
+            "The conversation no longer fits this model's context window, so the model answers \
+             without its oldest parts: {} at this point, more as it grows. You still see all of \
+             it here. A new conversation starts with an empty window.",
+            plural(
+                compaction.left_out as usize,
+                "message or tool result",
+                "messages and tool results"
+            )
+        ),
+        _ => compaction.text.trim().to_owned(),
+    }
+}
+
+/// The line across the conversation where it was made shorter for the model.
+#[component]
+fn CompactionRow(
+    /// The message and the place in it: what is open is remembered by that.
+    key: (String, usize),
+    compaction: AiCompaction,
+) -> impl IntoView {
+    let assistant = use_assistant();
+    let id = key.0.clone();
+    let stored = compaction.state;
+    // One that was going on when Quark was closed goes on no more.
+    let state = Memo::new(move |_| {
+        let under_way = assistant.busy.get()
+            && assistant
+                .messages
+                .with(|messages| messages.last().is_some_and(|last| last.id == id));
+        match stored {
+            CompactionState::Running if !under_way => CompactionState::Cancelled,
+            stored => stored,
+        }
+    });
+    let details = compaction_details(&compaction);
+    // Why it failed is said at once, the rest when asked for.
+    let failed = stored == CompactionState::Failed;
+    let details_empty = details.is_empty();
+    let toggle_key = key.clone();
+    let open = Signal::derive(move || {
+        failed && !details_empty || assistant.reasoning_open.with(|set| set.contains(&key))
+    });
+    let heading = move || {
+        let icon = match state.get() {
+            CompactionState::Running => view! { <Spinner class="text-primary" /> }.into_any(),
+            CompactionState::Failed => {
+                view! { <span class="icon text-[1rem] text-error" aria-hidden="true">"error"</span> }.into_any()
+            }
+            _ => view! { <span class="icon text-[1rem]" aria-hidden="true">"unfold_less"</span> }.into_any(),
+        };
+        view! {
+            {icon}
+            <span role="status">{compaction_label(state.get())}</span>
+        }
+    };
+    let rule = || view! { <span class="h-px min-w-3 flex-1 bg-outline-variant" aria-hidden="true"></span> };
+    view! {
+        <div class="text-xs text-on-surface-variant" data-compaction="">
+            <div class="flex items-center gap-2">
+                {rule()}
+                {if details_empty || failed {
+                    view! { <span class="flex items-center gap-1.5 py-0.5">{heading}</span> }.into_any()
+                } else {
+                    view! {
+                        <button
+                            type="button"
+                            class="state flex cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5"
+                            aria-expanded=move || if open.get() { "true" } else { "false" }
+                            on:click=move |_| {
+                                let key = toggle_key.clone();
+                                assistant.reasoning_open.update(|set| {
+                                    if !set.remove(&key) {
+                                        set.insert(key);
+                                    }
+                                });
+                            }
+                        >
+                            {heading}
+                            <span
+                                class="icon text-[1rem] transition-transform"
+                                style:transform=move || if open.get() { "rotate(90deg)" } else { "none" }
+                                aria-hidden="true"
+                            >
+                                "chevron_right"
+                            </span>
+                        </button>
+                    }
+                        .into_any()
+                }}
+                {rule()}
+            </div>
+            <Show when=move || open.get()>
+                <div class="selectable mt-1 rounded-lg bg-surface-container px-3 py-2 whitespace-pre-wrap">{details.clone()}</div>
+            </Show>
+        </div>
+    }
+}
 
 /// The icon that stands for a tool.
 fn tool_icon(name: &str) -> &'static str {
@@ -1034,6 +1147,10 @@ fn MessageView(message: Message) -> impl IntoView {
                                 _ => view! { <ToolCard call_id=call_id name=name args=args summary=summary status=status result=result /> }.into_any(),
                             }
                         }
+                        AiPart::Compaction { compaction } => {
+                            let key = (message_id.get_value(), index);
+                            view! { <CompactionRow key=key compaction=compaction /> }.into_any()
+                        }
                         AiPart::Attachment { .. } => ().into_any(),
                     })
                     .collect_view()
@@ -1109,7 +1226,7 @@ fn model_menu(app: App, assistant: Assistant, event: &web_sys::MouseEvent) {
                 .icon("refresh"),
             );
         }
-        for model in provider.models.iter().take(40) {
+        for model in &provider.models {
             let (provider_id, model_id) = (provider.id.clone(), model.id.clone());
             let checked = chosen
                 .as_ref()
@@ -1122,14 +1239,21 @@ fn model_menu(app: App, assistant: Assistant, event: &web_sys::MouseEvent) {
                         settings.ai.model = Some(model_id);
                     });
                 })
-                .checked(checked),
+                .checked(checked)
+                .terms(model.id.clone()),
             );
         }
     }
-    items.push(
-        MenuItem::action("Manage providers\u{2026}", move || open_providers(app)).icon("hub"),
+    open_list_for(
+        app,
+        event,
+        items,
+        MenuSearch {
+            placeholder: "Search models".to_owned(),
+            pinned: MenuItem::action("Manage providers\u{2026}", move || open_providers(app))
+                .icon("hub"),
+        },
     );
-    open_menu_for(app, event, items);
 }
 
 #[component]
@@ -1949,25 +2073,9 @@ pub fn AssistantPanel() -> impl IntoView {
     });
     let history = move |event: web_sys::MouseEvent| {
         let current = assistant.session_id.get_untracked();
-        let mut items =
-            vec![MenuItem::action("New chat", move || assistant.new_chat()).icon("add")];
-        let sessions = assistant.sessions.get_untracked();
-        if !sessions.is_empty() {
-            items.push(MenuItem::label("Recent"));
-        }
-        for session in sessions.into_iter().take(15) {
-            let id = session.id.clone();
-            items.push(
-                MenuItem::action(session.title.clone(), move || {
-                    assistant.open(app, id.clone())
-                })
-                .checked(current.as_deref() == Some(session.id.as_str()))
-                .titled(format_ago(session.updated_ms as i64)),
-            );
-        }
-        if let Some(current) = current {
+        let mut items = Vec::new();
+        if let Some(current) = current.clone() {
             let renamed = current.clone();
-            items.push(MenuItem::Separator);
             items.push(
                 MenuItem::action("Rename this conversation\u{2026}", move || {
                     let id = renamed.clone();
@@ -1999,7 +2107,23 @@ pub fn AssistantPanel() -> impl IntoView {
                 .danger(),
             );
         }
-        open_menu_for(app, &event, items);
+        let sessions = assistant.sessions.get_untracked();
+        if !sessions.is_empty() {
+            items.push(MenuItem::label("Recent"));
+        }
+        for session in sessions {
+            let id = session.id.clone();
+            items.push(
+                MenuItem::action(session.title, move || assistant.open(app, id.clone()))
+                    .checked(current.as_deref() == Some(session.id.as_str()))
+                    .keys(Some(format_ago(session.updated_ms as i64))),
+            );
+        }
+        let search = MenuSearch {
+            placeholder: "Search conversations".to_owned(),
+            pinned: MenuItem::action("New chat", move || assistant.new_chat()).icon("add"),
+        };
+        open_list_for(app, &event, items, search);
     };
     let title = Signal::derive(move || {
         let title = assistant.title.get();

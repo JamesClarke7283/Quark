@@ -193,6 +193,13 @@ pub fn register(app: App) {
         )
         .icon("keyboard"),
         Command::new(
+            "settings.browser",
+            "Settings",
+            "Browser search engine",
+            overlay(Overlay::Settings(SettingsSection::Browser)),
+        )
+        .icon("travel_explore"),
+        Command::new(
             "settings.providers",
             "Settings",
             "Assistant providers",
@@ -230,6 +237,12 @@ pub fn register(app: App) {
             .keys("Shift+F1"),
         Command::new("python.environment", "Python", "Python environment", overlay(Overlay::Python))
             .icon("deployed_code"),
+        Command::new("dependencies.manage", "Project", "Dependencies: add, remove, update", move || {
+            let of_file = app.active_path_untracked();
+            let dialog = of_file.and_then(|path| crate::dependencies::dialog_for(&path));
+            app.overlay.set(dialog.unwrap_or(Overlay::Dependencies(None)));
+        })
+        .icon("package_2"),
         Command::new("app.about", "Help", "About Quark", overlay(Overlay::About)).icon("info"),
         Command::new("app.fullscreen", "View", "Toggle full screen", || {
             spawn(async {

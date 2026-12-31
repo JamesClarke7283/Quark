@@ -44,6 +44,18 @@ fn PythonItem() -> impl IntoView {
     }
 }
 
+/// The language of a file whose project lists what it depends on. Opens
+/// that list.
+#[component]
+fn ProjectItem(#[prop(into)] language: String, dialog: Overlay) -> impl IntoView {
+    let app = use_app();
+    view! {
+        <StatusItem tip="Dependencies of the project" on_click=move |_| app.overlay.set(dialog.clone())>
+            <span class="font-[620] text-on-surface">{language}</span>
+        </StatusItem>
+    }
+}
+
 #[component]
 pub fn StatusBar() -> impl IntoView {
     let app = use_app();
@@ -282,6 +294,11 @@ pub fn StatusBar() -> impl IntoView {
                             <span class="px-1.5" data-tip="Line endings" data-tip-side="top">{cursor.eol.label()}</span>
                             {if cursor.language == Language::Python.display_name() {
                                 view! { <PythonItem /> }.into_any()
+                            } else if let Some(dialog) = app
+                                .active_path()
+                                .and_then(|path| crate::dependencies::dialog_for(&path))
+                            {
+                                view! { <ProjectItem language=cursor.language.clone() dialog=dialog /> }.into_any()
                             } else {
                                 view! {
                                     <span class="px-1.5 font-[620] text-on-surface" data-tip="Language" data-tip-side="top">

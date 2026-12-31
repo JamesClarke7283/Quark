@@ -37,7 +37,7 @@ use quark_protocol::{
         PageAnnotation, SavedTabs,
     },
     events,
-    settings::SearchEngine,
+    settings::BrowserSettings,
 };
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
@@ -469,18 +469,18 @@ fn no_page() -> Error {
 }
 
 /// What the user typed into the address field as an address: an address, or
-/// the page on which `engine` answers.
-pub fn find_address(typed: &str, engine: SearchEngine) -> Result<tauri::Url> {
+/// the page on which the search engine answers.
+pub fn find_address(typed: &str, settings: &BrowserSettings) -> Result<tauri::Url> {
     let typed = typed.trim();
     if typed.is_empty() || reads_like_address(typed) {
         return normalize_url(typed);
     }
-    let Some((page, parameter)) = engine.results() else {
+    let Some(page) = settings.results(typed)? else {
         return Err(Error::invalid(format!(
             "\u{201c}{typed}\u{201d} is not a web address."
         )));
     };
-    tauri::Url::parse_with_params(page, [(parameter, typed)])
+    page.parse()
         .map_err(|error| failed("search for that", error))
 }
 
@@ -1103,8 +1103,13 @@ mod pane {
         }
 
         /// Open what the user typed: an address, or words to search for.
-        pub fn look_up(&self, app: &AppHandle, typed: &str, engine: SearchEngine) -> Result<()> {
-            self.go_to(app, find_address(typed, engine)?)
+        pub fn look_up(
+            &self,
+            app: &AppHandle,
+            typed: &str,
+            settings: &BrowserSettings,
+        ) -> Result<()> {
+            self.go_to(app, find_address(typed, settings)?)
         }
 
         /// Open `target` in the tab in front. The first page of a tab
@@ -1649,7 +1654,12 @@ mod pane {
             unavailable()
         }
 
-        pub fn look_up(&self, _app: &AppHandle, _typed: &str, _engine: SearchEngine) -> Result<()> {
+        pub fn look_up(
+            &self,
+            _app: &AppHandle,
+            _typed: &str,
+            _settings: &BrowserSettings,
+        ) -> Result<()> {
             unavailable()
         }
 
@@ -1815,6 +1825,8 @@ fn format_snapshot(page: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use quark_protocol::settings::SearchEngine;
+
     use super::*;
 
     #[test]
@@ -1845,7 +1857,7 @@ mod tests {
     #[test]
     fn what_is_typed_is_an_address_or_searched_for() {
         let find = |typed: &str| {
-            find_address(typed, SearchEngine::DuckDuckGo)
+            find_address(typed, &BrowserSettings::default())
                 .unwrap()
                 .to_string()
         };
@@ -1863,9 +1875,9 @@ mod tests {
         }
         for (typed, query) in [
             ("rust", "rust"),
-            ("how to exit vim", "how+to+exit+vim"),
-            ("c++ & rust", "c%2B%2B+%26+rust"),
-            ("what is 1.5", "what+is+1.5"),
+            ("how to exit vim", "how%20to%20exit%20vim"),
+            ("c++ & rust", "c%2B%2B%20%26%20rust"),
+            ("what is 1.5", "what%20is%201.5"),
             ("1.5", "1.5"),
             ("Vec::new", "Vec%3A%3Anew"),
             ("foo.bar()", "foo.bar%28%29"),
@@ -1877,14 +1889,23 @@ mod tests {
                 "{typed}"
             );
         }
-        assert!(find_address("rust", SearchEngine::Off).is_err());
-        assert!(find_address("file:///etc/passwd", SearchEngine::Google).is_err());
+        let with = |search| BrowserSettings {
+            search,
+            custom: "example.org/find/%s?all".into(),
+        };
+        assert!(find_address("file:///etc/passwd", &with(SearchEngine::Google)).is_err());
         for engine in SearchEngine::ALL {
             assert_eq!(
-                find_address("a b", engine).is_ok(),
+                find_address("a b", &with(engine)).is_ok(),
                 engine != SearchEngine::Off
             );
         }
+        assert_eq!(
+            find_address("a/b", &with(SearchEngine::Custom))
+                .unwrap()
+                .as_str(),
+            "https://example.org/find/a%2Fb?all"
+        );
     }
 
     #[test]

@@ -16,7 +16,9 @@ mod state;
 use quark_protocol::events;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
-use commands::{ai, app, browser as pane, debug, files, git, lang, python, run, term, workspace};
+use commands::{
+    ai, app, browser as pane, debug, dependencies, files, git, lang, python, run, term, workspace,
+};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -164,6 +166,9 @@ pub fn run() {
             python::python_packages,
             python::python_task,
             python::python_changed,
+            dependencies::dependency_projects,
+            dependencies::dependencies_of,
+            dependencies::dependency_task,
             run::run_targets,
             run::task_run,
             run::task_stop,

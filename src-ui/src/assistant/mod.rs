@@ -709,6 +709,27 @@ impl Assistant {
                     });
                 }
             }
+            AiEvent::Compaction {
+                message_id,
+                compaction,
+            } => {
+                if let Some(parts) = parts_of(&message_id) {
+                    parts.update(|parts| {
+                        let known = parts.iter_mut().find_map(|part| match part {
+                            AiPart::Compaction { compaction: known }
+                                if known.id == compaction.id =>
+                            {
+                                Some(known)
+                            }
+                            _ => None,
+                        });
+                        match known {
+                            Some(known) => *known = compaction,
+                            None => parts.push(AiPart::Compaction { compaction }),
+                        }
+                    });
+                }
+            }
             AiEvent::MessageFinished { message_id, usage } => {
                 if let Some(usage) = usage {
                     self.usage.update(|total| total.add(usage));

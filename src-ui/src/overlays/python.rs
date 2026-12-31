@@ -108,7 +108,7 @@ pub(super) fn PythonDialog() -> impl IntoView {
                             {configured.map(|configured| view! { <Configured configured /> })}
                             <Current project=project.clone() changing />
                             {(!has_uv).then(|| view! { <MissingUv /> })}
-                            <Progress />
+                            <Progress busy=python.busy failed=python.failed />
                             <Show when=move || has_uv && (missing || changing.get())>
                                 <Create project=form.clone() changing />
                             </Show>
@@ -218,15 +218,17 @@ fn MissingUv() -> impl IntoView {
 
 /// What is being done, or what went wrong. The output is in the run log.
 #[component]
-fn Progress() -> impl IntoView {
+pub(super) fn Progress(
+    busy: RwSignal<Option<(u32, String)>>,
+    failed: RwSignal<Option<String>>,
+) -> impl IntoView {
     let app = use_app();
-    let python = use_python();
     let output = move || {
         app.overlay.set(Overlay::None);
         app.reveal_panel(PanelId::RunLog);
     };
     move || {
-        if let Some((run, label)) = python.busy.get() {
+        if let Some((run, label)) = busy.get() {
             return Some(
                 view! {
                     <div class="flex items-center gap-3 text-sm" role="status">
@@ -239,7 +241,7 @@ fn Progress() -> impl IntoView {
                 .into_any(),
             );
         }
-        python.failed.get().map(|label| {
+        failed.get().map(|label| {
             view! {
                 <div class="flex items-center gap-3 text-sm text-error" role="alert">
                     <Icon name="error" />

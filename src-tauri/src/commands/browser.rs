@@ -41,8 +41,8 @@ pub async fn browser_set_bounds(
 /// address, or words for the search engine from the settings.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn browser_navigate(app: AppHandle, state: App<'_>, url: String) -> Result<()> {
-    let engine = state.settings.read().browser.search;
-    state.browser.look_up(&app, &url, engine)
+    let settings = state.settings.read().browser.clone();
+    state.browser.look_up(&app, &url, &settings)
 }
 
 /// Open an empty tab in front of the others.

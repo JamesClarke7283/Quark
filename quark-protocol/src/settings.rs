@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Pos,
+    Error, Pos, Result,
     ai::{AiMode, ApprovalPolicy},
     debug::SourceBreakpoint,
 };
@@ -480,37 +480,114 @@ pub enum SearchEngine {
     Bing,
     Brave,
     Startpage,
+    /// The one whose address is in [`BrowserSettings::custom`].
+    Custom,
     /// Nowhere: only addresses are accepted.
     Off,
 }
 
 impl SearchEngine {
-    pub const ALL: [SearchEngine; 6] = [
+    pub const ALL: [SearchEngine; 7] = [
         SearchEngine::DuckDuckGo,
         SearchEngine::Google,
         SearchEngine::Bing,
         SearchEngine::Brave,
         SearchEngine::Startpage,
+        SearchEngine::Custom,
         SearchEngine::Off,
     ];
 
-    /// The results page, and the name of the parameter that takes the words.
-    pub fn results(self) -> Option<(&'static str, &'static str)> {
+    pub fn label(self) -> &'static str {
         match self {
-            SearchEngine::DuckDuckGo => Some(("https://duckduckgo.com/", "q")),
-            SearchEngine::Google => Some(("https://www.google.com/search", "q")),
-            SearchEngine::Bing => Some(("https://www.bing.com/search", "q")),
-            SearchEngine::Brave => Some(("https://search.brave.com/search", "q")),
-            SearchEngine::Startpage => Some(("https://www.startpage.com/sp/search", "query")),
-            SearchEngine::Off => None,
+            SearchEngine::DuckDuckGo => "DuckDuckGo",
+            SearchEngine::Google => "Google",
+            SearchEngine::Bing => "Bing",
+            SearchEngine::Brave => "Brave",
+            SearchEngine::Startpage => "Startpage",
+            SearchEngine::Custom => "Custom",
+            SearchEngine::Off => "None",
         }
     }
+}
+
+/// What stands for the words in the address of a search engine.
+const WORDS: &str = "%s";
+
+/// Make what was typed the address of a search engine: one of the web, with
+/// `%s` where the words go. `example.org/?q=` will do.
+pub fn search_address(typed: &str) -> Result<String> {
+    let typed = typed.trim();
+    let mut address = if typed.contains("://") {
+        typed.to_owned()
+    } else {
+        format!("https://{typed}")
+    };
+    if !address.contains(WORDS) && address.ends_with('=') {
+        address.push_str(WORDS);
+    }
+    let rest = ["https://", "http://"].iter().find_map(|scheme| {
+        let head = address.get(..scheme.len())?;
+        head.eq_ignore_ascii_case(scheme)
+            .then(|| &address[scheme.len()..])
+    });
+    let Some(rest) = rest else {
+        return Err(Error::invalid(
+            "The address of a search engine begins with https:// or http://.",
+        ));
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || host.contains(WORDS) || address.contains(char::is_whitespace) {
+        return Err(Error::invalid("That is not a web address."));
+    }
+    if !address.contains(WORDS) {
+        return Err(Error::invalid(
+            "Put %s where the words go, as in https://example.org/search?q=%s.",
+        ));
+    }
+    Ok(address)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserSettings {
     pub search: SearchEngine,
+    /// The address of the custom search engine, with `%s` for the words.
+    pub custom: String,
+}
+
+impl BrowserSettings {
+    /// The address that answers `words`; `None` when nothing is to be
+    /// searched for.
+    pub fn results(&self, words: &str) -> Result<Option<String>> {
+        let address = match self.search {
+            SearchEngine::DuckDuckGo => "https://duckduckgo.com/?q=%s",
+            SearchEngine::Google => "https://www.google.com/search?q=%s",
+            SearchEngine::Bing => "https://www.bing.com/search?q=%s",
+            SearchEngine::Brave => "https://search.brave.com/search?q=%s",
+            SearchEngine::Startpage => "https://www.startpage.com/sp/search?query=%s",
+            SearchEngine::Custom if self.custom.trim().is_empty() => {
+                return Err(Error::invalid(
+                    "Your own search engine has no address yet. Enter it in the settings, under Browser.",
+                ));
+            }
+            SearchEngine::Custom => &search_address(&self.custom).map_err(|error| {
+                Error::invalid(format!(
+                    "Your own search engine does not work. {} Change it in the settings, under Browser.",
+                    error.message
+                ))
+            })?,
+            SearchEngine::Off => return Ok(None),
+        };
+        let mut escaped = String::with_capacity(words.len());
+        for byte in words.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                escaped.push(char::from(byte));
+            } else {
+                escaped.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        Ok(Some(address.replace(WORDS, &escaped)))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -822,6 +899,53 @@ mod tests {
             EditorSettings::default().font_size
         );
         assert_eq!(partial.layout, Layout::default());
+    }
+
+    #[test]
+    fn any_search_engine_with_a_place_for_the_words_will_do() {
+        for (typed, address) in [
+            (
+                "https://kagi.com/search?q=%s",
+                "https://kagi.com/search?q=%s",
+            ),
+            (" example.org/?q= ", "https://example.org/?q=%s"),
+            (
+                "http://localhost:8080/%s/all",
+                "http://localhost:8080/%s/all",
+            ),
+        ] {
+            assert_eq!(search_address(typed).unwrap(), address);
+        }
+        for wrong in [
+            "",
+            "example.org",
+            "%s.example.org/",
+            "file:///%s",
+            "javascript://x/%s",
+            "https:///%s",
+            "example.org/a b?q=%s",
+        ] {
+            assert!(search_address(wrong).is_err(), "{wrong}");
+        }
+        let mut settings = BrowserSettings {
+            search: SearchEngine::Custom,
+            ..BrowserSettings::default()
+        };
+        assert!(
+            settings
+                .results("a")
+                .unwrap_err()
+                .message
+                .contains("settings")
+        );
+        settings.custom = "https://example.org/?q=%s".into();
+        assert_eq!(
+            settings.results("a+b \u{e9}").unwrap().as_deref(),
+            Some("https://example.org/?q=a%2Bb%20%C3%A9")
+        );
+        // Files written before there was a custom one keep their choice.
+        let old: Settings = serde_json::from_str(r#"{"browser":{"search":"brave"}}"#).unwrap();
+        assert_eq!(old.browser.search, SearchEngine::Brave);
     }
 
     #[test]

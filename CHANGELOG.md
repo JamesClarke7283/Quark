@@ -5,6 +5,35 @@ All notable changes to Quark are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Versions below 1.0
 are alpha quality.
 
+## 0.6.0 — 2026-12-31
+
+Rust, Go and JavaScript projects get what Python projects have: a place to
+add and remove packages. Lists of models have no end any more.
+
+### Added
+
+- **Dependencies** of Rust, Go, JavaScript and TypeScript projects: click the
+  language at the right of the status bar, or choose **Dependencies…** in the
+  menu of a `Cargo.toml`, `go.mod` or `package.json`. Packages are added,
+  removed and updated with the project's own tool: Cargo, Go, Bun, npm, pnpm,
+  Yarn or Deno.
+- **A choice of search engine** for the browser panel, in **Settings →
+  Browser**: DuckDuckGo, Google, Brave, or your own by its address. It applies
+  to every folder.
+- **Search in the list of models**, by name, identifier or provider.
+- **The conversation shows when it is compacted**: a line where an agent in its
+  own harness sums it up, while it does and after, with the summary when the
+  agent tells it. The built-in assistant says when a conversation has outgrown
+  the model and its oldest parts are left out.
+
+### Fixed
+
+- The list of models stopped at 40 for each provider. It shows them all,
+  however many there are, and so does the list of known providers.
+- The list of earlier conversations showed when each was last used, but not its
+  title, and only the latest 15. It shows both, for all of them, and can be
+  searched when it is long.
+
 ## 0.5.0 — 2026-12-30
 
 Python projects get an environment of their own from inside Quark, and the

@@ -11,6 +11,7 @@
 //! running anything, and [`TestRunner`] runs them and reports each result.
 
 mod config;
+mod dependencies;
 mod environment;
 mod go;
 mod js;
@@ -35,6 +36,7 @@ use quark_protocol::{
 };
 
 pub use config::{load_tasks_file, tasks_file_template};
+pub use dependencies::{dependencies, dependency_projects, dependency_task};
 pub use environment::{
     activate_environment, python_packages, python_project, python_task, python_versions,
 };

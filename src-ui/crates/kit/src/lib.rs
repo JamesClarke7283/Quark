@@ -39,7 +39,9 @@ pub mod prelude {
             field::TextField,
             icon::{FileBadge, Icon, SymbolBadge},
             list::VirtualList,
-            menu::{MenuItem, context_menu, open_menu_at, open_menu_for},
+            menu::{
+                MenuItem, MenuSearch, context_menu, open_list_for, open_menu_at, open_menu_for,
+            },
             misc::{EmptyState, Kbd, PanelHeader, Quarks, Spinner},
             toast::Toast,
         },

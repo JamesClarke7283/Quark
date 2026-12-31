@@ -23,6 +23,7 @@ pub mod ai;
 pub mod browser;
 pub mod common;
 pub mod debug;
+pub mod dependencies;
 pub mod events;
 pub mod fs;
 pub mod git;

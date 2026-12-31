@@ -17,6 +17,7 @@ mod commands;
 mod debugger;
 #[cfg(feature = "demo")]
 mod demo;
+mod dependencies;
 mod editor;
 mod markdown;
 mod overlays;
@@ -54,6 +55,7 @@ pub fn Root() -> impl IntoView {
     panels::browser::BrowserStore::provide(app);
     debugger::Debugger::provide(app);
     python::Python::provide(app);
+    dependencies::Dependencies::provide(app);
     assistant::Assistant::provide(app);
     boot::start(app);
 

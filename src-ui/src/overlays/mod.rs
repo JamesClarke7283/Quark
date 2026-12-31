@@ -3,6 +3,7 @@
 
 //! Modal surfaces above the workbench: the palette, the settings, About.
 
+mod dependencies;
 mod documentation;
 mod palette;
 mod python;
@@ -24,6 +25,7 @@ pub fn OverlayHost() -> impl IntoView {
         Overlay::About => 3,
         Overlay::Documentation => 4,
         Overlay::Python => 5,
+        Overlay::Dependencies(_) => 6,
     });
     view! {
         {move || match kind.get() {
@@ -32,6 +34,7 @@ pub fn OverlayHost() -> impl IntoView {
             3 => view! { <About /> }.into_any(),
             4 => view! { <documentation::Documentation /> }.into_any(),
             5 => view! { <python::PythonDialog /> }.into_any(),
+            6 => view! { <dependencies::DependenciesDialog /> }.into_any(),
             _ => ().into_any(),
         }}
     }

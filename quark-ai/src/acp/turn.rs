@@ -14,17 +14,18 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use agent_client_protocol::{
     Responder,
+    schema::MaybeUndefined,
     util::MatchDispatch,
     v1::{
         SessionMessage,
         schema::{
-            CancelNotification, ContentBlock, PlanEntry, PlanUpdateContent, PromptResponse,
-            ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-            SessionConfigOptionCategory, SessionConfigValueId, SessionNotification, SessionUpdate,
-            SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent, ToolCallContent,
-            ToolCallLocation, ToolCallStatus, ToolCallUpdateFields, ToolKind, WriteTextFileRequest,
-            WriteTextFileResponse,
+            CancelNotification, CompactionStatus, CompactionUpdate, ContentBlock, PlanEntry,
+            PlanUpdateContent, PromptResponse, ReadTextFileRequest, ReadTextFileResponse,
+            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+            SelectedPermissionOutcome, SessionConfigOptionCategory, SessionConfigValueId,
+            SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+            SetSessionModeRequest, TextContent, ToolCallContent, ToolCallLocation, ToolCallStatus,
+            ToolCallUpdateFields, ToolKind, WriteTextFileRequest, WriteTextFileResponse,
         },
     },
 };
@@ -32,8 +33,9 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use quark_protocol::{
     Error, Result,
     ai::{
-        AGENT_CLAUDE, AGENT_PLAN_TOOL, AiChoice, AiCommand, AiEvent, AiMessage, AiMode, AiPart,
-        AiRole, AiSendRequest, ApprovalPolicy, ChoiceKind, StopReason, ToolResult, ToolStatus,
+        AGENT_CLAUDE, AGENT_PLAN_TOOL, AiChoice, AiCommand, AiCompaction, AiEvent, AiMessage,
+        AiMode, AiPart, AiRole, AiSendRequest, ApprovalPolicy, ChoiceKind, CompactionState,
+        StopReason, ToolResult, ToolStatus,
     },
 };
 use serde_json::Value;
@@ -142,6 +144,14 @@ pub(crate) fn allowed_unasked(mode: AiMode, policy: ApprovalPolicy, kind: ToolKi
         }
         (AiMode::Agent, ApprovalPolicy::Ask) => false,
     }
+}
+
+/// Whether a conversation that took `before` tokens and now takes `now` was
+/// made shorter in between. Some agents (Oh My Pi is one) say nothing when
+/// they do that, but tell how full the window is: a conversation that filled
+/// half of it or more and is suddenly less than half as long was summed up.
+pub(crate) fn shrank(before: u64, now: u64, window: u64) -> bool {
+    window > 0 && before >= window / 2 && now < before / 2
 }
 
 /// Why an agent is not set to work: it acts without asking first, and the
@@ -559,6 +569,55 @@ impl Turn<'_> {
         }
     }
 
+    fn compaction_mut(&mut self, id: &str) -> Option<&mut AiCompaction> {
+        self.parts.iter_mut().find_map(|part| match part {
+            AiPart::Compaction { compaction } if compaction.id == id => Some(compaction),
+            _ => None,
+        })
+    }
+
+    /// Show where making the conversation shorter stands.
+    fn show_compaction(&mut self, compaction: AiCompaction) {
+        self.flush();
+        self.emit(AiEvent::Compaction {
+            message_id: self.message_id.clone(),
+            compaction: compaction.clone(),
+        });
+        match self.compaction_mut(&compaction.id) {
+            Some(known) => *known = compaction,
+            None => self.parts.push(AiPart::Compaction { compaction }),
+        }
+        self.persist(None);
+    }
+
+    fn compaction_update(&mut self, update: CompactionUpdate) {
+        let id = update.compaction_id.0.to_string();
+        let mut compaction = self.compaction_mut(&id).cloned().unwrap_or(AiCompaction {
+            id,
+            ..AiCompaction::default()
+        });
+        compaction.state = match update.status {
+            CompactionStatus::Completed => CompactionState::Done,
+            CompactionStatus::Failed => CompactionState::Failed,
+            CompactionStatus::Cancelled => CompactionState::Cancelled,
+            // A status of the future: it has not said that it is over.
+            _ => CompactionState::Running,
+        };
+        match update.summary {
+            MaybeUndefined::Undefined => {}
+            MaybeUndefined::Null => compaction.text.clear(),
+            MaybeUndefined::Value(blocks) => {
+                compaction.text = blocks.iter().map(convert::text_of).collect();
+            }
+        }
+        if let (CompactionState::Failed, MaybeUndefined::Value(error)) =
+            (compaction.state, update.error)
+        {
+            compaction.text = error;
+        }
+        self.show_compaction(compaction);
+    }
+
     fn show_plan(&mut self, list: String, done: usize, total: usize) {
         let call_id = self
             .plan
@@ -933,6 +992,34 @@ impl Turn<'_> {
                     self.title = Some(title);
                 }
             }
+            SessionUpdate::CompactionUpdate(update) => {
+                live.tells_compaction = true;
+                self.compaction_update(update);
+            }
+            SessionUpdate::CompactionSummaryChunk(chunk) => {
+                let text = convert::text_of(&chunk.content);
+                if let Some(compaction) = self.compaction_mut(&chunk.compaction_id.0) {
+                    compaction.text.push_str(&text);
+                    // While it goes on the summary is only gathered: it is
+                    // shown once it is complete.
+                    if compaction.state != CompactionState::Running {
+                        let compaction = compaction.clone();
+                        self.show_compaction(compaction);
+                    }
+                }
+            }
+            // Nothing at all is not a length: it was not counted yet.
+            SessionUpdate::UsageUpdate(usage) if usage.used > 0 => {
+                let before = live.used.replace(usage.used);
+                if !live.tells_compaction
+                    && before.is_some_and(|before| shrank(before, usage.used, usage.size))
+                {
+                    self.show_compaction(AiCompaction {
+                        id: new_id("compaction"),
+                        ..AiCompaction::default()
+                    });
+                }
+            }
             SessionUpdate::Notice(notice) => {
                 // What the harness has to tell the user is part of what was said.
                 let mut told = format!("\n\n> **{}**", notice.title.trim());
@@ -943,8 +1030,8 @@ impl Turn<'_> {
                 told.push_str("\n\n");
                 self.say(&told);
             }
-            // What the user said comes back when a session is loaded; how
-            // full the context is and the rest are the harness's own business.
+            // What the user said comes back when a session is loaded; the
+            // rest is the harness's own business.
             _ => {}
         }
         let _ = connection;
@@ -994,6 +1081,25 @@ impl Turn<'_> {
     fn close_calls(&mut self, reason: StopReason) {
         if let Some(plan) = self.plan.clone() {
             self.finish_card(&plan);
+        }
+        let running: Vec<AiCompaction> = self
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                AiPart::Compaction { compaction }
+                    if compaction.state == CompactionState::Running =>
+                {
+                    Some(compaction.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for mut compaction in running {
+            compaction.state = match reason {
+                StopReason::Complete => CompactionState::Done,
+                _ => CompactionState::Cancelled,
+            };
+            self.show_compaction(compaction);
         }
         let open: Vec<String> = self
             .calls

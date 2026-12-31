@@ -594,6 +594,18 @@ pub(crate) fn fit(mut messages: Vec<WireMessage>, budget: usize) -> Vec<WireMess
     messages
 }
 
+/// How many messages and results of tools `whole` has that did not make it
+/// into `sent`, which [`fit`] made of it.
+pub(crate) fn left_out(whole: &[WireMessage], sent: &[WireMessage]) -> usize {
+    let stubs = |messages: &[WireMessage]| {
+        messages
+            .iter()
+            .filter(|message| matches!(message, WireMessage::Tool { output, .. } if output == STUB))
+            .count()
+    };
+    (whole.len().saturating_sub(sent.len()) + stubs(sent)).saturating_sub(stubs(whole))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,12 +666,15 @@ mod tests {
         assert_eq!(trimmed[2], tool("a", STUB));
         assert_eq!(trimmed[6], tool("b", STUB));
         assert_eq!(trimmed[10], tool("c", &big));
+        assert_eq!(left_out(&messages, &messages), 0);
+        assert_eq!(left_out(&messages, &trimmed), 2);
         // Tighter still: whole exchanges go, the first message stays and
         // calls keep their results.
         let tight = fit(messages.clone(), 12_000);
         assert_eq!(tight[0], user("first question"));
         assert_eq!(tight.last(), Some(&tool("d", &big)));
         assert!(tight.contains(&tool("c", STUB)));
+        assert!(left_out(&messages, &tight) > messages.len() - tight.len());
         assert!(!tight.contains(&assistant("answer one", &[])));
         for (index, message) in tight.iter().enumerate() {
             if let WireMessage::Tool { call_id, .. } = message {

@@ -22,6 +22,7 @@ use quark_protocol::{
         BreakpointStatus, DebugAdapterInfo, DebugSessionId, DebugSessionInfo, DebugSpec,
         DebugThread, EvalResult, Scope, SourceBreakpoint, StackFrame, Variable,
     },
+    dependencies::{Dependency, DependencyAction, DependencyProject},
     fs::{
         AppInfo, DirEntry, Eol, FileBytes, FileMatch, FileMeta, FileText, PathMatch,
         RecentWorkspace, WorkspaceInfo,
@@ -186,6 +187,14 @@ commands! {
     fn python_task(active_file: Option<&str>, action: &PythonAction) -> TaskSpec;
     /// The environment in the directory `path` is not what it was.
     fn python_changed(path: &str) -> ();
+
+    // ---- Dependencies -------------------------------------------------------------------
+    /// The projects of the folder that list what they depend on, that of the
+    /// file first.
+    fn dependency_projects(active_file: Option<&str>) -> Vec<DependencyProject>;
+    fn dependencies_of(manifest: &str) -> Vec<Dependency>;
+    /// The task that does this; give it to `task_run`.
+    fn dependency_task(manifest: &str, action: &DependencyAction) -> TaskSpec;
 
     // ---- Build, run, test ---------------------------------------------------------------
     fn run_targets(active_file: Option<&str>) -> RunTargets;

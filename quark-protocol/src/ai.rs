@@ -652,6 +652,44 @@ pub enum AiPart {
         #[serde(default)]
         result: Option<ToolResult>,
     },
+    /// The conversation was made shorter for the model at this point.
+    Compaction {
+        compaction: AiCompaction,
+    },
+}
+
+/// The conversation outgrew the model's context window and was made shorter
+/// for the model. The user keeps all of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AiCompaction {
+    /// Its identity within the message: what is told later about the same
+    /// one takes the place of what was told before.
+    pub id: String,
+    pub state: CompactionState,
+    /// The summary the model goes on with, or why it failed. Often empty:
+    /// not every agent tells.
+    #[serde(default)]
+    pub text: String,
+    /// For [`CompactionState::Shortened`]: how many messages and results of
+    /// tools the model no longer gets.
+    #[serde(default)]
+    pub left_out: u32,
+}
+
+/// How far making a conversation shorter has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionState {
+    /// An agent is summing the conversation up; it can take a minute.
+    Running,
+    /// The model goes on with a summary.
+    #[default]
+    Done,
+    /// The oldest parts are left out, without a summary: what Quark's own
+    /// harness does.
+    Shortened,
+    Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -849,6 +887,13 @@ pub enum AiEvent {
         call_id: String,
         status: ToolStatus,
         result: ToolResult,
+    },
+    /// The conversation is being made shorter for the model, or has been:
+    /// an [`AiPart::Compaction`] that is new or takes the place of the one
+    /// with its id.
+    Compaction {
+        message_id: String,
+        compaction: AiCompaction,
     },
     MessageFinished {
         message_id: String,

@@ -8,7 +8,10 @@ use leptos::{ev, html, prelude::*};
 use quark_protocol::{
     ai::{AiMode, ApprovalPolicy},
     lang::ServerState,
-    settings::{AutoSave, ColorStyle, Contrast, GitSettings, Settings, ThemeMode, WordWrap},
+    settings::{
+        AutoSave, ColorStyle, Contrast, GitSettings, SearchEngine, Settings, ThemeMode, WordWrap,
+        search_address,
+    },
 };
 use quark_theme::FLAVORS;
 use quark_ui_kit::{
@@ -17,12 +20,13 @@ use quark_ui_kit::{
     ui::{button::ButtonKind, color_picker::ColorPicker, field::TextArea},
 };
 
-const SECTIONS: [(SettingsSection, &str, &str); 11] = [
+const SECTIONS: [(SettingsSection, &str, &str); 12] = [
     (SettingsSection::Appearance, "Appearance", "palette"),
     (SettingsSection::Editor, "Editor", "edit_square"),
     (SettingsSection::Terminal, "Terminal", "terminal"),
     (SettingsSection::Files, "Files", "folder"),
     (SettingsSection::Languages, "Languages", "code_blocks"),
+    (SettingsSection::Browser, "Browser", "travel_explore"),
     (
         SettingsSection::SourceControl,
         "Source control",
@@ -872,6 +876,90 @@ fn Languages() -> impl IntoView {
 }
 
 #[component]
+fn Browser() -> impl IntoView {
+    let app = use_app();
+    let engine = Memo::new(move |_| app.settings.with(|settings| settings.browser.search));
+    let options = Signal::derive(move || {
+        let mut offered = vec![
+            SearchEngine::DuckDuckGo,
+            SearchEngine::Google,
+            SearchEngine::Brave,
+            SearchEngine::Custom,
+        ];
+        // One that was chosen in the settings file stays in sight.
+        if !offered.contains(&engine.get()) {
+            offered.push(engine.get());
+        }
+        offered
+            .into_iter()
+            .map(|engine| (engine, engine.label().to_owned()))
+            .collect::<Vec<_>>()
+    });
+    let address = RwSignal::new(
+        app.settings
+            .with_untracked(|settings| settings.browser.custom.clone()),
+    );
+    let wrong = RwSignal::new(None::<String>);
+    let commit = move || {
+        let typed = address.get_untracked();
+        if typed.trim().is_empty() {
+            wrong.set(None);
+            app.update_settings(|settings| settings.browser.custom.clear());
+            return;
+        }
+        match search_address(&typed) {
+            Ok(found) => {
+                wrong.set(None);
+                address.set(found.clone());
+                if app
+                    .settings
+                    .with_untracked(|settings| settings.browser.custom != found)
+                {
+                    app.update_settings(|settings| settings.browser.custom = found);
+                }
+            }
+            Err(error) => wrong.set(Some(error.message)),
+        }
+    };
+    view! {
+        <Group title="Search">
+            <Setting
+                title="Search engine"
+                description="Where the browser panel looks up what you type that is not an address. It applies to every folder."
+            >
+                <Select
+                    value=engine
+                    options=options
+                    on_change=move |engine| app.update_settings(|settings| settings.browser.search = engine)
+                    label="Search engine"
+                    class="w-48"
+                />
+            </Setting>
+            <Show when=move || engine.get() == SearchEngine::Custom>
+                <Setting
+                    title="Address of your search engine"
+                    description="Copy the address of its results page, and put %s where the words go."
+                    stacked=true
+                >
+                    <div on:focusout=move |_| commit()>
+                        <TextField
+                            value=address
+                            icon="search"
+                            label="Address of your search engine"
+                            placeholder="https://example.org/search?q=%s"
+                            on_enter=move |_: String| commit()
+                        />
+                    </div>
+                    {move || wrong.get().map(|wrong| view! {
+                        <p class="mt-2 text-xs text-error" role="alert">{wrong}</p>
+                    })}
+                </Setting>
+            </Show>
+        </Group>
+    }
+}
+
+#[component]
 fn SourceControl() -> impl IntoView {
     let app = use_app();
     // The line that credits the model: one line, and never none.
@@ -1270,6 +1358,7 @@ pub fn SettingsDialog() -> impl IntoView {
                             SettingsSection::Terminal => view! { <Terminal /> }.into_any(),
                             SettingsSection::Files => view! { <Files /> }.into_any(),
                             SettingsSection::Languages => view! { <Languages /> }.into_any(),
+                            SettingsSection::Browser => view! { <Browser /> }.into_any(),
                             SettingsSection::SourceControl => view! { <SourceControl /> }.into_any(),
                             SettingsSection::Assistant => view! { <Assistant /> }.into_any(),
                             SettingsSection::Providers => crate::panels::providers_view(),

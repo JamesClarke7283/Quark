@@ -10,7 +10,12 @@ use std::{
 
 use base64::Engine as _;
 use quark_protocol::{
-    Error, Language, Pos, Range, Result, Severity, events,
+    Error, Language, Pos, Range, Result, Severity,
+    dependencies::{
+        DEPENDENCY_TASK, Dependency, DependencyAction, DependencyGroup, DependencyProject,
+        Ecosystem,
+    },
+    events,
     fs::{
         AppInfo, DirEntry, EntryKind, Eol, FileBytes, FileKind, FileMatch, FileMeta, FileText,
         JsRuntime, PathMatch, ProjectInfo, ProjectKind, RecentWorkspace, WorkspaceInfo,
@@ -46,6 +51,7 @@ struct State {
     /// the packages in it.
     python: Option<String>,
     packages: Vec<PythonPackage>,
+    dependencies: Vec<Dependency>,
 }
 
 thread_local! {
@@ -67,6 +73,27 @@ impl State {
             terminals: Vec::new(),
             next_id: 1,
             python: None,
+            dependencies: vec![
+                Dependency {
+                    name: "rand".to_owned(),
+                    wanted: "0.9".to_owned(),
+                    version: Some("0.9.2".to_owned()),
+                    ..Dependency::default()
+                },
+                Dependency {
+                    name: "serde".to_owned(),
+                    wanted: "1".to_owned(),
+                    version: Some("1.0.231".to_owned()),
+                    ..Dependency::default()
+                },
+                Dependency {
+                    name: "tempfile".to_owned(),
+                    wanted: "3".to_owned(),
+                    version: Some("3.24.0".to_owned()),
+                    group: DependencyGroup::Dev,
+                    ..Dependency::default()
+                },
+            ],
             packages: Vec::new(),
         };
         state.dirs.insert(data::ROOT.to_owned());
@@ -906,6 +933,54 @@ fn dispatch(state: &mut State, command: &str, args: &Value) -> Option<Result<Val
             })
         }
         "python_changed" => ok(()),
+        "dependency_projects" => ok(vec![DependencyProject {
+            kind: Ecosystem::Rust,
+            manifest: absolute("Cargo.toml"),
+            place: "Cargo.toml".to_owned(),
+            name: "hadron".to_owned(),
+            tool: "cargo".to_owned(),
+            missing: None,
+            groups: vec![
+                DependencyGroup::Normal,
+                DependencyGroup::Dev,
+                DependencyGroup::Build,
+            ],
+        }]),
+        "dependencies_of" => ok(state.dependencies.clone()),
+        "dependency_task" => {
+            let label = match get!("action") {
+                DependencyAction::Add {
+                    packages, group, ..
+                } => {
+                    let label = format!("Add {}", packages.join(", "));
+                    state
+                        .dependencies
+                        .extend(packages.into_iter().map(|name| Dependency {
+                            name,
+                            wanted: "1".to_owned(),
+                            version: Some("1.0.0".to_owned()),
+                            group,
+                            ..Dependency::default()
+                        }));
+                    state
+                        .dependencies
+                        .sort_by_key(|known| (known.group, known.name.clone()));
+                    label
+                }
+                DependencyAction::Remove { package, .. } => {
+                    state.dependencies.retain(|known| known.name != package);
+                    format!("Remove {package}")
+                }
+                _ => "Update the dependencies".to_owned(),
+            };
+            ok(TaskSpec {
+                id: format!("{DEPENDENCY_TASK}demo"),
+                label,
+                kind: TaskKind::Custom,
+                program: "cargo".to_owned(),
+                ..TaskSpec::default()
+            })
+        }
         "run_targets" => ok(targets()),
         "task_running" => ok(Vec::<TaskRun>::new()),
         "task_run" => {

@@ -12,8 +12,8 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            ClientCapabilities, FileSystemCapabilities, Implementation, InitializeRequest,
-            InitializeResponse,
+            ClientCapabilities, ClientSessionCapabilities, CompactionCapabilities,
+            FileSystemCapabilities, Implementation, InitializeRequest, InitializeResponse,
         },
     },
 };
@@ -256,6 +256,11 @@ impl Connection {
                 .fs(FileSystemCapabilities::new()
                     .read_text_file(true)
                     .write_text_file(true))
+                .session(
+                    // Agents tell that they sum a conversation up only to a
+                    // client that says it can show it.
+                    ClientSessionCapabilities::new().compaction(CompactionCapabilities::new()),
+                )
                 .terminal(false);
             let request = InitializeRequest::new(ProtocolVersion::V1)
                 .client_capabilities(capabilities)

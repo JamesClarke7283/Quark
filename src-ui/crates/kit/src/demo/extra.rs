@@ -413,7 +413,25 @@ fn agents() -> Vec<quark_protocol::ai::AgentStatus> {
 fn servers(
     provider: impl Fn(&str, &str, ProviderKind, &str, AuthState, Vec<ModelInfo>) -> ProviderConfig,
 ) -> Vec<ProviderConfig> {
+    // As many as the services that pass requests on to all others have.
+    let many = (1..=540)
+        .map(|number| {
+            let maker = ["Aurora", "Borealis", "Cirrus", "Dune", "Ember", "Fjord"][number % 6];
+            let id = format!("{}/model-{number}", maker.to_lowercase());
+            model(&id, &format!("{maker}: Model {number}"), &[])
+        })
+        .collect();
     vec![
+        provider(
+            "openrouter",
+            "OpenRouter",
+            ProviderKind::OpenAiCompatible,
+            "https://openrouter.ai/api/v1",
+            AuthState::ApiKey {
+                source: "stored".to_owned(),
+            },
+            many,
+        ),
         provider(
             "moonshot",
             "Moonshot AI",

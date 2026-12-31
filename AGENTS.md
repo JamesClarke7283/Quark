@@ -109,7 +109,7 @@ only) and refuses to load the IDE's own origin: keep both true.
 | `quark-proc`     | `quark-proc`     | Tool lookup, child-process environment, Python environments          |
 | `quark-core`     | `quark-core`     | Files, project detection, file watching, search, settings            |
 | `quark-term`     | `quark-term`     | Pseudo-terminals                                                     |
-| `quark-run`      | `quark-run`      | Build/run task detection, `.quark/tasks.toml`, test explorer, making and filling Python environments |
+| `quark-run`      | `quark-run`      | Build/run task detection, `.quark/tasks.toml`, test explorer, making and filling Python environments, the dependencies of Rust, Go and JavaScript projects |
 | `quark-git`      | `quark-git`      | Source control                                                       |
 | `quark-analysis` | `quark-analysis` | Native Python (Ruff) and JavaScript/TypeScript (oxc) analysis; JSON, TOML and YAML checks |
 | `quark-lang`     | `quark-lang`     | Document store, LSP client (rust-analyzer, gopls, optional Python and TypeScript servers), facade over native analysis |
@@ -190,6 +190,9 @@ arithmetic overflow panics as it would in a debug build of the interface:
   says that this Quark wrote them (`Store::load_tabs`). Plugins must not add
   scripts to pages: the opener plugin's is switched off in
   `src-tauri/src/lib.rs`, since it swallows links that open a window.
+- **A list of any length is a `VirtualList`.** Providers offer hundreds of
+  models: never cut such a list short. In a menu, `open_list_for` adds a
+  search field and draws only the rows in view.
 - **Icons** are ligatures of the bundled subset font: a name that is not in
   `src-ui/assets/icons.txt` renders as text.
 - **Timers belong to the scope that sets them.** Leptos's `set_timeout` and
@@ -227,7 +230,9 @@ arithmetic overflow panics as it would in a debug build of the interface:
   Protocol go through `quark-ai/src/acp`, which turns what the agent reports into the
   same `AiEvent`s the built-in loop emits; the interface has one way of
   showing a conversation and does not ask which kind it is, except to offer
-  the agent's own models, modes and slash commands. What an adapter writes
+  the agent's own models, modes and slash commands. That goes for making a
+  conversation shorter too: one `AiPart::Compaction` tells it, whoever does
+  it. What an adapter writes
   about the account it is signed in to (in notifications and on its standard
   error) stays in memory, for telling the user why an agent stopped: never
   log it and never send it anywhere.

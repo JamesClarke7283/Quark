@@ -488,6 +488,23 @@ impl Tree {
                     .icon("splitscreen_right")
                     .keys(Some("Alt+Click".into())),
                 ]);
+                let lists_packages = matches!(
+                    quark_ui_kit::util::file_name(&entry.path),
+                    "Cargo.toml"
+                        | "go.mod"
+                        | "package.json"
+                        | "pyproject.toml"
+                        | "requirements.txt"
+                );
+                if lists_packages && let Some(dialog) = crate::dependencies::dialog_for(&entry.path)
+                {
+                    items.push(
+                        MenuItem::action("Dependencies\u{2026}", move || {
+                            app.overlay.set(dialog.clone());
+                        })
+                        .icon("package_2"),
+                    );
+                }
             }
             items.extend([
                 MenuItem::Separator,

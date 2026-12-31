@@ -224,6 +224,8 @@ release:
     GIT_STRATEGY: none
     # Lets glab use the job token to create the release and upload the packages.
     GLAB_ENABLE_CI_AUTOLOGIN: "true"
+    # Without a checkout, glab does not know which project it is about.
+    GITLAB_REPO: $CI_PROJECT_PATH
   script:
     - ls -l packages
     - >

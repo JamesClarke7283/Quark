@@ -260,6 +260,11 @@ if ($Arm64) {
         Remove-Item "$downloads\llvm.zip"
     }
     $env:PATH += ";$tools\llvm-mingw-$llvmMingw-ucrt-x86_64\bin"
+    # LIB holds the libraries for x64, which build scripts are linked with.
+    # The linker looks in these first, for what is built for ARM only.
+    $env:CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS = ("$vc\lib\arm64",
+        "$sdk\Lib\$sdkVersion\ucrt\arm64", "$sdk\Lib\$sdkVersion\um\arm64" |
+        ForEach-Object { "-Lnative=$_" }) -join ' '
 }
 
 if (-not (Test-Path "$env:CARGO_HOME\bin\rustup.exe")) {
